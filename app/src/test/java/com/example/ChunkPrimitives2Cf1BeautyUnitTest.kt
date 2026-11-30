@@ -1012,7 +1012,7 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
             }
 
             val signalPipeline = com.example.engine.signal.SignalPipeline(
-                lifecycle = FaceLifecycle(easeInMs = 0L)
+                lifecycle = FaceLifecycle(easeInMs = 0L),
             )
             val governor = com.example.engine.governor.PerformanceGovernor(context = null, isLowEndDevice = false)
             val cameraSession = com.example.engine.capture.CameraSession(

@@ -6,6 +6,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLUtils
 import com.example.engine.capture.CameraInputSurface
+import com.example.engine.capture.FrameClock
 import com.example.engine.capture.FrameRing
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
@@ -1058,10 +1059,12 @@ class SingleSceneCompositionSurface(
 
         val recorder = videoRecorder
         if (recorder != null && recorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING) {
-            val sensorTsNs = lastReadCameraFrameEntry?.sensorTimestampNs?.takeIf { it > 0L }
-                ?: latestCameraSensorTimestampNs.takeIf { it > 0L }
-                ?: faceState.timestampNs.takeIf { it > 0L }
-                ?: System.nanoTime()
+            // Single monotonic clock for the video track: the frame's capture timestamp calibrated to
+            // `FrameClock.elapsedRealtimeNs()`, which is the same base the audio track uses. Never mix
+            // raw SurfaceTexture time with the FaceState clock here — that produced discontinuous
+            // container timestamps.
+            val sensorTsNs = lastReadCameraFrameEntry?.alignedElapsedRealtimeNs?.takeIf { it > 0L }
+                ?: FrameClock.elapsedRealtimeNs()
             val fboW = if (sceneFboWidth > 0) sceneFboWidth else surfaceWidth.coerceAtLeast(1)
             val fboH = if (sceneFboHeight > 0) sceneFboHeight else surfaceHeight.coerceAtLeast(1)
             recorder.recordGlSceneFboFrame(

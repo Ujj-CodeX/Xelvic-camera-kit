@@ -20,7 +20,16 @@ data class ProviderConfig(
     val maxFaces: Int = 1,
     val useGpu: Boolean = false,
     val requestedBlendshapes: Set<String> = emptySet(),
-    val analysisLongEdgePx: Int = 320
+    val analysisLongEdgePx: Int = 320,
+    /**
+     * Enables dense optical-flow measurement over the face ROI (F2).
+     *
+     * Defaults to `false` so a provider that is not explicitly opted in is bit-for-bit the
+     * pre-F2 behaviour, including its zero-steady-state-allocation contract. `CameraSession`
+     * turns it on whenever an effect is active, because the flow-derived motion signal is what
+     * drives the pose filters' adaptive cutoff.
+     */
+    val computeDenseFlow: Boolean = false
 )
 
 interface FaceGeometryProvider {

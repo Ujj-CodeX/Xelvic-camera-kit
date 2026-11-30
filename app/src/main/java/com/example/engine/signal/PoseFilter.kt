@@ -54,16 +54,29 @@ class PoseFilter @JvmOverloads constructor(
 
     /**
      * Filters a decomposed pose at the given monotonic timestamp.
+     *
+     * @param translationMotionSpeedPerSec independently measured motion speed in metres/second, or
+     *   [OneEuroFilter.NO_EXTERNAL_MOTION] to use the filter's raw-input-derivative fallback.
+     * @param rotationMotionSpeedPerSec independently measured motion speed in quaternion units per
+     *   second, or [OneEuroFilter.NO_EXTERNAL_MOTION].
+     *
+     * Scale has no meaningful optical-flow equivalent (a depth change does not produce a coherent
+     * image translation), so it always uses the input-derivative fallback — deliberately *not* fed
+     * the same signal, to avoid double-counting motion in a channel it does not describe.
      */
+    @JvmOverloads
     fun filter(
         decomposed: PoseDecomposer.DecomposedPose,
-        timestampNs: Long
+        timestampNs: Long,
+        translationMotionSpeedPerSec: Float = OneEuroFilter.NO_EXTERNAL_MOTION,
+        rotationMotionSpeedPerSec: Float = OneEuroFilter.NO_EXTERNAL_MOTION
     ): PoseDecomposer.DecomposedPose {
         val filteredT = translationFilter.filter(
             decomposed.translation[0],
             decomposed.translation[1],
             decomposed.translation[2],
-            timestampNs
+            timestampNs,
+            motionSpeedPerSec = translationMotionSpeedPerSec
         )
 
         val filteredQ = rotationFilter.filter(
@@ -71,7 +84,8 @@ class PoseFilter @JvmOverloads constructor(
             decomposed.rotation[1],
             decomposed.rotation[2],
             decomposed.rotation[3],
-            timestampNs
+            timestampNs,
+            motionSpeedPerSec = rotationMotionSpeedPerSec
         )
 
         val filteredS = scaleFilter.filter(

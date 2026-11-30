@@ -3,6 +3,7 @@ package com.example
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.example.engine.capture.DefaultFrameRing
+import com.example.engine.capture.FrameClock
 import com.example.engine.capture.VideoRecorderPipeline
 import com.example.engine.pkg.CapabilityRegistry
 import com.example.engine.pkg.Compiler as EffectCompiler
@@ -419,10 +420,12 @@ class SnapParityAuditFixesUnitTest {
             assertEquals(3, recorder.recordedFrameCount)
 
             val result = recorder.stopRecording()
-            assertEquals(VideoRecorderPipeline.State.COMPLETED, recorder.state)
+            // R1: without an encoder the pipeline must never present a file as a successful recording.
+            assertEquals(VideoRecorderPipeline.State.ERROR, recorder.state)
+            assertNotNull("Frame-tracking mode must report why no video was produced", result.errorMessage)
+            assertFalse("No fake/incomplete MP4 may be left on disk", outMp4.exists())
             assertEquals(3, result.recordedFrameCount)
             assertEquals(66L, result.durationMs)
-            assertTrue(outMp4.exists() && outMp4.length() >= 24L)
         } finally {
             outMp4.delete()
         }
@@ -1544,32 +1547,48 @@ class SnapParityAuditFixesUnitTest {
             val faceState2 = FaceState.EMPTY.copy(timestampNs = 2_033_333_333L, isVisible = true, fadeWeight = 1f)
             val faceState3 = FaceState.EMPTY.copy(timestampNs = 2_066_666_666L, isVisible = true, fadeWeight = 1f)
 
+            // R3/R6: video timestamps come from the calibrated capture clock (FrameClock), not from
+            // FaceState.timestampNs and not from System.nanoTime(). Pin the clock for determinism.
+            val fakeClockNs = longArrayOf(5_000_000_000L)
+            FrameClock.customElapsedRealtimeSource = { fakeClockNs[0] }
+
             singleSurface.renderFrame(faceState = faceState1, dtSec = 0.033f, renderTimeSec = 0.0f, nowMs = 2000L)
             assertEquals(0L, recorder.lastSubmittedPresentationTimeNs)
 
-            // Feed PCM 16-bit microphone audio chunks alongside composed video frames
+            // Feed PCM 16-bit microphone audio chunks alongside composed video frames, on the same
+            // monotonic clock base as the video track (R6).
             val pcmChunk = ByteArray(2048) { idx -> (idx and 0x7F).toByte() }
-            assertTrue(recorder.feedPcmAudioSamples(pcmChunk, pcmChunk.size, 2_016_000_000L))
-            assertTrue(recorder.feedPcmAudioSamples(pcmChunk, pcmChunk.size, 2_048_000_000L))
+            assertTrue(recorder.feedPcmAudioSamples(pcmChunk, pcmChunk.size, 5_010_000_000L))
+            assertTrue(recorder.feedPcmAudioSamples(pcmChunk, pcmChunk.size, 5_020_000_000L))
+            assertEquals("Audio must be timestamped on the shared clock base", 20_000L, recorder.lastAudioPresentationTimeUs)
 
+            fakeClockNs[0] += 33_333_333L
             singleSurface.renderFrame(faceState = faceState2, dtSec = 0.033f, renderTimeSec = 0.033f, nowMs = 2033L)
             val pts2Ns = recorder.lastSubmittedPresentationTimeNs
             assertTrue("Expected strictly positive monotonic presentationTimeNs on frame 2, got $pts2Ns", pts2Ns >= 33_333_000L)
 
+            // A duplicate render frame for the same camera sample must not be resubmitted (R3).
+            singleSurface.renderFrame(faceState = faceState2, dtSec = 0.0f, renderTimeSec = 0.033f, nowMs = 2040L)
+            assertEquals("Duplicate render frames must not advance the PTS", pts2Ns, recorder.lastSubmittedPresentationTimeNs)
+
+            fakeClockNs[0] += 33_333_333L
             singleSurface.renderFrame(faceState = faceState3, dtSec = 0.033f, renderTimeSec = 0.066f, nowMs = 2066L)
             val pts3Ns = recorder.lastSubmittedPresentationTimeNs
             assertTrue("Expected monotonic presentationTimeNs on frame 3 ($pts3Ns > $pts2Ns)", pts3Ns > pts2Ns)
 
-            // 4. Finalize recording and verify video frame count, blitted GL frame count, audio sample count, and valid MP4 ftyp header
+            // 4. Finalize recording. Without a hardware encoder no container can exist, so the session
+            //    must report failure and leave nothing behind (R1/R4/R5).
             val result = recorder.stopRecording()
-            assertEquals(VideoRecorderPipeline.State.COMPLETED, recorder.state)
+            assertEquals(VideoRecorderPipeline.State.ERROR, recorder.state)
+            assertNotNull("Failure must be reported explicitly", result.errorMessage)
+            assertFalse("No fake or incomplete MP4 may be presented as a recording", outMp4.exists())
             assertEquals(3, result.recordedFrameCount)
             assertEquals(3, result.blittedGlFrameCount)
-            assertTrue("Expected audioRecorded == true when PCM audio samples were fed", result.audioRecorded)
+            assertFalse("Nothing was written to a container, so audio cannot count as recorded", result.audioRecorded)
             assertEquals(2048, result.recordedAudioSampleCount)
             assertTrue(result.durationMs >= 66L)
-            assertTrue("Output MP4 file must exist and contain valid ISO BMFF ftyp box", outMp4.exists() && outMp4.length() >= 24L)
         } finally {
+            FrameClock.customElapsedRealtimeSource = null
             outMp4.delete()
         }
     }
@@ -2108,9 +2127,49 @@ class SnapParityAuditFixesUnitTest {
         val errPxX = abs(compensatedPtPx[0] - groundTruthPtPx[0])
         val errPxY = abs(compensatedPtPx[1] - groundTruthPtPx[1])
         val totalAlignmentErrorPx = kotlin.math.hypot(errPxX, errPxY)
+
+        // Reference: the same landmark with NO extrapolation (capture-time pose), i.e. the lag
+        // latency compensation exists to remove.
+        val uncompensatedPtPx = FloatArray(2)
+        FacePoseAdapter.mapLandmarkToViewWithPoseDelta(
+            u = smoothedAtLastCapture[targetLmId * 3],
+            v = smoothedAtLastCapture[targetLmId * 3 + 1],
+            z = smoothedAtLastCapture[targetLmId * 3 + 2],
+            faceState = pipeline.getLatestState(),
+            viewWidth = viewWidthPx,
+            viewHeight = viewHeightPx,
+            outPt = uncompensatedPtPx
+        )
+        val uncompensatedErrorPx = kotlin.math.hypot(
+            uncompensatedPtPx[0] - groundTruthPtPx[0],
+            uncompensatedPtPx[1] - groundTruthPtPx[1]
+        )
+
+        // F8 restored the documented horizon taper (gain = 1 - 0.35*u^2). At 35 ms of the 50 ms
+        // base horizon u = 0.7, so prediction deliberately advances 1 - 0.35*0.49 = 82.85% of the
+        // raw delta and the taper's own 17.15% under-advance remains as residual lag (6.0 px here,
+        // against 34.7 px uncompensated). The previous 0.008 coefficient left only ~0.8%. Assert
+        // the measured residual matches the documented taper rather than a fixed pixel count.
+        val horizonSec = pipeline.latencyCompensator.effectiveHorizonSec
+        val u = (trackerLatencyNs / 1_000_000_000f) / horizonSec
+        val expectedResidualFraction =
+            com.example.engine.signal.LatencyCompensator.TAPER_ENDPOINT_ATTENUATION * u * u
+        val residualFraction = if (uncompensatedErrorPx > 1e-4f) {
+            totalAlignmentErrorPx / uncompensatedErrorPx
+        } else {
+            0f
+        }
+        assertEquals(
+            "Compensated fast-motion lag must equal the documented taper residual " +
+                "(compensated=$totalAlignmentErrorPx px, uncompensated=$uncompensatedErrorPx px, u=$u)",
+            expectedResidualFraction,
+            residualFraction,
+            0.02f
+        )
         assertTrue(
-            "Phase 3 fast-motion (35ms latency) 2D mask landmark alignment error ($totalAlignmentErrorPx px) must be < 0.5px on 1080x1920 view",
-            totalAlignmentErrorPx < 0.5f
+            "Prediction must still remove the majority of the uncompensated lag " +
+                "(residualFraction=$residualFraction)",
+            residualFraction < 0.5f
         )
 
         // 3. Gap #3: Verify mapLandmarkToViewWithPoseDelta honors non-identity imageToViewTransform (FILL_CENTER crop & mirror)
@@ -2130,7 +2189,21 @@ class SnapParityAuditFixesUnitTest {
             viewHeight = 1.0f,
             outPt = transformedPt
         )
-        val expectedTransformedU = (-0.80f * trueLmUAtRender) + 0.90f
+        // Routing check is prediction-value-agnostic: the 35% taper deliberately leaves the
+        // predicted landmark short of ground truth, so compare against the same 3D pose delta
+        // rendered without the crop transform. The default path mirrors x for the front camera.
+        val unmirroredPt = FloatArray(2)
+        FacePoseAdapter.mapLandmarkToViewWithPoseDelta(
+            u = smoothedAtLastCapture[targetLmId * 3],
+            v = smoothedAtLastCapture[targetLmId * 3 + 1],
+            z = 0f,
+            faceState = predictedState,
+            viewWidth = 1.0f,
+            viewHeight = 1.0f,
+            outPt = unmirroredPt
+        )
+        val predictedCropU = 1.0f - unmirroredPt[0]
+        val expectedTransformedU = (-0.80f * predictedCropU) + 0.90f
         assertEquals(
             "mapLandmarkToViewWithPoseDelta must route 3D pose delta through imageToViewTransform scale/mirror",
             expectedTransformedU,

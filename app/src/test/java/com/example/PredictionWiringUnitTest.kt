@@ -76,7 +76,7 @@ class PredictionWiringUnitTest {
 
         // Verify SignalPipeline.consumeLatestPredictedState reuses preallocated buffers with zero allocation
         // and does NOT predict scale or blendshapes
-        val pipeline = SignalPipeline(latencyCompensator = comp)
+        val pipeline = SignalPipeline(latencyCompensator = comp,)
         var simTimeNs = 2_000_000_000L
         // Reach TRACKING (past 100ms easeInMs)
         for (i in 0..5) {

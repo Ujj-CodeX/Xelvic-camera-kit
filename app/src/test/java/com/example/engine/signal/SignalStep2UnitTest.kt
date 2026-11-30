@@ -189,11 +189,11 @@ class SignalStep2UnitTest {
         // Expected extrapolation ~ 0.0333 + 1.0 * 0.0166 = ~0.050m
         assertEquals(0.050f, outT[0], 0.005f)
 
-        // Predict 500ms into future (must be capped at maxHorizonSec = 50ms = 0.050s)
+        // Predict 500ms into future (must be capped at the effective horizon = base 0.050s here)
         val outTCapped = FloatArray(3)
         compensator.predict(tNs + 500_000_000L, outTCapped, outQ)
-        // Max position capped at 0.0333 + 1.0 * 0.050 = ~0.0833m
-        assertEquals(0.0833f, outTCapped[0], 0.005f)
+        // Capped at 50ms of delta with the 35% endpoint taper: 0.0333 + 1.0 * (0.050 * 0.65) = ~0.0658m
+        assertEquals(0.0658f, outTCapped[0], 0.001f)
     }
 
     @Test

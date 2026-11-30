@@ -308,6 +308,13 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     /**
      * Requests a 24-bit depth buffer for RGBA8888 ES 3.0 rendering, falling back cleanly to 16-bit
      * depth on GPUs that do not expose a 24-bit translucent window config.
+     *
+     * **Recordable config requirement:** the video recorder blits `sceneFbo` straight into a
+     * `MediaCodec` input surface using this same EGLContext. `eglMakeCurrent` requires the encoder
+     * `EGLSurface` to be created with the *same* `EGLConfig` as the context, and a `MediaCodec` input
+     * surface additionally requires that config to be `EGL_RECORDABLE_ANDROID`. The chooser therefore
+     * prefers a recordable config (24-bit depth first, then 16-bit) before falling back to a
+     * non-recordable config for devices that do not advertise the extension at all.
      */
     internal class Depth24Fallback16ConfigChooser(
         private val onDepthChosen: ((Int) -> Unit)? = null
@@ -315,46 +322,73 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         companion object {
             private const val EGL_OPENGL_ES2_BIT = 4
             private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
+            private const val EGL_RECORDABLE_ANDROID = 0x3142
         }
 
         var chosenDepthBits: Int = 24
+            private set
+
+        /** True when the chosen config can also back a `MediaCodec` input surface. */
+        var chosenRecordable: Boolean = false
             private set
 
         override fun chooseConfig(
             egl: javax.microedition.khronos.egl.EGL10,
             display: javax.microedition.khronos.egl.EGLDisplay
         ): EGLConfig {
-            val picked24 = tryChoose(egl, display, minDepthBits = 24, renderableType = EGL_OPENGL_ES3_BIT_KHR)
-                ?: tryChoose(egl, display, minDepthBits = 24, renderableType = EGL_OPENGL_ES2_BIT)
-            if (picked24 != null) {
-                chosenDepthBits = picked24.second
-                onDepthChosen?.invoke(chosenDepthBits)
-                return picked24.first
-            }
+            // Pass 1 prefers EGL_RECORDABLE_ANDROID so one config serves both window rendering and
+            // video encoding. Pass 2 preserves the previous behaviour on devices without it.
+            for (recordable in booleanArrayOf(true, false)) {
+                val picked24 = tryChoose(egl, display, 24, EGL_OPENGL_ES3_BIT_KHR, recordable)
+                    ?: tryChoose(egl, display, 24, EGL_OPENGL_ES2_BIT, recordable)
+                if (picked24 != null) {
+                    chosenDepthBits = picked24.second
+                    chosenRecordable = recordable
+                    onDepthChosen?.invoke(chosenDepthBits)
+                    return picked24.first
+                }
 
-            val picked16 = tryChoose(egl, display, minDepthBits = 16, renderableType = EGL_OPENGL_ES3_BIT_KHR)
-                ?: tryChoose(egl, display, minDepthBits = 16, renderableType = EGL_OPENGL_ES2_BIT)
-                ?: throw IllegalArgumentException("No matching RGBA8888 EGLConfig with 24-bit or 16-bit depth")
-            chosenDepthBits = picked16.second
-            onDepthChosen?.invoke(chosenDepthBits)
-            return picked16.first
+                val picked16 = tryChoose(egl, display, 16, EGL_OPENGL_ES3_BIT_KHR, recordable)
+                    ?: tryChoose(egl, display, 16, EGL_OPENGL_ES2_BIT, recordable)
+                if (picked16 != null) {
+                    chosenDepthBits = picked16.second
+                    chosenRecordable = recordable
+                    onDepthChosen?.invoke(chosenDepthBits)
+                    return picked16.first
+                }
+            }
+            throw IllegalArgumentException("No matching RGBA8888 EGLConfig with 24-bit or 16-bit depth")
         }
 
         private fun tryChoose(
             egl: javax.microedition.khronos.egl.EGL10,
             display: javax.microedition.khronos.egl.EGLDisplay,
             minDepthBits: Int,
-            renderableType: Int
+            renderableType: Int,
+            requireRecordable: Boolean = false
         ): Pair<EGLConfig, Int>? {
-            val spec = intArrayOf(
-                javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
-                javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
-                javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
-                javax.microedition.khronos.egl.EGL10.EGL_ALPHA_SIZE, 8,
-                javax.microedition.khronos.egl.EGL10.EGL_DEPTH_SIZE, minDepthBits,
-                javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, renderableType,
-                javax.microedition.khronos.egl.EGL10.EGL_NONE
-            )
+            val spec = if (requireRecordable) {
+                intArrayOf(
+                    javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_ALPHA_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_DEPTH_SIZE, minDepthBits,
+                    javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, renderableType,
+                    EGL_RECORDABLE_ANDROID, 1,
+                    javax.microedition.khronos.egl.EGL10.EGL_NONE
+                )
+            } else {
+                intArrayOf(
+                    javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_ALPHA_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_DEPTH_SIZE, minDepthBits,
+                    javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, renderableType,
+                    javax.microedition.khronos.egl.EGL10.EGL_NONE
+                )
+            }
             val numConfig = IntArray(1)
             if (!egl.eglChooseConfig(display, spec, null, 0, numConfig)) return null
             val count = numConfig[0]

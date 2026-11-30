@@ -373,6 +373,13 @@ class RegionMaskPass {
         }
     }
 
+    /**
+     * Production landmark smoother (F4). Constructed with no per-point overrides, so every control
+     * point is filtered with the region-specific profile
+     * [com.example.engine.signal.ControlPointFilterProfiles] assigns to its
+     * anatomical band (rigid forehead/nasal bridge vs mobile lips/eyes/brows vs the neutral
+     * jaw/cheek rim) rather than one global parameter set.
+     */
     val smoother = ControlPointSmoother()
 
     var fboId: Int = 0

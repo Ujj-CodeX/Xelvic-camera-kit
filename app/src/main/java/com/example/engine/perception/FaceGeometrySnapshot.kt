@@ -1,6 +1,7 @@
 package com.example.engine.perception
 
 import com.example.engine.capture.FrameClock
+import com.example.engine.flow.FlowField
 import com.example.engine.signal.ProjectionParams
 
 /**
@@ -47,7 +48,16 @@ data class FaceGeometrySnapshot(
     val sourceHeight: Int = imageHeight,
     val cropWidth: Int = imageWidth,
     val cropHeight: Int = imageHeight,
-    val conversionModeLabel: String = "FAST"
+    val conversionModeLabel: String = "FAST",
+    /**
+     * Dense optical-flow field measured between the previous retained analysis frame and this one,
+     * or `null` when flow is disabled, not yet available, or the pair was rejected.
+     *
+     * Timestamp identity is exact: `denseFlow.timestampNs == timestampNs` whenever this is
+     * non-null, so a field can never be attributed to the wrong frame. Deliberately excluded from
+     * [equals]/[hashCode] so existing snapshot comparisons are unaffected.
+     */
+    val denseFlow: FlowField? = null
 ) {
     val landmarkCount: Int
         get() = (landmarks?.size ?: 0) / 3
@@ -134,7 +144,8 @@ data class FaceGeometrySnapshot(
             sourceHeight: Int = imageHeight,
             cropWidth: Int = imageWidth,
             cropHeight: Int = imageHeight,
-            conversionModeLabel: String = "FAST"
+            conversionModeLabel: String = "FAST",
+            denseFlow: FlowField? = null
         ): FaceGeometrySnapshot {
             return FaceGeometrySnapshot(
                 timestampNs = timestampNs,
@@ -171,7 +182,8 @@ data class FaceGeometrySnapshot(
                 sourceHeight = sourceHeight,
                 cropWidth = cropWidth,
                 cropHeight = cropHeight,
-                conversionModeLabel = conversionModeLabel
+                conversionModeLabel = conversionModeLabel,
+                denseFlow = denseFlow
             )
         }
 

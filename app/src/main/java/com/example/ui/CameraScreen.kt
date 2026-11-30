@@ -339,14 +339,24 @@ fun CameraScreen(
                 glView = glSurfaceView
             )
             if (res != null) {
-                coroutineScope.launch {
-                    val uri = MediaStoreSaver.saveVideo(context, res.outputFile)
-                    val msg = if (uri != null) {
-                        "Video saved to Movies/Xelvic (${res.recordedFrameCount} frames)"
-                    } else {
-                        "Video recorded (${res.recordedFrameCount} frames)"
+                if (res.errorMessage != null) {
+                    // Never present a failed or unplayable capture as a saved video.
+                    res.outputFile.delete()
+                    Toast.makeText(
+                        context,
+                        "Video recording failed: ${res.errorMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    coroutineScope.launch {
+                        val uri = MediaStoreSaver.saveVideo(context, res.outputFile)
+                        val msg = if (uri != null) {
+                            "Video saved to Movies/Xelvic (${res.recordedFrameCount} frames)"
+                        } else {
+                            "Video recorded (${res.recordedFrameCount} frames)"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             }
         }

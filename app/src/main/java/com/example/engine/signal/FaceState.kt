@@ -17,6 +17,8 @@ package com.example.engine.signal
  *   `SystemClock.elapsedRealtimeNanos()` via `ClockOffsetCalibrator`) of the frame from which
  *   this pose was derived. `ageAtRender = renderTimeNs - poseTimestampNs` measures
  *   capture-timestamp -> render, NOT full glass-to-glass latency.
+ * @property regionRigidity Region rigidity / motion gate output for this sample, or `null` when the
+ *   region rigidity feature is disabled or the frame could not be scored.
  */
 data class FaceState(
     var timestampNs: Long = 0L,
@@ -50,7 +52,19 @@ data class FaceState(
     var predErrPosMm: Float = 0f,
     var predErrRotDeg: Float = 0f,
     var projectionParams: ProjectionParams = ProjectionParams.DEFAULT,
-    val landmarkPoseMatrix: FloatArray = poseMatrix.clone()
+    val landmarkPoseMatrix: FloatArray = poseMatrix.clone(),
+    /**
+     * Region rigidity + motion gate output for this tracker sample, produced by
+     * [FaceRegionRigidity] when [SignalPipeline.isRegionRigidityEnabled] is `true`.
+     *
+     * `null` when the feature is disabled, when the frame carried no usable landmarks, or on any
+     * frame that re-seeded rigidity history (first frame, tracking re-acquisition, >500 ms gap).
+     * Consumers must treat `null` as "no regional reliability information for this sample".
+     *
+     * Deliberately **excluded** from the custom [equals]/[hashCode] below so that existing
+     * `FaceState` comparisons and tests are unaffected by the addition of this feature.
+     */
+    var regionRigidity: RegionRigidityState? = null
 ) {
     /**
      * Copies scalar fields and preallocated array contents from [source] into `this` without any
@@ -90,6 +104,7 @@ data class FaceState(
         predErrRotDeg = source.predErrRotDeg
         projectionParams = source.projectionParams
         System.arraycopy(source.landmarkPoseMatrix, 0, landmarkPoseMatrix, 0, 16)
+        regionRigidity = source.regionRigidity
     }
 
     companion object {
@@ -131,7 +146,8 @@ data class FaceState(
             predErrRotDeg: Float = 0f,
             projectionParams: ProjectionParams = ProjectionParams.DEFAULT,
             landmarkPoseMatrix: FloatArray = poseMatrix,
-            pendingWaitMs: Float = 0f
+            pendingWaitMs: Float = 0f,
+            regionRigidity: RegionRigidityState? = null
         ): FaceState {
             return FaceState(
                 timestampNs = timestampNs,
@@ -165,7 +181,8 @@ data class FaceState(
                 predErrPosMm = predErrPosMm,
                 predErrRotDeg = predErrRotDeg,
                 projectionParams = projectionParams,
-                landmarkPoseMatrix = landmarkPoseMatrix.clone()
+                landmarkPoseMatrix = landmarkPoseMatrix.clone(),
+                regionRigidity = regionRigidity
             )
         }
 

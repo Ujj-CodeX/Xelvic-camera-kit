@@ -580,7 +580,9 @@ class CameraSession @JvmOverloads constructor(
                 outputLandmarks = false,
                 useGpu = useGpuDelegate,
                 requestedBlendshapes = emptySet(),
-                analysisLongEdgePx = governor.targetAnalysisSizePx
+                analysisLongEdgePx = governor.targetAnalysisSizePx,
+                // No effect => no tracking output to stabilise => no flow work.
+                computeDenseFlow = false
             )
         } else {
             ProviderConfig(
@@ -589,7 +591,10 @@ class CameraSession @JvmOverloads constructor(
                 outputLandmarks = effect.requiredLandmarkCount > 0 || effect.requiresIris,
                 useGpu = useGpuDelegate,
                 requestedBlendshapes = effect.requestedBlendshapes,
-                analysisLongEdgePx = governor.targetAnalysisSizePx
+                analysisLongEdgePx = governor.targetAnalysisSizePx,
+                // F2: dense flow drives the pose filters' adaptive cutoff. Only computed while an
+                // effect is rendering; one bounded ROI copy on the camera thread per frame.
+                computeDenseFlow = true
             )
         }
         lastProviderConfig = updatedConfig
@@ -816,6 +821,10 @@ class CameraSession @JvmOverloads constructor(
                 PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
             )
             provider.updateTargetCadenceHz(cadenceHz)
+            // Keep the latency compensator's adaptive horizon in step with the configured cadence
+            // (F8). Capture timestamps remain authoritative; this only avoids waiting for enough
+            // samples at the new rate before the horizon widens.
+            signalPipeline.latencyCompensator.setTargetTrackerCadenceHz(cadenceHz)
 
             // Cheap session pre-filter with a smaller factor (0.50 of the target period) so
             // high-rate bursts (e.g. 60/120 fps when target is 30 Hz) are dropped before conversion,

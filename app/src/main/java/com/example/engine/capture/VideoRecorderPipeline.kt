@@ -11,14 +11,29 @@ import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.opengl.EGL14
 import android.opengl.EGLConfig
+import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.view.Surface
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
+
+/** Minimum edge length considered for an encoder size candidate. */
+private const val MIN_ENCODER_EDGE_PX = 32
+
+/** Lowest scale factor the encoder-size search is allowed to reach. */
+private const val MIN_ENCODER_SCALE = 0.25
+
+/** Scale step used when walking the encoder-size ladder downwards. */
+private const val ENCODER_SCALE_STEP = 0.05
+
+/** Sentinel returned by the presentation-timestamp computation when a frame must not be submitted. */
+private const val SKIP_FRAME = Long.MIN_VALUE
 
 /**
  * VideoRecorderPipeline (Gap #6 Real-Time GPU Video + AAC Audio Recording Pipeline):
@@ -28,8 +43,10 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Capabilities:
  * - Deterministic recording state machine: `IDLE -> RECORDING -> STOPPING -> COMPLETED` (or `ERROR`).
- * - Enforces strictly monotonic presentation timestamps (`presentationTimeUs` / `presentationTimeNs`)
- *   derived from `FrameClock` / camera sensor timestamps (`sensorTimestampNs`).
+ * - Enforces strictly monotonic presentation timestamps derived from a **single monotonic clock**
+ *   ([FrameClock.elapsedRealtimeNs], the same base the tracker and camera metadata use).
+ * - One submission per distinct camera frame: repeated render frames for the same camera sample are
+ *   dropped instead of being stamped with synthetic timestamps.
  * - Creates an `EGL_RECORDABLE_ANDROID` window `EGLSurface` backed by `MediaCodec.createInputSurface()`,
  *   blits `SingleSceneCompositionSurface.sceneFbo` via `glBlitFramebuffer`, sets hardware presentation time
  *   via `EGLExt.eglPresentationTimeANDROID`, swaps the encoder surface, and strictly restores the
@@ -37,19 +54,34 @@ import java.util.concurrent.atomic.AtomicLong
  * - Captures live PCM 16-bit microphone audio via `AudioRecord`, encodes to AAC-LC (`audio/mp4a-latm`),
  *   and muxes synchronized video + audio tracks via `MediaMuxer` (falling back gracefully to video-only
  *   when audio is disabled or microphone permission is denied).
- * - Automatic fallback to deterministic frame-tracking mode in headless JVM/unit-test environments where
- *   hardware codecs/EGL are unavailable.
+ * - Encoder dimensions are validated against the device's advertised `VideoCapabilities` while
+ *   preserving the requested aspect ratio.
+ *
+ * Failure contract (R1–R6):
+ * - [startRecording] returns `false` and sets [lastError] when the hardware encoder cannot be created,
+ *   configured, started, or bound to an MP4 muxer. No output file is left behind.
+ * - [stopRecording] reports `errorMessage` and deletes the output file whenever no valid MP4 container
+ *   could be finalized. It never fabricates a placeholder file and never reports `COMPLETED` without a
+ *   playable muxed video.
+ * - Samples that arrive before the muxer is ready are buffered (bounded) and flushed in order rather
+ *   than discarded.
+ *
+ * Modes:
+ * - `useHardwareCodec = true` (production): hardware AVC encoding + optional AAC, muxed to MP4.
+ * - `useHardwareCodec = false` (deterministic frame-tracking mode, tests/headless): drives the state
+ *   machine and timestamp logic only. It **never** produces a video file and always reports
+ *   `errorMessage` from [stopRecording], because no encoder exists.
  */
 class VideoRecorderPipeline {
 
     companion object {
         const val EGL_RECORDABLE_ANDROID = 0x3142
-        private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
-        private const val EGL_OPENGL_ES2_BIT = 4
         private const val EOS_MAX_SPIN_COUNT = 250
         private const val REGULAR_MAX_SPIN_COUNT = 32
         private const val DEQUEUE_TIMEOUT_US = 4_000L
         private const val MAX_VIDEO_FRAMES_WAIT_FOR_AUDIO_FORMAT = 15L
+        private const val MAX_PENDING_VIDEO_SAMPLES = 64
+        private const val MAX_PENDING_VIDEO_BYTES = 8 * 1024 * 1024
     }
 
     enum class State {
@@ -98,6 +130,16 @@ class VideoRecorderPipeline {
     var lastError: String? = null
         private set
 
+    /**
+     * Verdict of the last completed [stopRecording] call, or `null` when the current session has not
+     * been stopped yet.
+     *
+     * Kept so a repeated stop returns that same verdict instead of synthesizing a fresh failure:
+     * re-stopping a successfully finalised session used to report `"Recorder was not in RECORDING
+     * state"`, presenting a valid, already-finalised MP4 as a failure (R4).
+     */
+    private var lastResult: RecordingResult? = null
+
     private val muxerLock = Any()
     private var mediaCodec: MediaCodec? = null
     private var audioCodec: MediaCodec? = null
@@ -105,16 +147,37 @@ class VideoRecorderPipeline {
     private var audioCaptureThread: Thread? = null
     private val audioLoopRunning = AtomicBoolean(false)
 
+    /**
+     * Serialises every AAC codec access. Three threads touch the audio codec: the audio capture
+     * thread (`feedPcmAudioSamples`), the GL/render thread (`recordGlSceneFboFrame`) and the stop
+     * path (`signalAndDrainAudioEndOfStream` / `stopAndReleaseAudioResourcesOnly`). Concurrent
+     * `dequeueOutputBuffer`/`releaseOutputBuffer` on one codec is undefined behaviour and surfaces as
+     * `MediaCodec: discarded an unknown buffer` plus null-message `CodecException`s.
+     */
+    private val audioCodecLock = Any()
+
+    /** End-of-stream must be signalled at most once per track per session. */
+    private var videoEosSignalled: Boolean = false
+    private var audioEosSignalled: Boolean = false
+
+    /** Encoded video samples actually handed to the muxer; a playable container needs at least one. */
+    @Volatile
+    private var videoSamplesWritten: Int = 0
+
     private var mediaMuxer: MediaMuxer? = null
     private var encoderInputSurface: Surface? = null
     private var eglEncoderDisplay: EGLDisplay? = null
     private var eglEncoderSurface: EGLSurface? = null
+
+    /** `EGLConfig` id of the GL context that created [eglEncoderSurface]; -1 when none. */
+    private var eglEncoderConfigId: Int = -1
     private var encoderWidth: Int = 720
     private var encoderHeight: Int = 1280
 
     private var muxerVideoTrackIndex: Int = -1
     private var muxerAudioTrackIndex: Int = -1
     private var muxerStarted: Boolean = false
+    private var muxerFinalized: Boolean = false
     private var hardwareEncoderActive: Boolean = false
     private var audioEncoderActive: Boolean = false
 
@@ -123,8 +186,26 @@ class VideoRecorderPipeline {
     private val recordedAudioSamples = AtomicLong(0L)
     private var firstFrameTimestampNs: Long = 0L
     private var lastFrameTimestampNs: Long = 0L
+
+    /**
+     * Shared presentation-timestamp origin for BOTH tracks. Established by the first video or audio
+     * sample to arrive, on the single [FrameClock.elapsedRealtimeNs] clock base (R6).
+     */
+    @Volatile
+    private var recordingBaselineNs: Long = 0L
+
+    /** Sensor timestamp of the last accepted video frame, used to suppress duplicate submissions. */
+    private var lastVideoSensorTimestampNs: Long = Long.MIN_VALUE
+
     private var lastPresentationTimeUs: Long = -1L
-    private var lastAudioPresentationTimeUs: Long = -1L
+
+    /** Encoded video samples that arrived before the muxer was started (R5). */
+    private val pendingVideoSamples =
+        PendingVideoSampleQueue(MAX_PENDING_VIDEO_SAMPLES, MAX_PENDING_VIDEO_BYTES)
+
+    /** Count of pre-start samples discarded because the bounded buffer overflowed. */
+    var droppedPendingVideoSamples: Int = 0
+        private set
 
     @Volatile
     var lastSubmittedPresentationTimeNs: Long = 0L
@@ -138,6 +219,36 @@ class VideoRecorderPipeline {
     var chosenRecordableEglConfig: Boolean = false
         private set
 
+    /** Presentation timestamp (µs) of the most recent AAC sample, or -1 before any audio. */
+    var lastAudioPresentationTimeUs: Long = -1L
+        private set
+
+    /**
+     * Diagnostic description of the last EGL failure on the encoder input path, or `null` when the
+     * GL-to-MediaCodec hand-off last succeeded. Populated with the exact EGL stage and error code
+     * (e.g. `eglMakeCurrent(encoderSurface) failed (EGL_BAD_MATCH 0x3009)`) so device logs identify
+     * the cause instead of a generic encoder error.
+     */
+    @Volatile
+    var lastEglFailure: String? = null
+        private set
+
+    /**
+     * Non-fatal teardown diagnostic from the most recent session.
+     *
+     * Teardown runs after the container is finalised. If a codec buffer cannot be drained once the
+     * container already holds valid samples, the recording is still successful — only the tail may be
+     * missing. That condition is reported here rather than through `RecordingResult.errorMessage`, so
+     * a valid MP4 is never presented as a failure (and vice versa).
+     */
+    @Volatile
+    var lastTeardownDiagnostic: String? = null
+        private set
+
+    /** Number of encoded video samples actually written into the container. */
+    val encodedVideoSampleCount: Int
+        get() = videoSamplesWritten
+
     val recordedFrameCount: Int
         get() = recordedFrames.get().toInt()
 
@@ -150,6 +261,10 @@ class VideoRecorderPipeline {
     val isAudioActive: Boolean
         get() = audioEncoderActive || recordedAudioSamples.get() > 0L
 
+    /** Encoded samples currently held until the muxer starts. Exposed for diagnostics/tests. */
+    val pendingVideoSampleCount: Int
+        get() = pendingVideoSamples.size
+
     val durationMs: Long
         get() = if (recordedFrames.get() <= 0L || lastFrameTimestampNs <= firstFrameTimestampNs) {
             0L
@@ -160,6 +275,13 @@ class VideoRecorderPipeline {
     val inputSurface: Surface?
         get() = encoderInputSurface
 
+    /**
+     * Starts a recording session.
+     *
+     * @return `false` when the request cannot be honoured — encoder creation/configuration/start
+     *   failure, unsupported dimensions, or MP4 muxer creation failure. On `false`, [state] is
+     *   `ERROR`, [lastError] explains the cause, and no output file is left behind.
+     */
     @Synchronized
     fun startRecording(config: RecordingConfig): Boolean {
         if (state == State.RECORDING || state == State.STOPPING) {
@@ -168,6 +290,7 @@ class VideoRecorderPipeline {
         releaseEncoderResources()
         activeConfig = config
         lastError = null
+        lastResult = null
         recordedFrames.set(0L)
         blittedGlFrames.set(0L)
         recordedAudioSamples.set(0L)
@@ -178,55 +301,167 @@ class VideoRecorderPipeline {
         lastSubmittedPresentationTimeNs = 0L
         lastBlittedSceneFboId = 0
         chosenRecordableEglConfig = false
+        lastEglFailure = null
+        lastTeardownDiagnostic = null
+        eglEncoderConfigId = -1
         hardwareEncoderActive = false
         audioEncoderActive = false
+        audioEosSignalled = false
+        videoEosSignalled = false
+        videoSamplesWritten = 0
+        muxerStarted = false
+        muxerFinalized = false
+        recordingBaselineNs = 0L
+        lastVideoSensorTimestampNs = Long.MIN_VALUE
+        droppedPendingVideoSamples = 0
+        pendingVideoSamples.clear()
 
-        val evenW = (config.width.coerceAtLeast(16) / 2) * 2
-        val evenH = (config.height.coerceAtLeast(16) / 2) * 2
-        encoderWidth = evenW
-        encoderHeight = evenH
+        encoderWidth = ((config.width.coerceAtLeast(16) / 2) * 2)
+        encoderHeight = ((config.height.coerceAtLeast(16) / 2) * 2)
         config.outputFile.parentFile?.mkdirs()
 
         if (config.useHardwareCodec) {
-            try {
-                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, evenW, evenH).apply {
-                    setInteger(
-                        MediaFormat.KEY_COLOR_FORMAT,
-                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                    )
-                    setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps.coerceAtLeast(500_000))
-                    setInteger(MediaFormat.KEY_FRAME_RATE, config.frameRateFps.coerceIn(15, 60))
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, config.iFrameIntervalSec.coerceAtLeast(1))
-                }
-                val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                val surface = codec.createInputSurface()
-                codec.start()
-                val muxer = MediaMuxer(
-                    config.outputFile.absolutePath,
-                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-                )
-                mediaCodec = codec
-                encoderInputSurface = surface
-                mediaMuxer = muxer
-                muxerVideoTrackIndex = -1
-                muxerAudioTrackIndex = -1
-                muxerStarted = false
-                hardwareEncoderActive = true
-
-                if (config.enableAudio) {
-                    startHardwareAudioPipelineIfPossible(config)
-                }
-            } catch (_: Throwable) {
-                // Headless JVM test or unsupported codec profile: fall back to deterministic tracking mode
+            if (!initHardwareEncoder(config)) {
+                discardOutputFile(config.outputFile)
                 releaseEncoderResources()
-                hardwareEncoderActive = false
-                audioEncoderActive = false
+                state = State.ERROR
+                return false
+            }
+            if (config.enableAudio) {
+                startHardwareAudioPipelineIfPossible(config)
             }
         }
+        // Otherwise: deterministic frame-tracking mode (state machine and timestamps only). It never
+        // produces an MP4, and stopRecording() reports that explicitly.
 
         state = State.RECORDING
         return true
+    }
+
+    /**
+     * Creates and starts the hardware AVC encoder plus the MP4 muxer.
+     *
+     * On any failure the partially-created resources are released and [lastError] is populated;
+     * the caller turns that into a hard `false` from [startRecording].
+     */
+    private fun initHardwareEncoder(config: RecordingConfig): Boolean {
+        var codec: MediaCodec? = null
+        var surface: Surface? = null
+        var muxer: MediaMuxer? = null
+        try {
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+
+            val videoCaps = try {
+                codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+            } catch (_: Throwable) {
+                null
+            }
+            val dims = if (videoCaps != null) {
+                resolveFromCapabilities(videoCaps, config.width, config.height)
+            } else {
+                null
+            }
+            if (dims == null) {
+                lastError = "Device H.264 encoder does not support ${config.width}x${config.height} " +
+                    "(or any aspect-preserving variant of it)"
+                return false
+            }
+            encoderWidth = dims.width
+            encoderHeight = dims.height
+
+            val format = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC,
+                dims.width,
+                dims.height
+            ).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps.coerceAtLeast(500_000))
+                setInteger(MediaFormat.KEY_FRAME_RATE, config.frameRateFps.coerceIn(15, 60))
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, config.iFrameIntervalSec.coerceAtLeast(1))
+            }
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            surface = codec.createInputSurface()
+            codec.start()
+
+            muxer = MediaMuxer(
+                config.outputFile.absolutePath,
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            )
+
+            mediaCodec = codec
+            encoderInputSurface = surface
+            mediaMuxer = muxer
+            muxerVideoTrackIndex = -1
+            muxerAudioTrackIndex = -1
+            muxerStarted = false
+            muxerFinalized = false
+            hardwareEncoderActive = true
+            return true
+        } catch (t: Throwable) {
+            lastError = "Video encoder initialization failed: ${t.message ?: t.javaClass.simpleName}"
+            try {
+                surface?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                codec?.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                codec?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Throwable) {
+            }
+            return false
+        }
+    }
+
+    private fun resolveFromCapabilities(
+        caps: MediaCodecInfo.VideoCapabilities,
+        requestedWidth: Int,
+        requestedHeight: Int
+    ): EncoderDimensions? {
+        val maxWidth = try {
+            caps.supportedWidths.upper
+        } catch (_: Throwable) {
+            requestedWidth
+        }
+        val maxHeight = try {
+            caps.supportedHeights.upper
+        } catch (_: Throwable) {
+            requestedHeight
+        }
+        val widthAlignment = try {
+            caps.widthAlignment
+        } catch (_: Throwable) {
+            2
+        }
+        val heightAlignment = try {
+            caps.heightAlignment
+        } catch (_: Throwable) {
+            2
+        }
+        return resolveEncoderDimensions(
+            requestedWidth = requestedWidth,
+            requestedHeight = requestedHeight,
+            maxWidth = maxWidth,
+            maxHeight = maxHeight,
+            widthAlignment = widthAlignment,
+            heightAlignment = heightAlignment,
+            isSizeSupported = { w, h ->
+                try {
+                    caps.isSizeSupported(w, h)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -297,7 +532,8 @@ class VideoRecorderPipeline {
             try {
                 val readBytes = rec.read(pcmBuf, 0, pcmBuf.size)
                 if (readBytes > 0) {
-                    feedPcmAudioSamples(pcmBuf, readBytes, System.nanoTime())
+                    // R6: audio is stamped on the same monotonic clock base as video.
+                    feedPcmAudioSamples(pcmBuf, readBytes, FrameClock.elapsedRealtimeNs())
                 }
             } catch (_: Throwable) {
                 break
@@ -306,13 +542,16 @@ class VideoRecorderPipeline {
     }
 
     /**
-     * Feeds PCM 16-bit audio samples at [timestampNs] into the AAC encoder (or deterministic audio tracker
-     * in headless unit test mode).
+     * Feeds PCM 16-bit audio samples at [timestampNs] into the AAC encoder (or deterministic audio
+     * tracker in frame-tracking mode).
+     *
+     * [timestampNs] must be on the [FrameClock.elapsedRealtimeNs] base — the same clock as video —
+     * so that both tracks share one timeline (R6). The default argument already satisfies this.
      */
     fun feedPcmAudioSamples(
         pcmData: ByteArray,
         length: Int = pcmData.size,
-        timestampNs: Long = System.nanoTime()
+        timestampNs: Long = FrameClock.elapsedRealtimeNs()
     ): Boolean {
         if (state != State.RECORDING || length <= 0) return false
         val activeCfg = activeConfig ?: return false
@@ -321,12 +560,12 @@ class VideoRecorderPipeline {
         val sampleCount = (length / 2).coerceAtLeast(1)
         recordedAudioSamples.addAndGet(sampleCount.toLong())
 
-        val safeTsNs = if (timestampNs > 0L) timestampNs else System.nanoTime()
-        val baseNs = if (firstFrameTimestampNs > 0L) firstFrameTimestampNs else safeTsNs
-        val rawPtsUs = ((safeTsNs - baseNs).coerceAtLeast(0L)) / 1_000L
+        val safeTsNs = if (timestampNs > 0L) timestampNs else FrameClock.elapsedRealtimeNs()
         val monotonicAudioPtsUs = synchronized(muxerLock) {
+            if (recordingBaselineNs == 0L) recordingBaselineNs = safeTsNs
+            val rawPtsUs = ((safeTsNs - recordingBaselineNs).coerceAtLeast(0L)) / 1_000L
             val next = if (rawPtsUs <= lastAudioPresentationTimeUs) {
-                lastAudioPresentationTimeUs + 1_000L
+                lastAudioPresentationTimeUs + 1L
             } else {
                 rawPtsUs
             }
@@ -334,21 +573,27 @@ class VideoRecorderPipeline {
             next
         }
 
-        val aCodec = audioCodec
-        if (hardwareEncoderActive && audioEncoderActive && aCodec != null) {
-            try {
-                val inIdx = aCodec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-                if (inIdx >= 0) {
-                    val inBuf = aCodec.getInputBuffer(inIdx)
-                    if (inBuf != null) {
-                        inBuf.clear()
-                        val bytesToCopy = length.coerceAtMost(inBuf.remaining())
-                        inBuf.put(pcmData, 0, bytesToCopy)
-                        aCodec.queueInputBuffer(inIdx, 0, bytesToCopy, monotonicAudioPtsUs, 0)
+        if (hardwareEncoderActive && audioEncoderActive) {
+            // Serialised against the GL thread's drain and the stop path's EOS handling; concurrent
+            // dequeue/release on one AAC codec is what produced "discarded an unknown buffer".
+            synchronized(audioCodecLock) {
+                val aCodec = audioCodec
+                if (audioEncoderActive && aCodec != null) {
+                    try {
+                        val inIdx = aCodec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
+                        if (inIdx >= 0) {
+                            val inBuf = aCodec.getInputBuffer(inIdx)
+                            if (inBuf != null) {
+                                inBuf.clear()
+                                val bytesToCopy = length.coerceAtMost(inBuf.remaining())
+                                inBuf.put(pcmData, 0, bytesToCopy)
+                                aCodec.queueInputBuffer(inIdx, 0, bytesToCopy, monotonicAudioPtsUs, 0)
+                            }
+                        }
+                        drainAudioEncoderLocked(endOfStream = false)
+                    } catch (_: Throwable) {
                     }
                 }
-                drainAudioEncoder(endOfStream = false)
-            } catch (_: Throwable) {
             }
         }
         return true
@@ -357,8 +602,14 @@ class VideoRecorderPipeline {
     /**
      * Blits `SingleSceneCompositionSurface.sceneFbo` (`sceneFboId`) directly into the hardware
      * `MediaCodec` input `EGLSurface` on the GL thread, sets the monotonic presentation timestamp via
-     * `EGLExt.eglPresentationTimeANDROID`, swaps the encoder surface, and restores the `GLSurfaceView`
-     * draw/read `EGLSurface` before draining encoded packets.
+     * `EGLExt.eglPresentationTimeANDROID`, swaps the encoder surface, and restores the
+     * `GLSurfaceView` draw/read `EGLSurface` before draining encoded packets.
+     *
+     * Called once per rendered frame. Frames that carry the same camera sensor timestamp as the
+     * previously accepted frame are skipped (they are repeated render frames for one camera sample),
+     * so the encoder receives exactly one sample per captured frame (R3).
+     *
+     * @return `false` only on an encoder drain failure; a skipped duplicate returns `true`.
      */
     @Synchronized
     fun recordGlSceneFboFrame(
@@ -369,8 +620,10 @@ class VideoRecorderPipeline {
         sensorTimestampNs: Long
     ): Boolean {
         if (state != State.RECORDING) return false
-        val monotonicPtsUs = advanceMonotonicVideoTimestampUs(sensorTimestampNs)
-        val presentationTimeNs = monotonicPtsUs * 1_000L
+        val ptsUs = computeVideoPtsUs(sensorTimestampNs)
+        if (ptsUs == SKIP_FRAME) return true
+
+        val presentationTimeNs = ptsUs * 1_000L
         lastSubmittedPresentationTimeNs = presentationTimeNs
         lastBlittedSceneFboId = sceneFboId
         blittedGlFrames.incrementAndGet()
@@ -378,33 +631,41 @@ class VideoRecorderPipeline {
         if (hardwareEncoderActive) {
             val surface = encoderInputSurface
             if (surface != null && sceneFboId != 0) {
-                blitSceneFboToEncoderEglSurfaceOnGlThread(
+                val submitted = blitSceneFboToEncoderEglSurfaceOnGlThread(
                     sceneFboId = sceneFboId,
                     srcWidth = srcWidth,
                     srcHeight = srcHeight,
                     encoderSurface = surface,
                     presentationTimeNs = presentationTimeNs
                 )
-            }
-            try {
-                drainVideoEncoder(endOfStream = false)
-                if (audioEncoderActive) {
-                    drainAudioEncoder(endOfStream = false)
+                if (!submitted) {
+                    // Fail fast with the real cause: a frame that never reached the encoder cannot be
+                    // recovered by draining longer, and continuing would only produce a 0-byte file.
+                    abortRecording(
+                        "Failed to submit frame to the video encoder: " +
+                            (lastEglFailure ?: "unknown EGL failure")
+                    )
+                    return false
                 }
-            } catch (t: Throwable) {
-                lastError = t.message ?: "Encoder drain failure"
-                state = State.ERROR
-                releaseEncoderResources()
+            }
+            val videoDrain = drainVideoEncoder(endOfStream = false)
+            if (videoDrain.error != null) {
+                abortRecording("Encoder drain failure: ${videoDrain.error}")
                 return false
+            }
+            if (audioEncoderActive) {
+                val audioDrain = drainAudioEncoderSafely(endOfStream = false)
+                // Audio is optional: a dropped AAC sample must never abort a valid video capture.
+                if (audioDrain.error != null) lastTeardownDiagnostic = audioDrain.error
             }
         }
         return true
     }
 
     /**
-     * Records a composed scene frame at [sensorTimestampNs] (monotonic nanoseconds).
-     * Enforces strictly increasing `presentationTimeUs` and drains encoded H.264 NAL units when
-     * hardware `MediaCodec` is active.
+     * Records a composed scene frame at [sensorTimestampNs] (monotonic nanoseconds, same clock as
+     * [FrameClock.elapsedRealtimeNs]). Enforces strictly increasing `presentationTimeUs` and drains
+     * encoded H.264 NAL units when hardware `MediaCodec` is active.
      */
     @Synchronized
     fun recordComposedFrame(
@@ -412,179 +673,247 @@ class VideoRecorderPipeline {
         @Suppress("UNUSED_PARAMETER") composedBitmap: Bitmap? = null
     ): Boolean {
         if (state != State.RECORDING) return false
-        val monotonicPtsUs = advanceMonotonicVideoTimestampUs(sensorTimestampNs)
-        lastSubmittedPresentationTimeNs = monotonicPtsUs * 1_000L
+        val ptsUs = computeVideoPtsUs(sensorTimestampNs)
+        if (ptsUs == SKIP_FRAME) return true
+        lastSubmittedPresentationTimeNs = ptsUs * 1_000L
 
         if (hardwareEncoderActive) {
-            try {
-                drainVideoEncoder(endOfStream = false)
-                if (audioEncoderActive) {
-                    drainAudioEncoder(endOfStream = false)
-                }
-            } catch (t: Throwable) {
-                lastError = t.message ?: "Encoder drain failure"
-                state = State.ERROR
-                releaseEncoderResources()
+            val videoDrain = drainVideoEncoder(endOfStream = false)
+            if (videoDrain.error != null) {
+                abortRecording("Encoder drain failure: ${videoDrain.error}")
                 return false
+            }
+            if (audioEncoderActive) {
+                val audioDrain = drainAudioEncoderSafely(endOfStream = false)
+                if (audioDrain.error != null) lastTeardownDiagnostic = audioDrain.error
             }
         }
         return true
     }
 
-    private fun advanceMonotonicVideoTimestampUs(sensorTimestampNs: Long): Long {
-        val safeTsNs = if (sensorTimestampNs > 0L) sensorTimestampNs else System.nanoTime()
-        if (recordedFrames.get() == 0L) {
-            firstFrameTimestampNs = safeTsNs
-            lastFrameTimestampNs = safeTsNs
-        } else {
-            // Enforce monotonic timestamp ordering
-            lastFrameTimestampNs = maxOf(lastFrameTimestampNs + 1_000_000L, safeTsNs)
-        }
+    /**
+     * Computes and registers the presentation timestamp for a new video frame.
+     *
+     * @return the timestamp in microseconds, or [SKIP_FRAME] when this render frame carries the same
+     *   camera sample as the previous one (duplicate render frame) or an out-of-order sample. Both
+     *   cases must be dropped rather than stamped with a synthetic timestamp (R3).
+     */
+    private fun computeVideoPtsUs(sensorTimestampNs: Long): Long {
+        val tsNs = if (sensorTimestampNs > 0L) sensorTimestampNs else FrameClock.elapsedRealtimeNs()
+        val hasPrevious = recordedFrames.get() > 0L
+        if (hasPrevious && tsNs == lastVideoSensorTimestampNs) return SKIP_FRAME
+        if (hasPrevious && tsNs < lastVideoSensorTimestampNs) return SKIP_FRAME
 
-        val rawPtsUs = (lastFrameTimestampNs - firstFrameTimestampNs) / 1_000L
-        val monotonicPtsUs = if (rawPtsUs <= lastPresentationTimeUs) {
-            lastPresentationTimeUs + 1_000L
-        } else {
-            rawPtsUs
+        synchronized(muxerLock) {
+            if (recordingBaselineNs == 0L) recordingBaselineNs = tsNs
         }
-        lastPresentationTimeUs = monotonicPtsUs
+        lastVideoSensorTimestampNs = tsNs
+        if (!hasPrevious) firstFrameTimestampNs = tsNs
+        lastFrameTimestampNs = tsNs
         recordedFrames.incrementAndGet()
-        return monotonicPtsUs
+
+        // Real timestamps only: no synthetic per-frame advance. A +1 µs tie-break is used only if
+        // two distinct samples land in the same microsecond.
+        val rawPtsUs = ((tsNs - recordingBaselineNs).coerceAtLeast(0L)) / 1_000L
+        val ptsUs = if (rawPtsUs > lastPresentationTimeUs) rawPtsUs else lastPresentationTimeUs + 1L
+        lastPresentationTimeUs = ptsUs
+        return ptsUs
     }
 
+    /**
+     * Blits the scene FBO into the MediaCodec input surface on the GL thread.
+     *
+     * The encoder `EGLSurface` **must** be created with the same `EGLConfig` as the EGLContext that
+     * owns `sceneFbo`; otherwise `eglMakeCurrent` fails with `EGL_BAD_MATCH` and no frame ever reaches
+     * the encoder (0 input, 0 output, 0-byte MP4).
+     *
+     * @return true only when the frame was blitted, timestamped and swapped into the encoder surface.
+     *   On false, [lastEglFailure] describes the exact failing stage.
+     */
     private fun blitSceneFboToEncoderEglSurfaceOnGlThread(
         sceneFboId: Int,
         srcWidth: Int,
         srcHeight: Int,
         encoderSurface: Surface,
         presentationTimeNs: Long
-    ) {
-        try {
-            val display = EGL14.eglGetCurrentDisplay()
-            val context = EGL14.eglGetCurrentContext()
-            if (display == null || display == EGL14.EGL_NO_DISPLAY ||
-                context == null || context == EGL14.EGL_NO_CONTEXT
-            ) {
-                return
-            }
-            val prevDrawSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
-            val prevReadSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
-
-            val encEglSurface = ensureEglEncoderSurface(display, encoderSurface) ?: return
-            if (!EGL14.eglMakeCurrent(display, encEglSurface, encEglSurface, context)) {
-                return
-            }
-            try {
-                val sw = srcWidth.coerceAtLeast(1)
-                val sh = srcHeight.coerceAtLeast(1)
-                val dw = encoderWidth.coerceAtLeast(1)
-                val dh = encoderHeight.coerceAtLeast(1)
-
-                GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, sceneFboId)
-                GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
-                GLES30.glViewport(0, 0, dw, dh)
-                GLES30.glBlitFramebuffer(
-                    0, 0, sw, sh,
-                    0, 0, dw, dh,
-                    GLES30.GL_COLOR_BUFFER_BIT,
-                    GLES30.GL_LINEAR
-                )
-                GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
-
-                EGLExt.eglPresentationTimeANDROID(display, encEglSurface, presentationTimeNs)
-                EGL14.eglSwapBuffers(display, encEglSurface)
-            } finally {
-                // Strictly restore GLSurfaceView's previous draw/read EGLSurface and viewport
-                if (prevDrawSurface != null && prevReadSurface != null &&
-                    prevDrawSurface != EGL14.EGL_NO_SURFACE
-                ) {
-                    EGL14.eglMakeCurrent(display, prevDrawSurface, prevReadSurface, context)
-                }
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                GLES30.glViewport(0, 0, srcWidth.coerceAtLeast(1), srcHeight.coerceAtLeast(1))
-            }
-        } catch (_: Throwable) {
-            // Headless JVM test environment without active EGL display
+    ): Boolean {
+        val display = EGL14.eglGetCurrentDisplay()
+        val context = EGL14.eglGetCurrentContext()
+        if (display == null || display == EGL14.EGL_NO_DISPLAY ||
+            context == null || context == EGL14.EGL_NO_CONTEXT
+        ) {
+            lastEglFailure = "No EGL context is current on the render thread"
+            return false
         }
+        val prevDrawSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+        val prevReadSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
+
+        val encEglSurface = ensureEglEncoderSurface(display, context, encoderSurface) ?: return false
+        if (!EGL14.eglMakeCurrent(display, encEglSurface, encEglSurface, context)) {
+            lastEglFailure = describeEglFailure("eglMakeCurrent(encoderSurface)", EGL14.eglGetError())
+            return false
+        }
+
+        var submitted = false
+        try {
+            val sw = srcWidth.coerceAtLeast(1)
+            val sh = srcHeight.coerceAtLeast(1)
+            val dw = encoderWidth.coerceAtLeast(1)
+            val dh = encoderHeight.coerceAtLeast(1)
+
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, sceneFboId)
+            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, dw, dh)
+            GLES30.glBlitFramebuffer(
+                0, 0, sw, sh,
+                0, 0, dw, dh,
+                GLES30.GL_COLOR_BUFFER_BIT,
+                GLES30.GL_LINEAR
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+
+            // Clear any pending GL errors (bounded) so a stale error cannot be attributed to the
+            // presentation-timestamp / swap calls below.
+            for (drain in 0 until 8) {
+                if (GLES30.glGetError() == GLES30.GL_NO_ERROR) break
+            }
+
+            if (!EGLExt.eglPresentationTimeANDROID(display, encEglSurface, presentationTimeNs)) {
+                lastEglFailure =
+                    describeEglFailure("eglPresentationTimeANDROID", EGL14.eglGetError())
+            } else if (!EGL14.eglSwapBuffers(display, encEglSurface)) {
+                lastEglFailure = describeEglFailure("eglSwapBuffers(encoderSurface)", EGL14.eglGetError())
+            } else {
+                submitted = true
+            }
+        } catch (t: Throwable) {
+            lastEglFailure = "GL blit failed: ${t.javaClass.simpleName}: ${t.message}"
+        } finally {
+            // Strictly restore GLSurfaceView's previous draw/read EGLSurface and viewport
+            if (prevDrawSurface != null && prevReadSurface != null &&
+                prevDrawSurface != EGL14.EGL_NO_SURFACE
+            ) {
+                if (!EGL14.eglMakeCurrent(display, prevDrawSurface, prevReadSurface, context) &&
+                    lastEglFailure == null
+                ) {
+                    lastEglFailure =
+                        describeEglFailure("eglMakeCurrent(restorePreviewSurface)", EGL14.eglGetError())
+                }
+            }
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, srcWidth.coerceAtLeast(1), srcHeight.coerceAtLeast(1))
+        }
+        return submitted
     }
 
-    private fun ensureEglEncoderSurface(display: EGLDisplay, surface: Surface): EGLSurface? {
+    /**
+     * Creates (or reuses) the `EGLSurface` that wraps the MediaCodec input surface.
+     *
+     * The config is taken from the **current EGLContext** rather than chosen independently: creating
+     * the encoder surface with a different config than the context is what produced
+     * `EGL_BAD_MATCH (0x3009)` on every frame. That config is additionally required to be
+     * `EGL_RECORDABLE_ANDROID` for a MediaCodec input surface to be usable.
+     */
+    private fun ensureEglEncoderSurface(
+        display: EGLDisplay,
+        context: EGLContext,
+        surface: Surface
+    ): EGLSurface? {
+        val contextConfigId = queryContextConfigId(display, context)
+        if (contextConfigId <= 0) {
+            lastEglFailure = "Unable to read the EGLConfig of the current GL context"
+            return null
+        }
         val existing = eglEncoderSurface
-        if (existing != null && existing != EGL14.EGL_NO_SURFACE && eglEncoderDisplay == display) {
+        if (existing != null && existing != EGL14.EGL_NO_SURFACE &&
+            eglEncoderDisplay == display && eglEncoderConfigId == contextConfigId
+        ) {
             return existing
         }
         releaseEglEncoderSurfaceOnly()
 
-        val config = chooseRecordableEglConfig(display) ?: return null
-        val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
-        val created = EGL14.eglCreateWindowSurface(display, config, surface, surfaceAttribs, 0)
+        val config = findEglConfigById(display, contextConfigId)
+        if (config == null) {
+            lastEglFailure =
+                "Unable to resolve EGLConfig 0x${Integer.toHexString(contextConfigId)} for the current GL context"
+            return null
+        }
+        chosenRecordableEglConfig = isRecordableConfig(display, config)
+        if (!chosenRecordableEglConfig) {
+            lastEglFailure = "The GL context's EGLConfig is not EGL_RECORDABLE_ANDROID; " +
+                "a MediaCodec input surface requires a recordable EGLConfig"
+            return null
+        }
+
+        val created = EGL14.eglCreateWindowSurface(
+            display,
+            config,
+            surface,
+            intArrayOf(EGL14.EGL_NONE),
+            0
+        )
         if (created == null || created == EGL14.EGL_NO_SURFACE) {
+            lastEglFailure =
+                describeEglFailure("eglCreateWindowSurface(encoderSurface)", EGL14.eglGetError())
             return null
         }
         eglEncoderDisplay = display
         eglEncoderSurface = created
+        eglEncoderConfigId = contextConfigId
         return created
     }
 
-    /**
-     * Selects an `EGLConfig` with `EGL_RECORDABLE_ANDROID = 1` (`0x3142`) for `MediaCodec.createInputSurface()`,
-     * falling back cleanly to standard RGBA8 ES3/ES2 if the driver does not advertise the extension.
-     */
-    internal fun chooseRecordableEglConfig(display: EGLDisplay): EGLConfig? {
-        val recordableSpecEs3 = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
-            EGL_RECORDABLE_ANDROID, 1,
-            EGL14.EGL_NONE
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val numConfigs = IntArray(1)
-        if (EGL14.eglChooseConfig(display, recordableSpecEs3, 0, configs, 0, 1, numConfigs, 0) &&
-            numConfigs[0] > 0 && configs[0] != null
-        ) {
-            chosenRecordableEglConfig = true
-            return configs[0]
-        }
+    private fun queryContextConfigId(display: EGLDisplay, context: EGLContext): Int {
+        val out = IntArray(1)
+        return if (EGL14.eglQueryContext(display, context, EGL14.EGL_CONFIG_ID, out, 0)) out[0] else -1
+    }
 
-        val recordableSpecEs2 = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-            EGL_RECORDABLE_ANDROID, 1,
-            EGL14.EGL_NONE
-        )
-        if (EGL14.eglChooseConfig(display, recordableSpecEs2, 0, configs, 0, 1, numConfigs, 0) &&
-            numConfigs[0] > 0 && configs[0] != null
-        ) {
-            chosenRecordableEglConfig = true
-            return configs[0]
-        }
-
-        val fallbackSpec = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_NONE
-        )
-        if (EGL14.eglChooseConfig(display, fallbackSpec, 0, configs, 0, 1, numConfigs, 0) &&
-            numConfigs[0] > 0
-        ) {
-            return configs[0]
+    private fun findEglConfigById(display: EGLDisplay, configId: Int): EGLConfig? {
+        val count = IntArray(1)
+        if (!EGL14.eglGetConfigs(display, null, 0, 0, count, 0) || count[0] <= 0) return null
+        val configs = arrayOfNulls<EGLConfig>(count[0])
+        if (!EGL14.eglGetConfigs(display, configs, 0, count[0], count, 0)) return null
+        val value = IntArray(1)
+        for (candidate in configs) {
+            if (candidate == null) continue
+            if (EGL14.eglGetConfigAttrib(display, candidate, EGL14.EGL_CONFIG_ID, value, 0) &&
+                value[0] == configId
+            ) {
+                return candidate
+            }
         }
         return null
     }
 
+    private fun isRecordableConfig(display: EGLDisplay, config: EGLConfig): Boolean {
+        val value = IntArray(1)
+        // An unsupported attribute makes eglGetConfigAttrib return false -> treat as non-recordable.
+        if (!EGL14.eglGetConfigAttrib(display, config, EGL_RECORDABLE_ANDROID, value, 0)) return false
+        return value[0] == EGL14.EGL_TRUE
+    }
+
+    /**
+     * Stops the current recording and finalises the MP4 container.
+     *
+     * Teardown order (R4): signal EOS and drain encoded audio/video -> `MediaMuxer.stop()` ->
+     * codec stop/release -> surface release -> muxer release. The container is therefore finalised
+     * while the codec is still alive, so no pending sample is lost to an early `codec.stop()`.
+     *
+     * If no valid container could be finalised, the output file is deleted and [RecordingResult.errorMessage]
+     * explains why. This method never reports `COMPLETED` for a session that produced no playable video.
+     */
     @Synchronized
     fun stopRecording(): RecordingResult {
         val cfg = activeConfig ?: RecordingConfig(outputFile = File("unconfigured.mp4"))
         if (state != State.RECORDING) {
+            // A stop that already ran owns this session's verdict: repeat it verbatim rather than
+            // synthesizing a fresh failure, which reported an already-finalised MP4 as an error the
+            // second time the UI (or a lifecycle callback) stopped the same session (R4).
+            lastResult?.let { return it }
+
+            // The session was never stopped because it died mid-recording, or never started at all.
+            // Surface the failure and guarantee that no partial MP4 survives it (R1).
+            if (lastError != null) discardOutputFile(cfg.outputFile)
             return RecordingResult(
                 outputFile = cfg.outputFile,
                 recordedFrameCount = recordedFrameCount,
@@ -609,37 +938,37 @@ class VideoRecorderPipeline {
 
         val usedHw = hardwareEncoderActive
         val hadAudio = audioEncoderActive || (cfg.enableAudio && recordedAudioSamples.get() > 0L)
-        if (hardwareEncoderActive) {
-            try {
-                if (audioEncoderActive) {
-                    signalAndDrainAudioEndOfStream()
-                }
-                drainVideoEncoder(endOfStream = true)
-            } catch (t: Throwable) {
-                lastError = t.message
+
+        if (usedHw) {
+            // Teardown errors are diagnostics, not verdicts: the recording's outcome is decided by
+            // whether a valid container with encoded samples was produced. A codec that errors while
+            // flushing the last buffer must not turn a playable MP4 into a reported failure.
+            if (audioEncoderActive) {
+                val audioDrain = signalAndDrainAudioEndOfStream()
+                if (audioDrain.error != null) lastTeardownDiagnostic = audioDrain.error
             }
-        } else {
-            // Write a minimal valid ISO BMFF / MP4 ftyp box header in headless mode if frames were recorded
-            if (recordedFrames.get() > 0L) {
-                try {
-                    val ftypBytes = byteArrayOf(
-                        0x00, 0x00, 0x00, 0x18,
-                        'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
-                        'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte(), '2'.code.toByte(),
-                        0x00, 0x00, 0x00, 0x00,
-                        'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte(), '2'.code.toByte(),
-                        'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte()
-                    )
-                    cfg.outputFile.writeBytes(ftypBytes)
-                } catch (t: Throwable) {
-                    lastError = t.message
-                }
-            }
+            val videoDrain = drainVideoEncoder(endOfStream = true)
+            if (videoDrain.error != null) lastTeardownDiagnostic = videoDrain.error
+            // R4: finalise the container before the codec is torn down.
+            finalizeMuxerIfStarted()
         }
+
+        if (lastError == null) {
+            lastError = resolveRecordingFailure(
+                encoderUsed = usedHw,
+                containerFinalized = muxerFinalized,
+                samplesWritten = videoSamplesWritten
+            )
+        }
+        if (lastError != null) {
+            // R1/R5: never leave a fake or incomplete MP4 behind.
+            discardOutputFile(cfg.outputFile)
+        }
+
         releaseEncoderResources()
         state = if (lastError == null) State.COMPLETED else State.ERROR
 
-        return RecordingResult(
+        val result = RecordingResult(
             outputFile = cfg.outputFile,
             recordedFrameCount = recordedFrameCount,
             durationMs = durationMs,
@@ -647,10 +976,12 @@ class VideoRecorderPipeline {
             lastTimestampNs = lastFrameTimestampNs,
             usedHardwareEncoder = usedHw,
             errorMessage = lastError,
-            audioRecorded = hadAudio,
+            audioRecorded = hadAudio && lastError == null,
             recordedAudioSampleCount = recordedAudioSampleCount,
             blittedGlFrameCount = blittedGlFrameCount
         )
+        lastResult = result
+        return result
     }
 
     @Synchronized
@@ -659,6 +990,7 @@ class VideoRecorderPipeline {
         state = State.IDLE
         activeConfig = null
         lastError = null
+        lastResult = null
         recordedFrames.set(0L)
         blittedGlFrames.set(0L)
         recordedAudioSamples.set(0L)
@@ -669,10 +1001,41 @@ class VideoRecorderPipeline {
         lastSubmittedPresentationTimeNs = 0L
         lastBlittedSceneFboId = 0
         chosenRecordableEglConfig = false
+        muxerStarted = false
+        muxerFinalized = false
+        recordingBaselineNs = 0L
+        lastVideoSensorTimestampNs = Long.MIN_VALUE
+        droppedPendingVideoSamples = 0
+        pendingVideoSamples.clear()
+    }
+
+    private fun discardOutputFile(file: File) {
+        try {
+            if (file.exists()) file.delete()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Aborts the current session with [message] (R1).
+     *
+     * A mid-recording encoder failure used to leave the partially-written MP4 on disk while the
+     * session reported `ERROR`, so there was no cleanup path left: a later [stopRecording] takes the
+     * "not recording" branch and could only hand the failure back alongside a junk file. Failing the
+     * session now removes that file too, so `ERROR` and "a file exists" stay mutually exclusive.
+     */
+    private fun abortRecording(message: String) {
+        lastError = message
+        state = State.ERROR
+        releaseEncoderResources()
+        activeConfig?.let { discardOutputFile(it.outputFile) }
     }
 
     private fun startMuxerIfReadyLocked(forceVideoOnlyIfStalled: Boolean = false) {
-        if (muxerStarted) return
+        if (muxerStarted) {
+            flushPendingVideoSamplesLocked()
+            return
+        }
         val muxer = mediaMuxer ?: return
         if (muxerVideoTrackIndex < 0) return
 
@@ -688,23 +1051,57 @@ class VideoRecorderPipeline {
             }
             muxer.start()
             muxerStarted = true
+            // R5: replay the samples that arrived before the muxer could start.
+            flushPendingVideoSamplesLocked()
         }
     }
 
-    private fun drainVideoEncoder(endOfStream: Boolean) {
-        val codec = mediaCodec ?: return
+    /** Writes buffered pre-start video samples in capture order (R5). Caller holds [muxerLock]. */
+    private fun flushPendingVideoSamplesLocked() {
+        if (!muxerStarted || muxerVideoTrackIndex < 0) return
+        if (pendingVideoSamples.isEmpty) return
         val muxer = mediaMuxer ?: return
-        if (endOfStream) {
+        val info = MediaCodec.BufferInfo()
+        try {
+            pendingVideoSamples.drainTo { sample ->
+                info.set(0, sample.data.size, sample.ptsUs, sample.flags)
+                muxer.writeSampleData(muxerVideoTrackIndex, ByteBuffer.wrap(sample.data), info)
+                videoSamplesWritten++
+            }
+        } catch (t: Throwable) {
+            if (lastError == null) lastError = t.message ?: "Failed to write buffered video samples"
+        }
+    }
+
+    private fun drainVideoEncoder(endOfStream: Boolean): DrainOutcome {
+        val codec = mediaCodec ?: return DrainOutcome(eosReached = false, error = null)
+        val muxer = mediaMuxer ?: return DrainOutcome(eosReached = false, error = null)
+
+        var error: String? = null
+        if (endOfStream && !videoEosSignalled) {
+            // Signal EOS exactly once per session. A second signal is what turns a healthy teardown
+            // into a codec error during the stop path.
+            videoEosSignalled = true
             try {
                 codec.signalEndOfInputStream()
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                error = "signalEndOfInputStream failed (${describeThrowableDetail(t)})"
             }
         }
+
         val bufferInfo = MediaCodec.BufferInfo()
         val maxSpins = if (endOfStream) EOS_MAX_SPIN_COUNT else REGULAR_MAX_SPIN_COUNT
         var spinCount = 0
+        var eosReached = false
         while (spinCount < maxSpins) {
-            val outIndex = codec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
+            val outIndex = try {
+                codec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
+            } catch (t: Throwable) {
+                return DrainOutcome(
+                    eosReached = eosReached,
+                    error = error ?: "dequeueOutputBuffer failed (${describeThrowableDetail(t)})"
+                )
+            }
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 if (!endOfStream) break
                 spinCount++
@@ -716,51 +1113,99 @@ class VideoRecorderPipeline {
                     startMuxerIfReadyLocked(forceVideoOnlyIfStalled = endOfStream)
                 }
             } else if (outIndex >= 0) {
-                val encodedData = codec.getOutputBuffer(outIndex)
-                synchronized(muxerLock) {
-                    if (!muxerStarted) {
-                        startMuxerIfReadyLocked(forceVideoOnlyIfStalled = endOfStream)
+                try {
+                    val encodedData = codec.getOutputBuffer(outIndex)
+                    synchronized(muxerLock) {
+                        if (!muxerStarted) {
+                            startMuxerIfReadyLocked(forceVideoOnlyIfStalled = endOfStream)
+                        }
+                        if (encodedData != null && bufferInfo.size > 0 &&
+                            (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                        ) {
+                            if (muxerStarted && muxerVideoTrackIndex >= 0) {
+                                encodedData.position(bufferInfo.offset)
+                                encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                                muxer.writeSampleData(muxerVideoTrackIndex, encodedData, bufferInfo)
+                                videoSamplesWritten++
+                            } else if (!endOfStream) {
+                                // R5: muxer not ready yet — buffer the sample instead of dropping it.
+                                val bytes = ByteArray(bufferInfo.size)
+                                encodedData.position(bufferInfo.offset)
+                                encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                                encodedData.get(bytes, 0, bufferInfo.size)
+                                if (!pendingVideoSamples.add(
+                                        bufferInfo.presentationTimeUs,
+                                        bufferInfo.flags,
+                                        bytes
+                                    )
+                                ) {
+                                    droppedPendingVideoSamples++
+                                }
+                            }
+                        }
                     }
-                    if (encodedData != null && bufferInfo.size > 0 && muxerStarted &&
-                        muxerVideoTrackIndex >= 0 &&
-                        (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                    ) {
-                        encodedData.position(bufferInfo.offset)
-                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                        muxer.writeSampleData(muxerVideoTrackIndex, encodedData, bufferInfo)
+                } catch (t: Throwable) {
+                    if (error == null) error = "writeSampleData failed (${describeThrowableDetail(t)})"
+                } finally {
+                    // Buffer ownership: always hand the output buffer back, even when writing failed.
+                    // A leaked buffer makes MediaCodec report "discarded an unknown buffer" at stop().
+                    try {
+                        codec.releaseOutputBuffer(outIndex, false)
+                    } catch (_: Throwable) {
                     }
                 }
-                codec.releaseOutputBuffer(outIndex, false)
                 if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    eosReached = true
                     break
                 }
             }
         }
+        return DrainOutcome(eosReached = eosReached, error = error)
     }
 
-    private fun signalAndDrainAudioEndOfStream() {
-        val aCodec = audioCodec ?: return
-        try {
-            val inIdx = aCodec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-            if (inIdx >= 0) {
-                val ptsUs = synchronized(muxerLock) {
-                    (lastAudioPresentationTimeUs + 1_000L).coerceAtLeast(0L)
+    private fun signalAndDrainAudioEndOfStream(): DrainOutcome {
+        synchronized(audioCodecLock) {
+            val aCodec = audioCodec ?: return DrainOutcome(eosReached = false, error = null)
+            var error: String? = null
+            if (!audioEosSignalled) {
+                audioEosSignalled = true
+                try {
+                    val inIdx = aCodec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val ptsUs = synchronized(muxerLock) {
+                            (lastAudioPresentationTimeUs + 1_000L).coerceAtLeast(0L)
+                        }
+                        aCodec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    }
+                } catch (t: Throwable) {
+                    error = "audio EOS signal failed (${describeThrowableDetail(t)})"
                 }
-                aCodec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
-            drainAudioEncoder(endOfStream = true)
-        } catch (_: Throwable) {
+            val drained = drainAudioEncoderLocked(endOfStream = true)
+            return DrainOutcome(drained.eosReached, error ?: drained.error)
         }
     }
 
-    private fun drainAudioEncoder(endOfStream: Boolean) {
-        val aCodec = audioCodec ?: return
-        val muxer = mediaMuxer ?: return
+    /**
+     * Drains encoded AAC output. Callers must hold [audioCodecLock]; use
+     * [drainAudioEncoderSafely] otherwise. Never throws.
+     */
+    private fun drainAudioEncoderLocked(endOfStream: Boolean): DrainOutcome {
+        val aCodec = audioCodec ?: return DrainOutcome(eosReached = false, error = null)
+        val muxer = mediaMuxer ?: return DrainOutcome(eosReached = false, error = null)
         val bufferInfo = MediaCodec.BufferInfo()
         val maxSpins = if (endOfStream) EOS_MAX_SPIN_COUNT else REGULAR_MAX_SPIN_COUNT
         var spinCount = 0
+        var eosReached = false
+        var error: String? = null
         while (spinCount < maxSpins) {
-            val outIndex = aCodec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
+            // Stop as soon as teardown began or the codec was released by another path.
+            if (audioCodec !== aCodec) break
+            val outIndex = try {
+                aCodec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
+            } catch (t: Throwable) {
+                return DrainOutcome(eosReached, error ?: "audio dequeueOutputBuffer failed (${describeThrowableDetail(t)})")
+            }
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 if (!endOfStream) break
                 spinCount++
@@ -772,30 +1217,45 @@ class VideoRecorderPipeline {
                     startMuxerIfReadyLocked()
                 }
             } else if (outIndex >= 0) {
-                val encodedData = aCodec.getOutputBuffer(outIndex)
-                synchronized(muxerLock) {
-                    if (encodedData != null && bufferInfo.size > 0 && muxerStarted &&
-                        muxerAudioTrackIndex >= 0 &&
-                        (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                    ) {
-                        encodedData.position(bufferInfo.offset)
-                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                        muxer.writeSampleData(muxerAudioTrackIndex, encodedData, bufferInfo)
+                try {
+                    val encodedData = aCodec.getOutputBuffer(outIndex)
+                    synchronized(muxerLock) {
+                        if (encodedData != null && bufferInfo.size > 0 && muxerStarted &&
+                            muxerAudioTrackIndex >= 0 &&
+                            (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                        ) {
+                            encodedData.position(bufferInfo.offset)
+                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(muxerAudioTrackIndex, encodedData, bufferInfo)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (error == null) error = "audio writeSampleData failed (${describeThrowableDetail(t)})"
+                } finally {
+                    try {
+                        aCodec.releaseOutputBuffer(outIndex, false)
+                    } catch (_: Throwable) {
                     }
                 }
-                aCodec.releaseOutputBuffer(outIndex, false)
                 if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    eosReached = true
                     break
                 }
             }
         }
+        return DrainOutcome(eosReached, error)
     }
+
+    /** Serialised audio drain for callers that do not already hold [audioCodecLock]. */
+    private fun drainAudioEncoderSafely(endOfStream: Boolean): DrainOutcome =
+        synchronized(audioCodecLock) { drainAudioEncoderLocked(endOfStream) }
 
     private fun releaseEglEncoderSurfaceOnly() {
         val disp = eglEncoderDisplay
         val surf = eglEncoderSurface
         eglEncoderSurface = null
         eglEncoderDisplay = null
+        eglEncoderConfigId = -1
         if (disp != null && disp != EGL14.EGL_NO_DISPLAY &&
             surf != null && surf != EGL14.EGL_NO_SURFACE
         ) {
@@ -824,21 +1284,49 @@ class VideoRecorderPipeline {
         }
         audioRecord = null
 
-        try {
-            audioCodec?.stop()
-        } catch (_: Throwable) {
+        // Take the codec lock so a late audio-thread or GL-thread drain cannot touch the codec while
+        // it is being stopped/released (that race reports "discarded an unknown buffer").
+        synchronized(audioCodecLock) {
+            audioEncoderActive = false
+            val codec = audioCodec
+            audioCodec = null
+            try {
+                codec?.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                codec?.release()
+            } catch (_: Throwable) {
+            }
         }
-        try {
-            audioCodec?.release()
-        } catch (_: Throwable) {
-        }
-        audioCodec = null
         audioEncoderActive = false
+        audioEosSignalled = false
+    }
+
+    /**
+     * Stops the muxer (writing the `moov` atom) while the codec is still alive. Idempotent.
+     * Must be called before the video codec is stopped so no encoded sample is lost (R4).
+     */
+    private fun finalizeMuxerIfStarted() {
+        synchronized(muxerLock) {
+            if (muxerFinalized) return
+            val muxer = mediaMuxer ?: return
+            if (!muxerStarted) return
+            try {
+                flushPendingVideoSamplesLocked()
+                muxer.stop()
+                muxerFinalized = true
+            } catch (t: Throwable) {
+                if (lastError == null) lastError = t.message ?: "Failed to finalize MP4 container"
+            }
+        }
     }
 
     private fun releaseEncoderResources() {
         stopAndReleaseAudioResourcesOnly()
         releaseEglEncoderSurfaceOnly()
+        // Finalise the container while the codec is still alive; no-op if already finalised.
+        finalizeMuxerIfStarted()
 
         try {
             encoderInputSurface?.release()
@@ -858,12 +1346,6 @@ class VideoRecorderPipeline {
 
         synchronized(muxerLock) {
             try {
-                if (muxerStarted) {
-                    mediaMuxer?.stop()
-                }
-            } catch (_: Throwable) {
-            }
-            try {
                 mediaMuxer?.release()
             } catch (_: Throwable) {
             }
@@ -871,7 +1353,202 @@ class VideoRecorderPipeline {
             muxerVideoTrackIndex = -1
             muxerAudioTrackIndex = -1
             muxerStarted = false
+            muxerFinalized = false
+            pendingVideoSamples.clear()
         }
         hardwareEncoderActive = false
+        videoEosSignalled = false
     }
+}
+
+/**
+ * Result of one encoder drain pass.
+ *
+ * Drains never throw: a codec that errors while flushing the last buffer must still let the caller
+ * finalise the container and decide the recording's outcome from what was actually written.
+ *
+ * @property eosReached true when the encoder delivered `BUFFER_FLAG_END_OF_STREAM`.
+ * @property error description of the first failure in this pass, or `null` when it was clean.
+ */
+internal class DrainOutcome(
+    val eosReached: Boolean,
+    val error: String?
+)
+
+/**
+ * Encoder size chosen for the session, after capability validation and aspect-preserving capping.
+ *
+ * @property scaledDown true when the requested size had to be reduced to fit the encoder's limits.
+ */
+internal data class EncoderDimensions(
+    val width: Int,
+    val height: Int,
+    val scaledDown: Boolean
+)
+
+/**
+ * Resolves a hardware-encoder-compatible capture size while preserving the requested aspect ratio (R2).
+ *
+ * Strategy:
+ * 1. Cap the request to the encoder's advertised maximum width/height, **deriving one dimension from
+ *    the other** so the aspect ratio is never distorted by independent clamping.
+ * 2. Snap to the codec's width/height alignment.
+ * 3. Walk down a scale ladder (100 %, 95 %, … , 25 %) and return the first candidate the encoder
+ *    reports as supported.
+ *
+ * @return the chosen size, or `null` when no candidate is supported. `null` must be treated as a hard
+ *   recording failure by the caller — never silently substituted with a made-up size.
+ */
+internal fun resolveEncoderDimensions(
+    requestedWidth: Int,
+    requestedHeight: Int,
+    maxWidth: Int,
+    maxHeight: Int,
+    widthAlignment: Int,
+    heightAlignment: Int,
+    isSizeSupported: (Int, Int) -> Boolean
+): EncoderDimensions? {
+    val reqW = requestedWidth.coerceAtLeast(MIN_ENCODER_EDGE_PX)
+    val reqH = requestedHeight.coerceAtLeast(MIN_ENCODER_EDGE_PX)
+    val wAlign = widthAlignment.coerceAtLeast(2)
+    val hAlign = heightAlignment.coerceAtLeast(2)
+    val capW = maxWidth.coerceAtLeast(MIN_ENCODER_EDGE_PX)
+    val capH = maxHeight.coerceAtLeast(MIN_ENCODER_EDGE_PX)
+
+    var w = reqW.toDouble()
+    var h = reqH.toDouble()
+    if (w > capW) {
+        h = h * capW / w
+        w = capW.toDouble()
+    }
+    if (h > capH) {
+        w = w * capH / h
+        h = capH.toDouble()
+    }
+
+    var scale = 1.0
+    while (scale >= MIN_ENCODER_SCALE - 1e-6) {
+        val cw = alignDown((w * scale).roundToInt(), wAlign)
+        val ch = alignDown((h * scale).roundToInt(), hAlign)
+        if (isSizeSupported(cw, ch)) {
+            return EncoderDimensions(cw, ch, scale < 1.0 - 1e-6)
+        }
+        scale -= ENCODER_SCALE_STEP
+    }
+    return null
+}
+
+private fun alignDown(value: Int, alignment: Int): Int {
+    val a = alignment.coerceAtLeast(1)
+    return (value.coerceAtLeast(a) / a) * a
+}
+
+/**
+ * Bounded FIFO of encoded video samples that arrived before `MediaMuxer.start()` was possible (R5).
+ *
+ * The buffer is deliberately small: it exists only to cover the few frames between the first encoded
+ * output and the moment both track formats are known. Once the muxer starts, [drainTo] replays them in
+ * capture order. If the bound is hit, [add] returns `false` so the caller can record the drop instead
+ * of losing samples silently.
+ */
+internal class PendingVideoSampleQueue(
+    private val maxSamples: Int = 64,
+    private val maxBytes: Int = 8 * 1024 * 1024
+) {
+    internal class Sample(val ptsUs: Long, val flags: Int, val data: ByteArray)
+
+    private val items = ArrayDeque<Sample>()
+    private var bytes: Int = 0
+
+    val size: Int get() = items.size
+    val byteSize: Int get() = bytes
+    val isEmpty: Boolean get() = items.isEmpty()
+
+    fun add(ptsUs: Long, flags: Int, data: ByteArray): Boolean {
+        if (data.isEmpty()) return false
+        if (items.size >= maxSamples || bytes + data.size > maxBytes) return false
+        items.addLast(Sample(ptsUs, flags, data))
+        bytes += data.size
+        return true
+    }
+
+    fun drainTo(writer: (Sample) -> Unit) {
+        while (items.isNotEmpty()) {
+            writer(items.removeFirst())
+        }
+        bytes = 0
+    }
+
+    fun clear() {
+        items.clear()
+        bytes = 0
+    }
+}
+
+/**
+ * Builds an actionable description of a failed EGL call.
+ *
+ * Naming the error code matters in practice: `EGL_BAD_MATCH (0x3009)` from `eglMakeCurrent` means the
+ * draw/read surface was created with a different `EGLConfig` than the context (exactly the
+ * GL-to-MediaCodec hand-off bug this guards), whereas `EGL_BAD_SURFACE` or `EGL_BAD_DISPLAY` point
+ * somewhere else entirely. Reporting only "encoder drain failure" hid that distinction.
+ */
+internal fun describeEglFailure(stage: String, eglErrorCode: Int): String {
+    val name = when (eglErrorCode) {
+        EGL14.EGL_SUCCESS -> "EGL_SUCCESS"
+        EGL14.EGL_NOT_INITIALIZED -> "EGL_NOT_INITIALIZED"
+        EGL14.EGL_BAD_ACCESS -> "EGL_BAD_ACCESS"
+        EGL14.EGL_BAD_ALLOC -> "EGL_BAD_ALLOC"
+        EGL14.EGL_BAD_ATTRIBUTE -> "EGL_BAD_ATTRIBUTE"
+        EGL14.EGL_BAD_CONFIG -> "EGL_BAD_CONFIG"
+        EGL14.EGL_BAD_CONTEXT -> "EGL_BAD_CONTEXT"
+        EGL14.EGL_BAD_CURRENT_SURFACE -> "EGL_BAD_CURRENT_SURFACE"
+        EGL14.EGL_BAD_DISPLAY -> "EGL_BAD_DISPLAY"
+        EGL14.EGL_BAD_MATCH -> "EGL_BAD_MATCH"
+        EGL14.EGL_BAD_NATIVE_PIXMAP -> "EGL_BAD_NATIVE_PIXMAP"
+        EGL14.EGL_BAD_NATIVE_WINDOW -> "EGL_BAD_NATIVE_WINDOW"
+        EGL14.EGL_BAD_PARAMETER -> "EGL_BAD_PARAMETER"
+        EGL14.EGL_BAD_SURFACE -> "EGL_BAD_SURFACE"
+        EGL14.EGL_CONTEXT_LOST -> "EGL_CONTEXT_LOST"
+        else -> "unknown EGL error"
+    }
+    return "$stage failed ($name 0x${Integer.toHexString(eglErrorCode)})"
+}
+
+/**
+ * Builds an actionable description of an encoder drain failure, preserving the original exception
+ * class when the platform supplies no message (MediaCodec throws `CodecException` with a null detail
+ * in several failure modes).
+ */
+internal fun describeEncoderDrainFailure(t: Throwable): String {
+    val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+    return "Encoder drain failure: $detail"
+}
+
+/**
+ * Short detail for a teardown exception. `MediaCodec.CodecException` frequently carries a null
+ * message, so the class name is preserved instead of collapsing to an empty string.
+ */
+internal fun describeThrowableDetail(t: Throwable): String =
+    t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+
+/**
+ * Single source of truth for whether a session produced a playable recording.
+ *
+ * Deliberately takes only *product* facts — was an encoder used, did the container finalise, did any
+ * encoded sample reach it. Teardown diagnostics (a codec erroring while flushing the last buffer, a
+ * duplicate EOS, an audio track that never produced a sample) are intentionally absent: they describe
+ * the shutdown, not the output, and must not convert a valid MP4 into a reported failure.
+ *
+ * @return `null` when the recording is playable, otherwise the user-facing failure reason.
+ */
+internal fun resolveRecordingFailure(
+    encoderUsed: Boolean,
+    containerFinalized: Boolean,
+    samplesWritten: Int
+): String? = when {
+    !encoderUsed -> "No hardware video encoder was active; no MP4 was produced"
+    !containerFinalized -> "MP4 container was not finalized; no playable video was produced"
+    samplesWritten <= 0 -> "No encoded video samples were written; no playable video was produced"
+    else -> null
 }

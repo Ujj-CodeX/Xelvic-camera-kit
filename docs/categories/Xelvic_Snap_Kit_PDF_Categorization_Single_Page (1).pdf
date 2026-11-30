@@ -1,0 +1,1974 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Length 44786 >>
+stream
+q
+0.975 0.980 0.990 rg
+0.00 0.00 841.89 595.28 re f
+Q
+q
+0.070 0.110 0.220 rg
+12.00 566.28 817.89 22.00 re f
+Q
+q
+1.000 0.920 0.230 rg
+BT /F2 8.10 Tf 19.00 578.84 Td (SNAP CAMERA KIT / LENSCORE REFERENCE MASTER TAXONOMY & OVERLAP MATRIX \(ALL 26 UPLOADED DOCUMENTS - SINGLE PAGE\)) Tj ET
+Q
+q
+0.860 0.910 0.980 rg
+BT /F1 5.60 Tf 19.00 570.89 Td (Categorized across 7 Snap Kit Architectural Feature Layers | Explicit Exact-Duplicate Pairs, Patent-to-Paper Links, Cross-Category Overlaps & Target Xelvic SDK Files) Tj ET
+Q
+q
+1.000 0.960 0.880 rg
+0.880 0.580 0.160 RG
+0.60 w
+12.00 541.28 817.89 23.50 re B
+Q
+q
+0.580 0.200 0.040 rg
+BT /F2 5.30 Tf 17.00 558.43 Td (CRITICAL DUPLICATE & PATENT-PAPER OVERLAP CLUSTERS FOUND ACROSS THE 26 ATTACHMENTS \(26 TOTAL FILES = 21 UNIQUE TECHNICAL SPECS + 5 DUPLICATE/FORMAT TWINS\):) Tj ET
+Q
+q
+0.120 0.150 0.200 rg
+BT /F1 4.95 Tf 17.00 552.02 Td (1\) [CLUSTER A - 4 Files / 1 Core Spec]: #11 \(18-SIGA...pdf, 11p\) == #12 \(cao2018stabilized.pdf, 11p\) [100% Identical SIGGRAPH Asia '18 Paper]  <==>  #13 \(stablized_face_tracking.pdf, 23p Web\) == #14 \(US12299905B2.pdf, 33p USPTO Grant\) [Patent form of same SIGA '18 paper].) Tj ET
+Q
+q
+0.120 0.150 0.200 rg
+BT /F1 4.95 Tf 17.00 545.42 Td (2\) [CLUSTER B - 2 Files / 1 Patent]: #15 \(reatlime_snap.pdf, 18p Google Patents Web\) == #16 \(US11989938.pdf, 30p Official USPTO Grant\) [100% Same Patent US11989938B2].   3\) [CLUSTER C - Filename Lookalikes]: #20 \(LensStudio_doc.pdf = 3D Face Mesh\) vs #21 \(face_image.pdf = 2D Face Image\) vs #22 \(Faceimage.pdf = Face Image Picker\).) Tj ET
+Q
+q
+0.120 0.180 0.320 rg
+12.00 530.28 817.89 9.50 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 14.50 533.52 Td (#) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 29.50 533.52 Td (Uploaded Filename \(/public/assets/aistudio/\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 174.50 533.52 Td (Official Doc Title / Patent ID \(Pages\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 306.50 533.52 Td (Core Snap Kit / LensCore Technical Mechanics Covered) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 561.50 533.52 Td (Exact Duplicates & Cross-Category Overlaps) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 728.39 533.52 Td (Xelvic SDK Target File\(s\)) Tj ET
+Q
+q
+0.140 0.280 0.480 rg
+12.00 521.88 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.10 Tf 16.00 524.60 Td (CATEGORY 1: SNAP CAMERA KIT SESSION, LENSCORE RUNTIME & END-TO-END PIPELINE ARCHITECTURE \(2 Architectural Synthesis Text Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 510.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 521.88 m 27.00 510.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 521.88 m 172.00 510.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 521.88 m 304.00 510.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 521.88 m 559.00 510.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 521.88 m 725.89 510.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 516.46 Td (01) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 516.87 Td (Bhai__is_baar_maine_Lens_Studio_doc_429b31a6.txt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 516.87 Td (Lens Studio & Snap Kit 8-Stage Pipeline Audit \(TXT\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 516.87 Td (CameraXImageProcessorSource -> Session -> LensesComponent.Processor \(apply/warmup/prefetch\) ->) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 511.82 Td (Tracking Scope -> Temporal Solver -> OnAwake/Update/LateUpdate -> RTT -> Live/Capture.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 516.87 Td (OVERLAPS ALL CATS \(1-7\): Ties #13/#14 \(US12299905B2\), #15/#16) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 511.82 Td (\(US11989938B2\), #23 \(Camera RTT\) & #24 \(LAT/FPS budgets\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 516.87 Td (RealTimeArEngine.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 511.82 Td (FilterRuntimeController.kt) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 498.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 510.08 m 27.00 498.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 510.08 m 172.00 498.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 510.08 m 304.00 498.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 510.08 m 559.00 498.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 510.08 m 725.89 498.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 504.66 Td (02) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 505.07 Td (Snap_ki_publicly_available_document_d9ddb5ec.txt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 505.07 Td (Snap LensCore 4-Layer + Spectacles 60Hz Arch \(TXT\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 505.07 Td (4-Layer LensCore Runtime + Daniel Wagner Spectacles 60Hz CV/Render decoupling + 5-Layer Xelvic Blueprint) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 500.02 Td (\(CameraSession, PerceptionSession, Canonical FaceFrame, Render Graph\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 505.07 Td (OVERLAPS CAT 1-4, 6: Complements #01; bridges #04 \(CameraX\), #07) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 500.02 Td (\(MediaPipe\), #11-#14 \(Rigidity Solver\) & #23 \(Render Graph\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 505.07 Td (TrackingFrameResult.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 500.02 Td (FaceTracker.kt) Tj ET
+Q
+q
+0.110 0.380 0.340 rg
+12.00 489.88 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.10 Tf 16.00 492.60 Td (CATEGORY 2: CAMERA INPUT, ADAPTIVE ROI PRE-PROCESSING & FRAME DELIVERY PIPELINE \(CameraXImageProcessorSource / Input Layer - 3 PDFs\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 473.03 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 489.88 m 27.00 473.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 489.88 m 172.00 473.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 489.88 m 304.00 473.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 489.88 m 559.00 473.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 489.88 m 725.89 473.03 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 484.46 Td (03) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 484.87 Td (Adaptive_Image_Processing_2779e15d.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 484.87 Td (Snap Patent US12462491B2: Adaptive ROI \(18p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 484.87 Td (Frame N-1->N tracked-object ROI cropping \(ROI module 306\), overlap check \(304\), dynamic Crop-Then-Scale) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 479.82 Td (vs Scale-Then-Crop switching, IMU ego-motion ROI prediction, adaptive ML scale.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 484.87 Td (OVERLAPS CAT 4 & 7: Feeds ROI-cropped frames to #07) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 479.82 Td (\(FaceLandmarker\); shares temporal prediction with #11-#17 &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 474.77 Td (governor #24.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 484.87 Td (BitmapUtils.kt, FaceTracker.kt) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 461.23 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 473.03 m 27.00 461.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 473.03 m 172.00 461.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 473.03 m 304.00 461.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 473.03 m 559.00 461.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 473.03 m 725.89 461.23 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 467.61 Td (04) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 468.02 Td (Image_f38cf332.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 468.02 Td (Android Jetpack CameraX ImageAnalysis Ref \(24p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 468.02 Td (STRATEGY_KEEP_ONLY_LATEST, OUTPUT_IMAGE_FORMAT_YUV_420_888 / RGBA_8888,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 462.97 Td (COORDINATE_SYSTEM_ORIGINAL / SENSOR / VIEW_REFERENCED, ResolutionSelector, setTargetRotation.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 468.02 Td (OVERLAPS CAT 1 & 2: Defines Android camera producer backing Snap's) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 462.97 Td (CameraXImageProcessorSource \(#01\) and feeding #03/#05.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 468.02 Td (CameraPreview.kt, BitmapUtils.kt) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 449.43 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 461.23 m 27.00 449.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 461.23 m 172.00 449.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 461.23 m 304.00 449.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 461.23 m 559.00 449.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 461.23 m 725.89 449.43 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 455.81 Td (05) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 456.22 Td (mediapipe_522d8779.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 456.22 Td (Google AI Edge: MediaPipe C++ Graph \(3p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 456.22 Td (Timestamped Packets, Calculators & Graph execution pipeline: ImageTransformationCalculator ->) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 451.17 Td (InferenceCalculator -> LandmarkPostProcessing -> GL Renderer.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 456.22 Td (OVERLAPS CAT 2 & 3: Underlying C++ graph execution runtime powering) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 451.17 Td (#07 \(face_351df2ba.pdf MediaPipe Face Landmarker\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 456.22 Td (FaceTracker.kt, LatencyProbe.kt) Tj ET
+Q
+q
+0.280 0.220 0.520 rg
+12.00 441.03 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.10 Tf 16.00 443.75 Td (CATEGORY 3: FACE PERCEPTION, 2D/3D LANDMARKS, EXPRESSION BLENDSHAPES, EYE GAZE & HEAD-TURN SYNTHESIS \(5 PDFs\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 429.23 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 441.03 m 27.00 429.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 441.03 m 172.00 429.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 441.03 m 304.00 429.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 441.03 m 559.00 429.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 441.03 m 725.89 429.23 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 435.61 Td (06) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 436.02 Td (face_landmarker_point_3cefc35f.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 436.02 Td (Snap Lens Studio Docs: Face Landmarks 93-Pt \(5p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 436.02 Td (93 screen-space 2D landmarks \(0..92: jawline, brows, eyes, pupils 91-92, nose, lips\),) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 430.97 Td (HeadBinding.onLandmarksUpdate event, combined with ScreenTransform & Head Binding Z/rotation.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 436.02 Td (OVERLAPS CAT 5: Uses Head Binding \(#18\) for Z-depth/roll and drives) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 430.97 Td (2D screen/face anchors \(#21\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 436.02 Td (CanonicalFaceModel.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 430.97 Td (AnchorTransformSolver.kt) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 417.43 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 429.23 m 27.00 417.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 429.23 m 172.00 417.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 429.23 m 304.00 417.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 429.23 m 559.00 417.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 429.23 m 725.89 417.43 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 423.81 Td (07) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 424.22 Td (face_351df2ba.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 424.22 Td (Google AI Edge: MediaPipe Face Landmarker \(9p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 424.22 Td (3-model cascade: BlazeFace short-range 128x128 detector + 256x256 3D mesh \(478 3D landmarks\) + 52 ARKit) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 419.17 Td (blendshape classifier + 4x4 facial transformation matrix in LIVE_STREAM mode.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 424.22 Td (OVERLAPS CAT 2, 3, 5: Runs on #05 \(MediaPipe Graph\); maps 478 pts/52) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 419.17 Td (blendshapes to Snap's 93 landmarks \(#06\) & 51 expressions \(#08\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 424.22 Td (FaceTracker.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 419.17 Td (TrackingFrameResult.kt) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 405.63 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 417.43 m 27.00 405.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 417.43 m 172.00 405.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 417.43 m 304.00 405.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 417.43 m 559.00 405.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 417.43 m 725.89 405.63 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 412.01 Td (08) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 412.42 Td (face_expresiion_8b6ca1ca.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 412.42 Td (Snap Lens Studio Docs: Face Expressions \(4p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 412.42 Td (51 FACS expression weights [0..1] via FaceMesh.control.onExpressionWeightsUpdate /) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 407.37 Td (getExpressionWeightByName \(EyesLook*, Jaw*, Mouth*, Brow*\), ColorMask=false hidden tracking mesh.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 412.42 Td (OVERLAPS CAT 3 & 5: Snap's 51-weight equivalent of #07's 52 ARKit) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 407.37 Td (blendshapes; requires FaceMesh asset \(#20\) in scene.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 412.42 Td (FaceTracker.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 407.37 Td (HeartMoodFilterRenderer.kt) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 388.78 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 405.63 m 27.00 388.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 405.63 m 172.00 388.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 405.63 m 304.00 388.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 405.63 m 559.00 388.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 405.63 m 725.89 388.78 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 400.21 Td (09) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 400.62 Td (Eye-Tracking_e3cf1b03.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 400.62 Td (Snap Lens Studio Docs: Eye Tracking & Gaze \(6p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 400.62 Td (Head Binding attachment points Left Eyeball & Right Eyeball; tracks 3D eye center + gaze rotation quaternion;) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 395.57 Td (CopyRotation.js transfers eye gaze onto rigged 3D character eyeballs.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 400.62 Td (OVERLAPS CAT 3 & 5: Sub-feature of Head Binding \(#18\); combines) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 395.57 Td (with EyeBlink/EyesLook blendshapes \(#08\) & pupil landmarks 91-92) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 390.52 Td (\(#06\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 400.62 Td (AnchorTransformSolver.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 395.57 Td (CanonicalFaceModel.kt) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 376.98 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 388.78 m 27.00 376.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 388.78 m 172.00 376.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 388.78 m 304.00 376.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 388.78 m 559.00 376.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 388.78 m 725.89 376.98 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 383.36 Td (10) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 383.77 Td (Face_Detection_to_Generate_Parameters_for_Neural_) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 378.72 Td (Network-based_Facial_Landmarks_f7b8c62f.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 383.77 Td (Snap Patent US12400475B2: Head-Turn Landmarks) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 378.72 Td (\(21p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 383.77 Td (Yaw-pitch triangular grid barycentric interpolation + ray-casting from nose tip across head/face) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 378.72 Td (segmentation masks via binary search to synthesize upper-head/forehead landmarks on head turns.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 383.77 Td (OVERLAPS CAT 3, 4, 5: Solves forehead/crown anchor drift \(#18/#19\)) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 378.72 Td (during wide yaw/pitch turns & feeds neural face synthesis \(#15-#17\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 383.77 Td (CanonicalFaceModel.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 378.72 Td (AnchorTransformSolver.kt) Tj ET
+Q
+q
+0.520 0.160 0.240 rg
+12.00 368.58 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.10 Tf 16.00 371.30 Td (CATEGORY 4: TEMPORAL STABILIZATION, LEARNED DYNAMIC RIGIDITY PRIOR & OPTICAL-FLOW / LATENT SMOOTHING \(7 PDFs - Includes 3 Duplicate/Patent Pairs\)) Tj ET
+Q
+q
+1.000 0.965 0.890 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 356.78 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 368.58 m 27.00 356.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 368.58 m 172.00 356.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 368.58 m 304.00 356.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 368.58 m 559.00 356.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 368.58 m 725.89 356.78 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 363.16 Td (11) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 363.57 Td (18-SIGA-StabilizedRealtimeFaceTrackingViaALearnedDy) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 358.52 Td (namicRigidityPrior_61fb1d2f.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 363.57 Td (Snap SIGGRAPH Asia '18 Paper: Rigidity Prior \(11p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 363.57 Td (K=11 facial regions, learned dynamic rigidity prior w^k = exp\(-gamma*||D^k*e||\), Lucas-Kanade optical flow) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 358.52 Td (E_flow, rigidity-gated temporal term gamma, 3-pass alternating Pose/Expression solver.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 363.57 Td (EXACT DUPLICATE of #12 \(100% identical PDF\). Academic paper) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 358.52 Td (version of Snap Patent US12299905B2 \(#13 & #14\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 363.57 Td (PoseKalmanFilter.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 358.52 Td (AnchorTransformSolver.kt) Tj ET
+Q
+q
+0.990 0.945 0.850 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 344.98 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 356.78 m 27.00 344.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 356.78 m 172.00 344.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 356.78 m 304.00 344.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 356.78 m 559.00 344.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 356.78 m 725.89 344.98 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 351.36 Td (12) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 351.77 Td (cao2018stabilized_61fb1d2f.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 351.77 Td (Snap SIGGRAPH Asia '18 Paper \(Duplicate\) \(11p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 351.77 Td (Identical 11-page ACM TOG paper by Chen Cao, Menglei Chai, Oliver Woodford, Linjie Luo \(Snap Inc.\): 3D) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 346.72 Td (BFM2017 shape/expression basis + 11-region rigidity-weighted Gauss-Newton solver.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 351.77 Td (EXACT DUPLICATE of #11. Codified into law as Snap Patent) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 346.72 Td (US12299905B2 \(#13 Web & #14 USPTO Grant\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 351.77 Td (PoseKalmanFilter.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 346.72 Td (LandmarkSmoother.kt) Tj ET
+Q
+q
+1.000 0.965 0.890 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 333.18 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 344.98 m 27.00 333.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 344.98 m 172.00 333.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 344.98 m 304.00 333.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 344.98 m 559.00 333.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 344.98 m 725.89 333.18 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 339.56 Td (13) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 339.97 Td (stablized_face_tracking_1b273b38.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 339.97 Td (Snap Patent US12299905B2 \(Google Patents Web\) \(23p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 339.97 Td (Region-based stabilized face tracking \(May 13, 2025\): Claims & flowchart for 11-region dynamic rigidity) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 334.92 Td (matrix, optical flow tracking loss, and decoupled rigid head pose vs expression solve.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 339.97 Td (SAME PATENT as #14 \(Web print vs USPTO Grant\). Direct patent) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 334.92 Td (codification of SIGGRAPH Asia 2018 paper \(#11 & #12\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 339.97 Td (PoseKalmanFilter.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 334.92 Td (AnchorTransformSolver.kt) Tj ET
+Q
+q
+0.990 0.945 0.850 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 321.38 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 333.18 m 27.00 321.38 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 333.18 m 172.00 321.38 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 333.18 m 304.00 321.38 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 333.18 m 559.00 321.38 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 333.18 m 725.89 321.38 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 327.76 Td (14) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 328.17 Td (US12299905B2_40705fda.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 328.17 Td (Snap Patent US12299905B2 \(USPTO B2 Grant\) \(33p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 328.17 Td (Official USPTO 2-column patent grant with 14 drawing sheets for US12299905B2 \(Cao, Chai, Luo, Woodford\):) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 323.12 Td (Full mathematical specification of regional rigidity prior w^k & offline training.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 328.17 Td (SAME PATENT as #13 \(33p USPTO format with drawings vs 23p web) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 323.12 Td (text\) and patent version of #11 & #12.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 328.17 Td (PoseKalmanFilter.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 323.12 Td (CanonicalFaceModel.kt) Tj ET
+Q
+q
+1.000 0.965 0.890 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 309.58 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 321.38 m 27.00 309.58 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 321.38 m 172.00 309.58 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 321.38 m 304.00 309.58 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 321.38 m 559.00 309.58 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 321.38 m 725.89 309.58 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 315.96 Td (15) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 316.37 Td (reatlime_snap_2e6d88fe.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 316.37 Td (Snap Patent US11989938B2 \(Google Patents Web\) \(18p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 316.37 Td (Real-time tracking-compensated image effects \(May 21, 2024, S.E. Hare et al.\): Dual async pipelines - slow) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 311.32 Td (CNN segmentation on keyframes + fast optical-flow warp on non-keyframes + Guided Filter \(1225\).) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 316.37 Td (SAME PATENT as #16 \(Web print vs USPTO Grant\). Overlaps with #17) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 311.32 Td (\(Optical Flow\) and #01/#02 \(Async CV/Render decoupling\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 316.37 Td (RealTimeArEngine.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 311.32 Td (BeautyFilterRenderer.kt) Tj ET
+Q
+q
+0.990 0.945 0.850 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 297.78 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 309.58 m 27.00 297.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 309.58 m 172.00 297.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 309.58 m 304.00 297.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 309.58 m 559.00 297.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 309.58 m 725.89 297.78 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 304.16 Td (16) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 304.57 Td (US11989938_87046d91.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 304.57 Td (Snap Patent US11989938B2 \(USPTO B2 Grant\) \(30p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 304.57 Td (Official USPTO 2-column patent grant with 14 drawing sheets for US11989938B2: Async keyframe neural mask) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 299.52 Td (generation + optical flow keypoint motion compensation + edge-preserving guided filter.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 304.57 Td (SAME PATENT as #15 \(30p USPTO format with figures vs 18p web) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 561.50 299.52 Td (print\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 304.57 Td (RealTimeArEngine.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 299.52 Td (FaceWarpRenderer.kt) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 285.98 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 297.78 m 27.00 285.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 297.78 m 172.00 285.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 297.78 m 304.00 285.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 297.78 m 559.00 285.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 297.78 m 725.89 285.98 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 292.36 Td (17) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 292.77 Td (Optical_Flow_Latent_Space_Smoothing__) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 287.72 Td (US20260011089A1__49774772.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 292.77 Td (Snap Patent App US20260011089A1: Latent Flow \(16p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 292.77 Td (Computes dense optical flow between Frame t-1 & t, derives alpha_t = 1/\(1 + c*||flow||^2\), and smooths neural) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 287.72 Td (encoder latent vector L_hat_t = \(1-alpha_t\)*L_hat_{t-1} + alpha_t*L_t before decoding.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 292.77 Td (OVERLAPS CAT 3 & 4: Extends optical-flow stabilization \(#11-#16\)) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 287.72 Td (directly into neural network latent feature space to stop AR flicker.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 292.77 Td (FaceTracker.kt, LandmarkSmoother.kt) Tj ET
+Q
+q
+0.160 0.360 0.450 rg
+12.00 277.58 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.10 Tf 16.00 280.30 Td (CATEGORY 5: 3D HEAD BINDING, ATTACHMENT POINTS, DEFORMING FACE MESH, FACE OCCLUDER & 2D FACE IMAGES \(5 PDFs\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 265.78 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 277.58 m 27.00 265.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 277.58 m 172.00 265.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 277.58 m 304.00 265.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 277.58 m 559.00 265.78 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 277.58 m 725.89 265.78 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 272.16 Td (18) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 272.57 Td (head_92033bf6.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 272.57 Td (Snap Lens Studio Docs: Head Attached 3D Objects \(6p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 272.57 Td (Head Binding component, Face Occluder \(depth-only head mesh hiding glasses temples\), Face Index, and 13) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 267.52 Td (Attachment Points \(Head/Candide/FaceMesh Center, Eyeballs, Forehead, Cheeks, Chin\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 272.57 Td (OVERLAPS CAT 3, 5, 6: Snap's equivalent of #19 \(ARCore Augmented) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 267.52 Td (Faces\); pairs with #09 \(Eye Tracking\) & #23 \(Occluder Depth/Velocity\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 272.57 Td (AnchorTransformSolver.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 267.52 Td (HeadOccluderMesh.kt) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 248.93 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 265.78 m 27.00 248.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 265.78 m 172.00 248.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 265.78 m 304.00 248.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 265.78 m 559.00 248.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 265.78 m 725.89 248.93 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 260.36 Td (19) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 260.77 Td (Augment_faces_9145b8be.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 260.77 Td (Google ARCore Docs: Augmented Faces Intro \(6p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 260.77 Td (Center Pose \(physical cranium pivot behind nose\), 3 Region Poses \(Forehead Left, Forehead Right, Nose Tip\),) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 255.72 Td (468-vertex 3D Face Mesh, skeletal bone binding \(fox ears/nose\), nose bridge occlusion.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 260.77 Td (DIRECT OVERLAP with #18 \(Snap Head Binding\) & #20 \(Snap Face) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 255.72 Td (Mesh\): Both define cranium center pivot + deforming mesh + depth) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 250.67 Td (occluder.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 260.77 Td (CanonicalFaceModel.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 255.72 Td (HeadOccluderMesh.kt) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 237.13 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 248.93 m 27.00 237.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 248.93 m 172.00 237.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 248.93 m 304.00 237.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 248.93 m 559.00 237.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 248.93 m 725.89 237.13 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 243.51 Td (20) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 243.92 Td (LensStudio_doc_d8d08a2d.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 243.92 Td (Snap Lens Studio Docs: Face Mesh 3D Asset & UVs \(15p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 243.92 Td (Deforming 3D Face Mesh asset: toggles for Face, Eye, Eye Corner, Mouth, Skull & Ear Geometry; UV0 vs UV1) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 238.87 Td (\(Skull/Ears\); External Mesh blendshape morphing & Expression Multiplier; Opacity Mask.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 243.92 Td (OVERLAPS CAT 3 & 5: Driven by #08 \(51 Face Expressions\); provides) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 238.87 Td (Skull/Ear UV1 geometry supplementing #18/#19 Face Occluder.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 243.92 Td (HeadOccluderMesh.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 238.87 Td (BeautyFilterRenderer.kt) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 220.28 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 237.13 m 27.00 220.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 237.13 m 172.00 220.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 237.13 m 304.00 220.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 237.13 m 559.00 220.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 237.13 m 725.89 220.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 231.71 Td (21) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 232.12 Td (face_image_408dd46c.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 232.12 Td (Snap Lens Studio Docs: 2D Face Image Effect \(6p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 232.12 Td (2D textured quad anchored to Head Attachment Point; Blend Mode \(Normal/Multiply/Overlay/Screen\), Alpha,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 227.07 Td (Depth Test/Write toggles, Stretch Mode, Align to Camera billboard toggle, Pivot Presets.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 232.12 Td (OVERLAPS CAT 3 & 5: Uses attachment points from #18 and 2D) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 227.07 Td (landmarks from #06; distinct from #20 \(Face Mesh\) & #22 \(Image) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 222.02 Td (Picker\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 232.12 Td (MakeupLayerRenderer.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 227.07 Td (FilterCatalog.kt) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 208.48 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 220.28 m 27.00 208.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 220.28 m 172.00 208.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 220.28 m 304.00 208.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 220.28 m 559.00 208.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 220.28 m 725.89 208.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 214.86 Td (22) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 215.27 Td (Faceimage_c6db4034.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 215.27 Td (Snap Lens Studio Docs: Face Image Picker Texture \(7p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 215.27 Td (Detects face in user's camera-roll photo, extracts/crops normalized UV face texture, and maps it onto live) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 210.22 Td (deforming 3D Face Mesh \(#20\) with feathered alpha edges for face-swap lenses.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 215.27 Td (OVERLAPS CAT 3 & 5: Projects static photo face landmarks onto #20) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 210.22 Td (\(Face Mesh\). Note filename similarity with #21 \(face_image.pdf\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 215.27 Td (BeautyFilterRenderer.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 210.22 Td (FaceWarpRenderer.kt) Tj ET
+Q
+q
+0.380 0.250 0.120 rg
+12.00 200.08 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.10 Tf 16.00 202.80 Td (CATEGORY 6: CAMERA RENDERING GRAPH, RENDER TARGETS \(RTT\), DEPTH/OCCLUSION & ANTI-ALIASING \(MSAA/TAA\) \(1 Core Render PDF + Overlaps\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 183.23 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 200.08 m 27.00 183.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 200.08 m 172.00 183.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 200.08 m 304.00 183.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 200.08 m 559.00 183.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 200.08 m 725.89 183.23 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 194.66 Td (23) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 195.07 Td (camera_render_Documents_34528d4e.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 195.07 Td (Snap Lens Studio Docs: Camera & Render Targets \(13p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 195.07 Td (Perspective vs Orthographic cameras, Render Order, Layer bitmasks, multi-pass Render Target \(RTT\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 190.02 Td (chaining, Clear Color/Depth, MSAA/TAA, 'Discard Velocity But Write Depth' on Occluders,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 184.97 Td (Live/Capture/Overlay Target.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 195.07 Td (OVERLAPS CAT 1, 5, 7: Defines the unified render graph referenced in) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 190.02 Td (#01/#02, Face Occluder depth rules in #18, and RTT ordering in #24/#25.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 195.07 Td (RealTimeArEngine.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 190.02 Td (GltfMeshRenderer.kt) Tj ET
+Q
+q
+0.180 0.340 0.200 rg
+12.00 174.83 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.10 Tf 16.00 177.55 Td (CATEGORY 7: PERFORMANCE BENCHMARKING, LENS BUDGETS \(LAT/FPS/RAM\), GPU EARLY-Z OPTIMIZATION & THERMAL PACING \(3 PDFs\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 157.98 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 174.83 m 27.00 157.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 174.83 m 172.00 157.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 174.83 m 304.00 157.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 174.83 m 559.00 157.98 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 174.83 m 725.89 157.98 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 169.41 Td (24) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 169.82 Td (Runtime-package-arc_046277a1.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 169.82 Td (Snap Lens Studio Docs: Performance & Optimization) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 164.77 Td (\(20p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 169.82 Td (Hard budgets: Lens Activation Time LAT < 650ms, 30 FPS \(>15 min\), RAM < 150MB, Package < 8MB, <100 joints,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 164.77 Td (<100k tris \(<60k skinned\), face mask sizes \(Eye 64px, Lips 250px, Blush 450px\), RTT order, 4-layer OIT.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 169.82 Td (OVERLAPS CAT 1, 5, 6, 7: Sets Snap budgets for #01 \(Package Loader\),) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 164.77 Td (#20/#21 \(Face textures\), #23 \(RTT ordering\) & #25 \(GPU) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 159.72 Td (optimization\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 169.82 Td (PerformanceGovernor.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 164.77 Td (FilterPackageValidator.kt) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 141.13 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 157.98 m 27.00 141.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 157.98 m 172.00 141.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 157.98 m 304.00 141.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 157.98 m 559.00 141.13 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 157.98 m 725.89 141.13 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 152.56 Td (25) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 152.97 Td (gpu_tips_11036649.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 152.97 Td (Android Developers: CPU & GPU Optimization Tips \(13p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 152.97 Td (Perfetto/Simpleperf/RenderDoc profiling, Early-Z acceleration \(avoid discard & gl_FragDepth\), D24S8 depth,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 147.92 Td (ASTC compression, R16F/RG16F half-float RTs, mediump vs highp register pressure, backface culling.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 152.97 Td (OVERLAPS CAT 6 & 7: Android GPU hardware rules implementing #23) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 147.92 Td (\(Camera RTT/Depth\) & #24 \(Snap Lens Studio GPU material) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 142.87 Td (optimization\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 152.97 Td (GltfMeshRenderer.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 147.92 Td (BeautyFilterRenderer.kt) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 124.28 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+27.00 141.13 m 27.00 124.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+172.00 141.13 m 172.00 124.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+304.00 141.13 m 304.00 124.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+559.00 141.13 m 559.00 124.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+725.89 141.13 m 725.89 124.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.90 Tf 15.50 135.71 Td (26) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 29.50 136.12 Td (benchmarking_3281f9f4.pdf) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 174.50 136.12 Td (Android Developers: Configure System Tracing \(13p\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 136.12 Td (Systrace/Perfetto categories \(sched, freq, gfx, view, hal\), GameThread + RenderThread split, big.LITTLE) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 306.50 131.07 Td (CPU affinity, PowerManager.OnThermalStatusChangedListener dynamic workload scaling, VSync frame pacing.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 136.12 Td (OVERLAPS CAT 1, 2, 7: System-level tracing & thermal throttling) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 131.07 Td (governing #03 \(Adaptive ROI\), #04 \(CameraX threads\) & #24 \(30/60) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 561.50 126.02 Td (FPS target\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 136.12 Td (ThermalMonitor.kt,) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 728.39 131.07 Td (PerformanceGovernor.kt) Tj ET
+Q
+q
+0.930 0.960 1.000 rg
+0.200 0.380 0.680 RG
+0.60 w
+12.00 11.50 817.89 109.78 re B
+Q
+q
+0.100 0.200 0.400 rg
+12.00 111.78 817.89 9.50 re f
+Q
+q
+1.000 0.920 0.280 rg
+BT /F2 5.30 Tf 17.00 115.13 Td (CROSS-CATEGORY ARCHITECTURAL OVERLAP & EXECUTION ORDER MAP \(HOW THE 26 FILES INTERLOCK IN SNAP LENSCORE / XELVIC SDK\)) Tj ET
+Q
+q
+0.080 0.140 0.240 rg
+BT /F1 4.85 Tf 17.00 105.50 Td (1. EXACT DUPLICATES & FORMAT TWINS \(5 Redundant Files\): \(#11 18-SIGA... == #12 cao2018stabilized.pdf [Identical 11p paper]\); \(#13 stablized_face_tracking.pdf [23p Web] == #14 US12299905B2.pdf [33p Grant]\); \(#15 reatlime_snap.pdf [18p Web] == #16 US11989938.pdf [30p Grant]\).) Tj ET
+Q
+q
+0.080 0.140 0.240 rg
+BT /F1 4.85 Tf 17.00 99.50 Td (2. PAPER-TO-PATENT CODIFICATION OVERLAP: SIGGRAPH Asia 2018 Paper \(#11/#12\) and Snap Patent US12299905B2 \(#13/#14\) describe the EXACT SAME 11-region learned dynamic rigidity prior w^k, optical flow E_flow, and 3-pass alternating rigid-pose / expression solver.) Tj ET
+Q
+q
+0.080 0.140 0.240 rg
+BT /F1 4.85 Tf 17.00 93.50 Td (3. ASYNC OPTICAL-FLOW & TEMPORAL SMOOTHING TRIAD: US12299905B2 \(#11-#14 Mesh Optical Flow\) + US11989938B2 \(#15-#16 Keyframe Segmentation Mask Optical Flow + Guided Filter\) + US20260011089A1 \(#17 Neural Latent Space Optical Flow Smoothing\) all share Frame \(t-1 -> t\) dense flow.) Tj ET
+Q
+q
+0.080 0.140 0.240 rg
+BT /F1 4.85 Tf 17.00 87.50 Td (4. 3D CRANIUM RIG & OCCLUSION OVERLAP: Snap Head Binding \(#18 head.pdf\) + ARCore Augmented Faces \(#19 Augment_faces.pdf\) + Snap Face Mesh \(#20 LensStudio_doc.pdf\) + US12400475B2 \(#10 Head-Turn Synthesis\) jointly define the Cranium Center Pivot, Forehead/Temple Anchors & Depth Occluder.) Tj ET
+Q
+q
+0.080 0.140 0.240 rg
+BT /F1 4.85 Tf 17.00 81.50 Td (5. CONFUSING FILENAME DISAMBIGUATION: #20 LensStudio_doc.pdf is '3D Face Mesh \(15p\)'; #21 face_image.pdf is '2D Face Image Quad \(6p\)'; #22 Faceimage.pdf is 'Face Image Picker Texture from Camera Roll \(7p\)'; #24 Runtime-package-arc.pdf is 'Performance & Optimization for Lenses \(20p\)'.) Tj ET
+Q
+q
+0.080 0.140 0.240 rg
+BT /F1 4.85 Tf 17.00 75.50 Td (6. CAMERA-TO-GPU PERFORMANCE LOOP: CameraX \(#04\) + Adaptive ROI \(#03 US12462491B2\) + MediaPipe \(#05/#07\) + Multi-Pass Camera RTT \(#23\) are governed by Snap Lens Budgets \(#24 LAT<650ms, 30FPS, 150MB\) + Android Early-Z/ASTC \(#25 gpu_tips.pdf\) + Thermal Pacing \(#26 benchmarking.pdf\).) Tj ET
+Q
+q
+0.350 0.400 0.480 rg
+BT /F1 5.00 Tf 12.00 4.40 Td (Xelvic AR SDK - Complete 26-Document Snap Camera Kit Feature Categorization & Overlap Matrix | Strictly 1 Page A4 Landscape \(Page 1 of 1\)) Tj ET
+Q
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000263 00000 n 
+0000000333 00000 n 
+0000000408 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+45247
+%%EOF

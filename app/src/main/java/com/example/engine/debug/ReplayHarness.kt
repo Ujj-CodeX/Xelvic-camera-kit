@@ -201,7 +201,7 @@ object ReplayHarness {
         return FastMotionResult(
             maxLagMm = maxLagMm,
             maxAngleErrorDeg = maxAngleError,
-            maxExtrapolationHorizonMs = pipeline.latencyCompensator.maxHorizonSec * 1000f,
+            maxExtrapolationHorizonMs = pipeline.latencyCompensator.effectiveHorizonSec * 1000f,
             passed = passed
         )
     }

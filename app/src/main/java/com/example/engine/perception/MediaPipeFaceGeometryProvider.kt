@@ -13,6 +13,8 @@ import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.example.engine.capture.AnalysisFrame
 import com.example.engine.capture.FrameClock
+import com.example.engine.flow.DenseFlowPipeline
+import com.example.engine.flow.FlowRoi
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.ProjectionParams
@@ -1105,6 +1107,49 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
     @Volatile
     private var estimatedCameraIntervalNs: Long = 33_333_333L
 
+    // --- Dense optical flow (F2) ---
+    /**
+     * Dense-flow producer. Its worker thread is created lazily on first enable, so a provider that
+     * never opts in spawns no extra thread.
+     */
+    private val denseFlowPipeline = DenseFlowPipeline()
+
+    @Volatile
+    private var computeDenseFlowEnabled: Boolean = false
+
+    /**
+     * Landmarks of the most recent successful inference, used to place the *next* frame's flow ROI.
+     * The array is a freshly allocated per-frame copy owned by the provider; it is replaced, never
+     * mutated, so retaining the reference across threads is safe.
+     */
+    @Volatile
+    private var lastTrackingLandmarks: FloatArray? = null
+
+    // Camera-analysis-thread-confined scratch for ROI luminance extraction.
+    private var flowArgbScratch = IntArray(0)
+    private var flowLumaScratch = ByteArray(0)
+
+    /** Enables/disables dense-flow measurement (mirrors `ProviderConfig.computeDenseFlow`). */
+    var isDenseFlowEnabled: Boolean
+        get() = computeDenseFlowEnabled
+        set(value) {
+            if (computeDenseFlowEnabled == value) return
+            computeDenseFlowEnabled = value
+            denseFlowPipeline.setEnabled(value)
+        }
+
+    /** Flow fields published so far (diagnostics). */
+    val denseFlowPublishedCount: Int get() = denseFlowPipeline.publishedCount
+
+    /** EMA of the flow worker's per-pair compute time in ms (diagnostics). */
+    val denseFlowAverageComputeMs: Float get() = denseFlowPipeline.averageComputeMs
+
+    /** Frames dropped by the flow ring because the worker was behind (diagnostics). */
+    val denseFlowDroppedInputCount: Int get() = denseFlowPipeline.droppedInputCount
+
+    /** Frame pairs rejected for timestamp/geometry reasons (diagnostics). */
+    val denseFlowPairRejectedCount: Int get() = denseFlowPipeline.pairRejectedCount
+
     // Telemetry & diagnostic counters
     private val framesDroppedCounter = AtomicInteger(0)
     private val pendingReplacedCounter = AtomicInteger(0)
@@ -1388,6 +1433,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         val nextConfig = config.copy(useGpu = effectiveGpu)
         this.activeConfig = nextConfig
         this.analysisLongEdgePx = config.analysisLongEdgePx.coerceIn(160, 640)
+        isDenseFlowEnabled = config.computeDenseFlow
         synchronized(landmarkerLock) {
             val current = activeEntry
             if (current != null) {
@@ -1424,6 +1470,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         this.activeConfig = startConfig
         this.analysisLongEdgePx = config.analysisLongEdgePx.coerceIn(160, 640)
         stop()
+        isDenseFlowEnabled = config.computeDenseFlow
         val gen = ++providerGeneration
         postToDispatchThread {
             if (gen == providerGeneration) {
@@ -2163,6 +2210,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
             scheduledWatchdogFuture?.cancel(false)
             scheduledCadenceFuture?.cancel(false)
             clearStagedSlot()
+            resetDenseFlowState()
         } else {
             isPaused = false
         }
@@ -2218,6 +2266,13 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         lastPumpDelayMs = 0f
         lastIdleGapPendingMs = 0f
         lastIdleGapNoPendingMs = 0f
+        resetDenseFlowState()
+    }
+
+    /** Clears flow pairing/history so a restart never pairs across the discontinuity. */
+    private fun resetDenseFlowState() {
+        lastTrackingLandmarks = null
+        denseFlowPipeline.reset()
     }
 
     /**
@@ -2391,6 +2446,10 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                             cropHeight = targetSlot.lastCropHeight,
                             conversionModeLabel = conversionMode.name
                         )
+                        // Dense flow (F2): copy the quarter-resolution luma ROI into the flow ring.
+                        // This is one bounded grid-sized copy on the camera analysis thread; the
+                        // actual LK solve is posted to the dedicated flow worker.
+                        submitDenseFlowFrame(bitmap, frame.timestampNs, frame.frameNumber)
                         conversionSucceeded = true
                     }
                 }
@@ -2435,6 +2494,73 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                     totalImageProxyClosedCounter.incrementAndGet()
                     activeHeldImageProxyCounter.decrementAndGet()
                 }
+            }
+        }
+    }
+
+    /**
+     * Extracts the quarter-resolution luminance of the face ROI from the freshly converted upright
+     * analysis bitmap and hands it to the flow worker.
+     *
+     * The ROI is placed from the **previous** frame's landmarks; [DenseFlowPipeline.planRoi]
+     * returns the reference crop's rect whenever an aligned pair is still possible, so the two
+     * crops of a pair always cover the same image window and window drift never leaks into the
+     * motion measurement.
+     *
+     * Runs on the camera analysis thread. Bounded cost: one `getPixels` of the (quarter-resolution
+     * sized) ROI in analysis pixels plus one box-downsample pass — no allocation in steady state.
+     */
+    private fun submitDenseFlowFrame(bitmap: Bitmap?, timestampNs: Long, frameNumber: Long) {
+        if (!computeDenseFlowEnabled) return
+        val landmarks = lastTrackingLandmarks ?: return
+        if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) return
+        try {
+            val roi: FlowRoi = denseFlowPipeline.planRoi(
+                landmarks = landmarks,
+                analysisWidth = bitmap.width,
+                analysisHeight = bitmap.height,
+                timestampNs = timestampNs
+            ) ?: return
+            val roiW = roi.roiWidthPx
+            val roiH = roi.roiHeightPx
+            if (roi.leftPx + roiW > bitmap.width || roi.topPx + roiH > bitmap.height) return
+
+            val pixelCount = roiW * roiH
+            if (flowArgbScratch.size < pixelCount) flowArgbScratch = IntArray(pixelCount)
+            bitmap.getPixels(flowArgbScratch, 0, roiW, roi.leftPx, roi.topPx, roiW, roiH)
+
+            val cells = roi.cellCount
+            if (flowLumaScratch.size < cells) flowLumaScratch = ByteArray(cells)
+            downsampleLuma(flowArgbScratch, roiW, roi, flowLumaScratch)
+            denseFlowPipeline.submit(roi, flowLumaScratch, timestampNs, frameNumber)
+        } catch (t: Throwable) {
+            // Flow is an enhancement: an unreadable bitmap or an unexpected geometry problem must
+            // skip flow for this frame, never disturb conversion or inference.
+            Log.w(TAG, "Dense flow extraction skipped: ${t.message}")
+        }
+    }
+
+    /** Box-averages the ARGB ROI into one luminance byte per flow cell (BT.601 weights). */
+    private fun downsampleLuma(argb: IntArray, stride: Int, roi: FlowRoi, out: ByteArray) {
+        val ds = roi.downsample
+        val inv = 1f / (ds * ds).toFloat()
+        for (gy in 0 until roi.gridHeight) {
+            val srcRowBase = gy * ds * stride
+            val outRow = gy * roi.gridWidth
+            for (gx in 0 until roi.gridWidth) {
+                val cellBase = srcRowBase + gx * ds
+                var sum = 0
+                for (oy in 0 until ds) {
+                    val rowBase = cellBase + oy * stride
+                    for (ox in 0 until ds) {
+                        val c = argb[rowBase + ox]
+                        val r = (c shr 16) and 0xFF
+                        val g = (c shr 8) and 0xFF
+                        val b = c and 0xFF
+                        sum += (77 * r + 150 * g + 29 * b) shr 8
+                    }
+                }
+                out[outRow + gx] = (sum * inv).roundToInt().coerceIn(0, 255).toByte()
             }
         }
     }
@@ -3217,6 +3343,9 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
             val hasFace = !landmarksList.isNullOrEmpty() && landmarksList[0].isNotEmpty()
 
             if (!hasFace || result == null) {
+                // Tracking loss: drop flow pairing so the next pair cannot span the discontinuity.
+                lastTrackingLandmarks = null
+                denseFlowPipeline.reset()
                 val snapshot = FaceGeometrySnapshot(
                     timestampNs = timestampNs,
                     imageWidth = mpImage.width,
@@ -3267,6 +3396,9 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
             }
             val shouldOutputLandmarks = activeConfig.outputLandmarks || entryConfig.outputLandmarks
             val flatLandmarks: FloatArray? = if (shouldOutputLandmarks) lms else null
+            // Retained even when landmarks are not published: the flow ROI only needs the tracker's
+            // face box, not the published landmark output.
+            lastTrackingLandmarks = lms
 
             var poseMatrix: FloatArray? = null
             if (activeConfig.outputPose || entryConfig.outputPose || flatLandmarks != null) {
@@ -3340,7 +3472,10 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                 sourceHeight = srcH,
                 cropWidth = crpW,
                 cropHeight = crpH,
-                conversionModeLabel = convModeLabel
+                conversionModeLabel = convModeLabel,
+                // Exact-timestamp lookup: only the field measured on the pair ending at this
+                // frame's capture timestamp can ever be attached.
+                denseFlow = if (computeDenseFlowEnabled) denseFlowPipeline.resultFor(timestampNs) else null
             )
 
             listener?.invoke(snapshot)

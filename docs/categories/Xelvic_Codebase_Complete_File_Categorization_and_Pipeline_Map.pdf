@@ -1,0 +1,7301 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 43369 >>
+stream
+q
+0.975 0.980 0.990 rg
+0.00 0.00 841.89 595.28 re f
+Q
+q
+0.070 0.110 0.220 rg
+12.00 563.28 817.89 24.00 re f
+Q
+q
+1.000 0.920 0.230 rg
+BT /F2 8.20 Tf 19.00 577.56 Td (XELVIC AR SDK - COMPLETE CODEBASE FILE TAXONOMY, PIPELINE STAGE & OVERLAP ATLAS \(PAGE 1 OF 4\)) Tj ET
+Q
+q
+0.860 0.910 0.980 rg
+BT /F1 5.70 Tf 19.00 569.11 Td (Part 1: App Entry, UI/Compose Shell, CameraX/OES Capture, Offscreen Still Photo, MediaPipe Perception & Temporal Signal Pipeline \(Files 01 - 30\)) Tj ET
+Q
+q
+0.120 0.180 0.320 rg
+12.00 551.28 817.89 10.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 14.50 554.73 Td (#) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 39.50 554.73 Td (Exact Xelvic Codebase File Path) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 195.50 554.73 Td (Pipeline Stage & Feature Layer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 311.50 554.73 Td (Core Use-Case & Technical Responsibility in Xelvic SDK) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 554.50 554.73 Td (Cross-Module, Pipeline & Legacy Overlaps) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 730.39 554.73 Td (Snap Kit / LensCore Equivalent) Tj ET
+Q
+q
+0.140 0.280 0.480 rg
+12.00 542.88 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 545.42 Td (CATEGORY 1: APPLICATION ENTRY, COMPOSE UI SHELL, CAMERA WRAPPER, FILTER REPOSITORY & LEGACY RENDERER \(10 Kotlin Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 531.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 542.88 m 37.00 531.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 542.88 m 193.00 531.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 542.88 m 309.00 531.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 542.88 m 552.00 531.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 542.88 m 727.89 531.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 537.77 Td (01) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 537.92 Td (app/src/main/java/com/example/MainActivity.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 537.92 Td (Stage 0: App Entry & Activity Host) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 537.92 Td (Hosts Jetpack Compose UI tree, initializes edge-to-edge window, requests CAMERA permission, and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 532.87 Td (mounts CameraScreen.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 537.92 Td (OVERLAPS CameraLifecycleObserver.kt & CameraScreen.kt for lifecycle) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 532.87 Td (pause/resume wiring.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 537.92 Td (Snap CameraActivity / Host Activity) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 519.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 531.08 m 37.00 519.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 531.08 m 193.00 519.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 531.08 m 309.00 519.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 531.08 m 552.00 519.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 531.08 m 727.89 519.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 525.97 Td (02) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 526.12 Td (app/src/main/java/com/example/ui/CameraScreen.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 526.12 Td (Stage 0: Compose HUD & Carousel UI) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 526.12 Td (Renders live XelvicGlSurfaceView preview, filter selector carousel, shutter/video capture buttons,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 521.07 Td (beauty sliders, and DebugOverlay toggle.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 526.12 Td (OVERLAPS CameraController.kt, XelvicGlSurfaceView.kt,) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 521.07 Td (FilterRepository.kt & DebugOverlay.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 526.12 Td (Snap Camera Kit Carousel & HUD View) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 507.48 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 519.28 m 37.00 507.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 519.28 m 193.00 507.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 519.28 m 309.00 507.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 519.28 m 552.00 507.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 519.28 m 727.89 507.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 514.17 Td (03) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 514.32 Td (app/src/main/java/com/example/ui/theme/Color.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 514.32 Td (Stage 0: Material 3 Color Tokens) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 514.32 Td (Defines Material 3 color palette tokens for Compose camera controls, HUD badges, and filter carousel) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 509.27 Td (chips.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 514.32 Td (OVERLAPS Theme.kt & res/values/colors.xml \(Compose vs XML color) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 509.27 Td (resources\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 514.32 Td (UI Theme Layer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 495.68 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 507.48 m 37.00 495.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 507.48 m 193.00 495.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 507.48 m 309.00 495.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 507.48 m 552.00 495.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 507.48 m 727.89 495.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 502.37 Td (04) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 502.52 Td (app/src/main/java/com/example/ui/theme/Theme.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 502.52 Td (Stage 0: Material 3 Theme Provider) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 502.52 Td (Configures dark/light MaterialTheme color scheme and system bar appearance for MainActivity.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 502.52 Td (OVERLAPS Color.kt, Type.kt & res/values/themes.xml.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 502.52 Td (UI Theme Layer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 483.88 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 495.68 m 37.00 483.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 495.68 m 193.00 483.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 495.68 m 309.00 483.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 495.68 m 552.00 483.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 495.68 m 727.89 483.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 490.57 Td (05) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 490.72 Td (app/src/main/java/com/example/ui/theme/Type.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 490.72 Td (Stage 0: Material 3 Typography) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 490.72 Td (Defines typography scale for filter titles, FPS telemetry readouts, and camera mode labels.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 490.72 Td (OVERLAPS Theme.kt & DebugOverlay.kt HUD text styling.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 490.72 Td (UI Typography Layer) Tj ET
+Q
+q
+0.990 0.945 0.850 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 472.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 483.88 m 37.00 472.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 483.88 m 193.00 472.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 483.88 m 309.00 472.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 483.88 m 552.00 472.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 483.88 m 727.89 472.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 478.77 Td (06) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 478.92 Td (app/src/main/java/com/example/camera/CameraController.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 473.87 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 478.92 Td (Stage 1: High-Level Camera Facade) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 478.92 Td (High-level controller bridging CameraScreen UI actions \(lens flip, photo capture, video record, filter) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 473.87 Td (switch\) to engine CameraSession & StillPipeline.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 478.92 Td (LEGACY/WRAPPER OVERLAP with engine/capture/CameraSession.kt:) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 473.87 Td (delegates camera lifecycle and capture calls into engine.capture.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 478.92 Td (CameraXImageProcessorSource) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 473.87 Td (Facade) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 460.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 472.08 m 37.00 460.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 472.08 m 193.00 460.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 472.08 m 309.00 460.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 472.08 m 552.00 460.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 472.08 m 727.89 460.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 466.97 Td (07) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 467.12 Td (app/src/main/java/com/example/camera/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 462.07 Td (CameraLifecycleObserver.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 467.12 Td (Stage 1: Lifecycle Event Bridge) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 467.12 Td (LifecycleEventObserver tracking ON_RESUME/ON_PAUSE/ON_DESTROY to release) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 462.07 Td (GL/Camera/MediaPipe resources cleanly without memory leaks.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 467.12 Td (OVERLAPS CameraSession.kt & XelvicGlSurfaceView.kt pause/resume) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 462.07 Td (handlers.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 467.12 Td (Snap Session Lifecycle Observer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 448.48 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 460.28 m 37.00 448.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 460.28 m 193.00 448.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 460.28 m 309.00 448.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 460.28 m 552.00 448.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 460.28 m 727.89 448.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 455.17 Td (08) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 455.32 Td (app/src/main/java/com/example/repository/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 450.27 Td (FilterRepository.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 455.32 Td (Stage 1: Filter Discovery & Catalog) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 455.32 Td (Scans assets/filters/* manifests, validates filter packages via PackageInstaller/Compiler, and exposes) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 450.27 Td (selectable FilterItems to UI.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 455.32 Td (OVERLAPS engine/pkg/PackageInstaller.kt, PackagePreloader.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 450.27 Td (LegacyAdapters.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 455.32 Td (LensesComponent.Repository /) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 450.27 Td (Prefetcher) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 436.68 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 448.48 m 37.00 436.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 448.48 m 193.00 436.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 448.48 m 309.00 436.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 448.48 m 552.00 436.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 448.48 m 727.89 436.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 443.37 Td (09) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 443.52 Td (app/src/main/java/com/example/util/MediaStoreSaver.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 443.52 Td (Stage 8: Photo/Video MediaStore Export) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 443.52 Td (Writes captured JPEG Bitmaps \(from StillPipeline\) and MP4 files \(from VideoRecorderPipeline\) into) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 438.47 Td (Android MediaStore DCIM/Movies.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 443.52 Td (OVERLAPS StillPipeline.kt & VideoRecorderPipeline.kt output sinks.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 443.52 Td (Capture Output Media Writer) Tj ET
+Q
+q
+0.990 0.945 0.850 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 424.88 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 436.68 m 37.00 424.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 436.68 m 193.00 424.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 436.68 m 309.00 424.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 436.68 m 552.00 424.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 436.68 m 727.89 424.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 431.57 Td (10) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 431.72 Td (app/src/main/java/com/example/legacy/StickerRenderer.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 431.72 Td (Legacy 2D Sticker Math & Adapter) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 431.72 Td (Legacy 2D landmark-to-sticker affine transform helper retained for backward compatibility and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 426.67 Td (migrated via LegacyAdapters.kt into compiled scene graphs.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 431.72 Td (LEGACY OVERLAP with engine/render/SpriteRenderer.kt &) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 426.67 Td (engine/scene/AnchorResolver.kt \(superseded by GLES3 PassGraph\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 431.72 Td (Legacy 2D Face Image Helper) Tj ET
+Q
+q
+0.110 0.380 0.340 rg
+12.00 416.48 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 419.02 Td (CATEGORY 2: ENGINE CAMERA CAPTURE, ZERO-COPY OES SURFACE & VIDEO RECORDING PIPELINE \(engine/capture/ - 4 Kotlin Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 404.68 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 416.48 m 37.00 404.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 416.48 m 193.00 404.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 416.48 m 309.00 404.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 416.48 m 552.00 404.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 416.48 m 727.89 404.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 411.37 Td (11) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 411.52 Td (app/src/main/java/com/example/engine/capture/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 406.47 Td (AnalysisFrame.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 411.52 Td (Stage 1: Camera Analysis Frame Packet) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 411.52 Td (Pooled frame container holding YUV/RGBA analysis buffers, timestampNs, sensor rotation, facing flag,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 406.47 Td (and fast YUV->RGB conversion routines.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 411.52 Td (OVERLAPS CameraSession.kt \(producer\) &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 406.47 Td (MediaPipeFaceGeometryProvider.kt \(consumer\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 411.52 Td (MediaPipe Timestamped Image Packet) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 392.88 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 404.68 m 37.00 392.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 404.68 m 193.00 392.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 404.68 m 309.00 392.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 404.68 m 552.00 392.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 404.68 m 727.89 392.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 399.57 Td (12) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 399.72 Td (app/src/main/java/com/example/engine/capture/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 394.67 Td (CameraInputSurface.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 399.72 Td (Stage 1: GL_TEXTURE_EXTERNAL_OES Input) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 399.72 Td (Manages SurfaceTexture & GL_TEXTURE_EXTERNAL_OES texture binding for zero-copy GPU camera) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 394.67 Td (preview frames plus 4x4 SurfaceTexture transform matrix.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 399.72 Td (OVERLAPS XelvicGlSurfaceView.kt & CompositionSurface.kt \(feeds) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 394.67 Td (background camera OES texture to PassGraph\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 399.72 Td (Snap Camera External OES Input) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 394.67 Td (Target) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 381.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 392.88 m 37.00 381.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 392.88 m 193.00 381.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 392.88 m 309.00 381.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 392.88 m 552.00 381.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 392.88 m 727.89 381.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 387.77 Td (13) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 387.92 Td (app/src/main/java/com/example/engine/capture/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 382.87 Td (CameraSession.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 387.92 Td (Stage 1: CameraX Preview + Analysis Session) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 387.92 Td (Binds CameraX Preview \(to CameraInputSurface\), ImageAnalysis \(STRATEGY_KEEP_ONLY_LATEST on) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 382.87 Td (dedicated background executor\), and ImageCapture.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 387.92 Td (OVERLAPS camera/CameraController.kt \(UI wrapper\) &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 382.87 Td (PerformanceGovernor.kt \(analysis frame skipping / resolution tier\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 387.92 Td (CameraXImageProcessorSource) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 369.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 381.08 m 37.00 369.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 381.08 m 193.00 369.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 381.08 m 309.00 369.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 381.08 m 552.00 369.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 381.08 m 727.89 369.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 375.97 Td (14) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 376.12 Td (app/src/main/java/com/example/engine/capture/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 371.07 Td (VideoRecorderPipeline.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 376.12 Td (Stage 8: Hardware MediaCodec MP4 Encoder) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 376.12 Td (Creates EGL encoder surface backed by MediaCodec/MediaMuxer to record the composited AR GL output) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 371.07 Td (at 30/60 FPS synchronously with preview.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 376.12 Td (OVERLAPS CompositionSurface.kt \(dual EGL surface swap\) &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 371.07 Td (util/MediaStoreSaver.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 376.12 Td (Snap Capture Target \(Video Encoder\)) Tj ET
+Q
+q
+0.240 0.340 0.480 rg
+12.00 360.88 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 363.42 Td (CATEGORY 3: HIGH-RESOLUTION OFFSCREEN STILL PHOTO CAPTURE PIPELINE \(engine/photo/ - 2 Kotlin Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 349.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 360.88 m 37.00 349.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 360.88 m 193.00 349.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 360.88 m 309.00 349.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 360.88 m 552.00 349.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 360.88 m 727.89 349.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 355.77 Td (15) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 355.92 Td (app/src/main/java/com/example/engine/photo/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 350.87 Td (OffscreenRenderer.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 355.92 Td (Stage 8: EGL PBuffer Offscreen GL Context) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 355.92 Td (Allocates standalone EGL14 PBuffer context & full-resolution FBO to execute the full) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 350.87 Td (PassGraph/RenderGraph on high-res still Bitmaps offscreen.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 355.92 Td (OVERLAPS engine/render/RenderGraph.kt & PassGraph.kt \(executes) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 350.87 Td (identical shaders/passes offscreen as XelvicGlSurfaceView\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 355.92 Td (Snap Capture Target \(Offscreen RTT\)) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 337.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 349.08 m 37.00 337.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 349.08 m 193.00 337.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 349.08 m 309.00 337.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 349.08 m 552.00 337.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 349.08 m 727.89 337.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 343.97 Td (16) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 344.12 Td (app/src/main/java/com/example/engine/photo/StillPipeline.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 339.07 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 344.12 Td (Stage 8: Full-Res Photo AR Orchestrator) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 344.12 Td (Runs synchronous single-image MediaPipe face detection on captured photo, evaluates SceneEvaluator,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 339.07 Td (renders via OffscreenRenderer, and returns AR Bitmap.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 344.12 Td (OVERLAPS MediaPipeFaceGeometryProvider.kt, SignalPipeline.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 339.07 Td (SceneEvaluator.kt \(reuses live perception/scene stack for photos\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 344.12 Td (Snap Still Image Processor Pipeline) Tj ET
+Q
+q
+0.280 0.220 0.520 rg
+12.00 328.88 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 331.42 Td (CATEGORY 4: FACE PERCEPTION & MEDIAPIPE LANDMARK / BLENDSHAPE EXTRACTION \(engine/perception/ + assets/ - 4 Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 317.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 328.88 m 37.00 317.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 328.88 m 193.00 317.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 328.88 m 309.00 317.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 328.88 m 552.00 317.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 328.88 m 727.89 317.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 323.77 Td (17) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 323.92 Td (app/src/main/java/com/example/engine/perception/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 318.87 Td (FaceGeometryProvider.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 323.92 Td (Stage 2: Perception Provider Interface) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 323.92 Td (Hardware-agnostic interface abstracting asynchronous video-stream face tracking and synchronous) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 318.87 Td (still-image face landmark extraction.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 323.92 Td (OVERLAPS MediaPipeFaceGeometryProvider.kt \(production impl\) &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 318.87 Td (ReplayHarness.kt \(deterministic test replay impl\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 323.92 Td (Snap Perception / Tracking Scope API) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 305.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 317.08 m 37.00 305.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 317.08 m 193.00 305.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 317.08 m 309.00 305.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 317.08 m 552.00 305.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 317.08 m 727.89 305.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 311.97 Td (18) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 312.12 Td (app/src/main/java/com/example/engine/perception/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 307.07 Td (FaceGeometrySnapshot.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 312.12 Td (Stage 2: Immutable Perception Packet) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 312.12 Td (Immutable data packet holding 478 3D landmarks, 52 expression blendshapes, 4x4 facial transformation) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 307.07 Td (matrix, face bounding box, and frame timestampNs.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 312.12 Td (OVERLAPS SignalPipeline.kt & FaceState.kt \(raw perception input into) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 307.07 Td (temporal signal smoother\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 312.12 Td (Snap Raw FaceTrackingFrame Packet) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 293.48 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 305.28 m 37.00 293.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 305.28 m 193.00 293.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 305.28 m 309.00 293.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 305.28 m 552.00 293.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 305.28 m 727.89 293.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 300.17 Td (19) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 300.32 Td (app/src/main/java/com/example/engine/perception/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 295.27 Td (MediaPipeFaceGeometryProvider.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 300.32 Td (Stage 2: MediaPipe FaceLandmarker Engine) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 300.32 Td (Wraps Google AI Edge MediaPipe FaceLandmarker \(LIVE_STREAM & IMAGE modes\) with dedicated) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 295.27 Td (single-thread dispatch, ROI crop metrics, and latency probes.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 300.32 Td (OVERLAPS AnalysisFrame.kt, face_landmarker.task & LatencyProbe.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 300.32 Td (LensCore Neural Face Perception) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 295.27 Td (Engine) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 281.68 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 293.48 m 37.00 281.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 293.48 m 193.00 281.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 293.48 m 309.00 281.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 293.48 m 552.00 281.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 293.48 m 727.89 281.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 288.37 Td (20) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 288.52 Td (app/src/main/assets/face_landmarker.task) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 288.52 Td (Stage 2: Bundled TFLite Model Bundle) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 288.52 Td (Pre-trained MediaPipe Face Landmarker TFLite task bundle \(BlazeFace short-range detector +) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 283.47 Td (478-vertex 3D face mesh + 52 blendshape classifier\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 288.52 Td (Consumed exclusively by MediaPipeFaceGeometryProvider.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 288.52 Td (Snap Bundled DNN Face Tracking) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 283.47 Td (Weights) Tj ET
+Q
+q
+0.520 0.160 0.240 rg
+12.00 273.28 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 275.82 Td (CATEGORY 5: TEMPORAL SIGNAL PIPELINE, POSE DECOMPOSITION, 1-EURO FILTERING & LATENCY PREDICTION \(engine/signal/ - 10 Kotlin Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 261.48 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 273.28 m 37.00 261.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 273.28 m 193.00 261.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 273.28 m 309.00 261.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 273.28 m 552.00 261.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 273.28 m 727.89 261.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 268.17 Td (21) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 268.32 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 263.27 Td (ControlPointSmoother.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 268.32 Td (Stage 3: Regional Landmark Vertex Smoother) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 268.32 Td (Applies per-vertex / regional adaptive 1-Euro smoothing across 478 face mesh vertices with dynamic) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 263.27 Td (beta gains for mouth/eyes vs rigid forehead/nose.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 268.32 Td (OVERLAPS OneEuroFilter.kt & PoseFilter.kt \(non-rigid vertex smoothing) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 263.27 Td (vs rigid 6DoF head pose smoothing\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 268.32 Td (Snap Regional Rigidity / Landmark) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 263.27 Td (Smoother) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 249.68 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 261.48 m 37.00 249.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 261.48 m 193.00 249.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 261.48 m 309.00 249.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 261.48 m 552.00 249.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 261.48 m 727.89 249.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 256.37 Td (22) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 256.52 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 251.47 Td (FaceLifecycle.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 256.52 Td (Stage 3: Face Track Acquisition & Coasting) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 256.52 Td (State machine \(UNTETHERED -> ACQUIRING -> TRACKING -> COASTING -> LOST\) preventing flicker) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 251.47 Td (during 1-5 frame tracking dropouts with confidence decay.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 256.52 Td (OVERLAPS SignalPipeline.kt & FaceState.kt \(controls anchor visibility) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 251.47 Td (fade-in/out\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 256.52 Td (Snap Head Binding Tracking State) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 251.47 Td (Machine) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 237.88 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 249.68 m 37.00 237.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 249.68 m 193.00 237.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 249.68 m 309.00 237.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 249.68 m 552.00 237.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 249.68 m 727.89 237.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 244.57 Td (23) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 244.72 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 239.67 Td (FacePoseAdapter.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 244.72 Td (Stage 3: Coordinate Space & Mirror Adapter) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 244.72 Td (Converts MediaPipe normalized/matrix landmarks into right-handed OpenGL camera coordinates, handling) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 239.67 Td (front-camera mirroring and sensor rotation.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 244.72 Td (OVERLAPS PoseDecomposer.kt & ProjectionParams.kt \(shares camera) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 239.67 Td (frustum and mirror conventions\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 244.72 Td (Snap Screen/World Coordinate) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 239.67 Td (Transformer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 226.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 237.88 m 37.00 226.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 237.88 m 193.00 226.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 237.88 m 309.00 226.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 237.88 m 552.00 226.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 237.88 m 727.89 226.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 232.77 Td (24) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 232.92 Td (app/src/main/java/com/example/engine/signal/FaceState.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 232.92 Td (Stage 3: Canonical Stabilized Face Frame) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 232.92 Td (Canonical output state emitted each render frame: smoothed 6DoF HeadPose \(position, quaternion, scale,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 227.87 Td (4x4 matrix\), 478 smoothed vertices, 52 blendshapes.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 232.92 Td (OVERLAPS SceneEvaluator.kt, AnchorResolver.kt, FaceMeshRenderer.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 227.87 Td (OccluderPass.kt \(universal consumer contract\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 232.92 Td (Snap Canonical HeadBinding + FaceMesh) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 227.87 Td (Frame) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 214.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 226.08 m 37.00 214.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 226.08 m 193.00 214.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 226.08 m 309.00 214.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 226.08 m 552.00 214.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 226.08 m 727.89 214.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 220.97 Td (25) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 221.12 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 216.07 Td (LatencyCompensator.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 221.12 Td (Stage 3: Forward Pose Velocity Extrapolator) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 221.12 Td (Estimates linear & angular head velocity between perception timestamps and extrapolates rigid head pose) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 216.07 Td (forward to the current VSync render timestamp.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 221.12 Td (OVERLAPS PoseFilter.kt & SignalPipeline.kt \(eliminates 25-40ms) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 216.07 Td (CV-to-Render phase lag during fast head motion\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 221.12 Td (Snap Spectacles / LensCore Pose) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 216.07 Td (Predictor) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 202.48 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 214.28 m 37.00 202.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 214.28 m 193.00 202.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 214.28 m 309.00 202.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 214.28 m 552.00 202.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 214.28 m 727.89 202.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 209.17 Td (26) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 209.32 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 204.27 Td (OneEuroFilter.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 209.32 Td (Stage 3: Adaptive Low-Pass 1-Euro Filter) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 209.32 Td (Velocity-adaptive first-order low-pass filter \(fc_min, beta, d_cutoff\) suppressing stationary jitter) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 204.27 Td (while eliminating lag during rapid movement.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 209.32 Td (OVERLAPS ControlPointSmoother.kt & PoseFilter.kt \(core mathematical) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 204.27 Td (primitive instantiated by both\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 209.32 Td (Snap Temporal Jitter Suppression) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 204.27 Td (Filter) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 190.68 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 202.48 m 37.00 190.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 202.48 m 193.00 190.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 202.48 m 309.00 190.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 202.48 m 552.00 190.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 202.48 m 727.89 190.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 197.37 Td (27) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 197.52 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 192.47 Td (PoseDecomposer.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 197.52 Td (Stage 3: 6DoF Rigid Pose & Cranium Pivot) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 197.52 Td (Decomposes 4x4 facial matrix / rigid skull landmarks into translation, unit quaternion rotation,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 192.47 Td (anatomical scale, and physical cranium center pivot.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 197.52 Td (OVERLAPS FacePoseAdapter.kt & AnchorResolver.kt \(establishes physical) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 192.47 Td (cranium pivot behind nose bridge\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 197.52 Td (ARCore Center Pose / Snap Cranium) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 192.47 Td (Solver) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 178.88 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 190.68 m 37.00 178.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 190.68 m 193.00 178.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 190.68 m 309.00 178.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 190.68 m 552.00 178.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 190.68 m 727.89 178.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 185.57 Td (28) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 185.72 Td (app/src/main/java/com/example/engine/signal/PoseFilter.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 185.72 Td (Stage 3: 6DoF Translation + Quaternion Filter) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 185.72 Td (Filters 3D head translation and SLERP-stabilizes 4D rotation quaternions with outlier rejection and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 180.67 Td (velocity clamping.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 185.72 Td (OVERLAPS OneEuroFilter.kt, LatencyCompensator.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 180.67 Td (ControlPointSmoother.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 185.72 Td (Snap Rigid Head Pose Temporal Solver) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 167.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 178.88 m 37.00 167.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 178.88 m 193.00 167.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 178.88 m 309.00 167.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 178.88 m 552.00 167.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 178.88 m 727.89 167.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 173.77 Td (29) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 173.92 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 168.87 Td (ProjectionParams.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 173.92 Td (Stage 3: Perspective Frustum & NDC Mapper) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 173.92 Td (Computes matched OpenGL perspective projection matrix \(FOV, aspect, near/far planes\) and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 168.87 Td (Center-Crop viewport mapping between camera image and screen.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 173.92 Td (OVERLAPS FacePoseAdapter.kt, AnchorResolver.kt & ModelRenderer.kt) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 168.87 Td (\(guarantees 2D/3D projection parity\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 173.92 Td (Snap Perspective Camera Projection) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 168.87 Td (Matrix) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 155.28 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 167.08 m 37.00 155.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 167.08 m 193.00 155.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 167.08 m 309.00 155.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 167.08 m 552.00 155.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 167.08 m 727.89 155.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 161.97 Td (30) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 162.12 Td (app/src/main/java/com/example/engine/signal/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 157.07 Td (SignalPipeline.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 162.12 Td (Stage 3: Master Signal Pipeline Orchestrator) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 162.12 Td (Chains FacePoseAdapter -> PoseDecomposer -> PoseFilter -> ControlPointSmoother ->) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 157.07 Td (LatencyCompensator -> FaceLifecycle to emit FaceState at 60Hz.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 162.12 Td (OVERLAPS XelvicGlSurfaceView.kt \(live 60Hz render loop\) &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 157.07 Td (StillPipeline.kt \(single-shot photo solve\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 162.12 Td (Snap LensCore Temporal Tracking) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 157.07 Td (Pipeline) Tj ET
+Q
+q
+0.350 0.400 0.480 rg
+BT /F1 5.00 Tf 12.00 4.90 Td (Xelvic AR SDK Complete Codebase File Categorization & Pipeline Overlap Audit \(100% Inventory: 70 Main Kotlin + 35 Tests + 60 Assets + 3 Tools + 34 Config/Res = 202 Files\) | Page 1 of 4) Tj ET
+Q
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 62140 >>
+stream
+q
+0.975 0.980 0.990 rg
+0.00 0.00 841.89 595.28 re f
+Q
+q
+0.070 0.110 0.220 rg
+12.00 563.28 817.89 24.00 re f
+Q
+q
+1.000 0.920 0.230 rg
+BT /F2 8.20 Tf 19.00 577.56 Td (XELVIC AR SDK - COMPLETE CODEBASE FILE TAXONOMY, PIPELINE STAGE & OVERLAP ATLAS \(PAGE 2 OF 4\)) Tj ET
+Q
+q
+0.860 0.910 0.980 rg
+BT /F1 5.70 Tf 19.00 569.11 Td (Part 2: Filter Package Compiler/Preloader, Reactive Scene Graph & Expression VM, GLES3 Multi-Pass Render Graph, Governor & Telemetry \(Files 31 - 74\)) Tj ET
+Q
+q
+0.120 0.180 0.320 rg
+12.00 551.28 817.89 10.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 14.50 554.73 Td (#) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 39.50 554.73 Td (Exact Xelvic Codebase File Path) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 195.50 554.73 Td (Pipeline Stage & Feature Layer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 311.50 554.73 Td (Core Use-Case & Technical Responsibility in Xelvic SDK) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 554.50 554.73 Td (Cross-Module, Pipeline & Legacy Overlaps) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 730.39 554.73 Td (Snap Kit / LensCore Equivalent) Tj ET
+Q
+q
+0.160 0.360 0.450 rg
+12.00 543.28 817.89 8.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 545.42 Td (CATEGORY 6: FILTER PACKAGE VALIDATOR, COMPILER, UV/REGION REGISTRIES, PRELOADER & PYTHON BUILD TOOLS \(engine/pkg/ + tools/ - 11 Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 531.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 543.28 m 37.00 531.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 543.28 m 193.00 531.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 543.28 m 309.00 531.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 543.28 m 552.00 531.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 543.28 m 727.89 531.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 538.17 Td (31) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 538.40 Td (app/src/main/java/com/example/engine/pkg/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 533.55 Td (CapabilityRegistry.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 538.40 Td (Stage 4: Engine Feature Capability Gate) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 538.40 Td (Declares supported schema versions, node types \(3D model, face_mesh, sprite, beauty, recolor\), and shader) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 533.55 Td (capabilities for package compatibility checks.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 538.40 Td (OVERLAPS PackageValidator.kt & NodeRendererRegistry.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 538.40 Td (Snap LensCore Feature Capability) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 533.55 Td (Matrix) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 520.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 531.88 m 37.00 520.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 531.88 m 193.00 520.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 531.88 m 309.00 520.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 531.88 m 552.00 520.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 531.88 m 727.89 520.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 526.77 Td (32) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 527.00 Td (app/src/main/java/com/example/engine/pkg/Compiler.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 527.00 Td (Stage 4: Manifest JSON -> CompiledEffect) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 527.00 Td (Parses filter manifest.json into an immutable CompiledEffect \(scene nodes, pass graph order, expression) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 522.15 Td (bytecode, signal bindings, asset paths\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 527.00 Td (OVERLAPS CompiledEffect.kt, ExpressionVM.kt, PassGraph.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 522.15 Td (LegacyAdapters.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 527.00 Td (Snap Lens Studio Package Compiler) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 509.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 520.48 m 37.00 509.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 520.48 m 193.00 509.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 520.48 m 309.00 509.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 520.48 m 552.00 509.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 520.48 m 727.89 509.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 515.37 Td (33) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 515.60 Td (app/src/main/java/com/example/engine/pkg/FaceRegions.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 515.60 Td (Stage 4: Canonical Facial Sub-Region Masks) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 515.60 Td (Defines vertex index loops and polygon contours for Lips, Left/Right Eyebrows, Eyelashes, Iris, Cheeks,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 510.75 Td (Forehead, and Skin exclusion masks.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 515.60 Td (OVERLAPS UvRegistry.kt, RegionMaskPass.kt & RecolorPass.kt \(drives) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 510.75 Td (procedural region mask generation\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 515.60 Td (Snap Face Mesh Sub-Geometry & Mask) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 510.75 Td (Regions) Tj ET
+Q
+q
+0.990 0.945 0.850 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 497.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 509.08 m 37.00 497.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 509.08 m 193.00 497.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 509.08 m 309.00 497.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 509.08 m 552.00 497.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 509.08 m 727.89 497.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 503.97 Td (34) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 504.20 Td (app/src/main/java/com/example/engine/pkg/LegacyAdapters.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 499.35 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 504.20 Td (Stage 4: Legacy Manifest Migration Bridge) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 504.20 Td (Auto-upgrades older v1/legacy filter JSON definitions into canonical v2 CompiledEffect scene graphs and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 499.35 Td (pass graphs without hardcoding filter IDs.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.55 Tf 554.50 504.20 Td (LEGACY OVERLAP with Compiler.kt & legacy/StickerRenderer.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 504.20 Td (Snap Backward-Compatibility Lens) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 499.35 Td (Migrator) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 486.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 497.68 m 37.00 486.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 497.68 m 193.00 486.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 497.68 m 309.00 486.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 497.68 m 552.00 486.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 497.68 m 727.89 486.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 492.57 Td (35) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 492.80 Td (app/src/main/java/com/example/engine/pkg/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 487.95 Td (PackageInstaller.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 492.80 Td (Stage 4: Filter Bundle Loader & Asset Resolver) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 492.80 Td (Loads filter packages from APK assets or local disk, verifies checksums/schema via PackageValidator, and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 487.95 Td (invokes Compiler.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 492.80 Td (OVERLAPS FilterRepository.kt & PackagePreloader.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 492.80 Td (LensesComponent.Loader / Package) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 487.95 Td (Installer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 474.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 486.28 m 37.00 474.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 486.28 m 193.00 474.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 486.28 m 309.00 474.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 486.28 m 552.00 474.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 486.28 m 727.89 474.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 481.17 Td (36) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 481.40 Td (app/src/main/java/com/example/engine/pkg/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 476.55 Td (PackagePreloader.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 481.40 Td (Stage 4: LRU Warmup & Adjacent Prefetcher) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 481.40 Td (Pre-compiles and warms up GL textures/GLBs for current and adjacent carousel filters to keep Lens) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 476.55 Td (Activation Time \(LAT\) under 650ms.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 481.40 Td (OVERLAPS TextureCache.kt, GlbLoader.kt & PerformanceGovernor.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 481.40 Td (LensesComponent.Prefetcher & Warmup) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 476.55 Td (Cache) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 463.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 474.88 m 37.00 463.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 474.88 m 193.00 463.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 474.88 m 309.00 463.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 474.88 m 552.00 463.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 474.88 m 727.89 463.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 469.77 Td (37) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 470.00 Td (app/src/main/java/com/example/engine/pkg/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 465.15 Td (PackageValidator.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 470.00 Td (Stage 4: Static Budget & Schema Validator) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 470.00 Td (Enforces package budgets \(manifest schema, referenced asset existence, texture dimension limits,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 465.15 Td (triangle/bone limits, pass count\) before load.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 470.00 Td (OVERLAPS tools/validate_package.py \(Kotlin runtime validator vs offline) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 465.15 Td (Python CLI validator\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 470.00 Td (Snap Lens Performance Budget) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 465.15 Td (Enforcer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 452.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 463.48 m 37.00 452.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 463.48 m 193.00 452.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 463.48 m 309.00 452.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 463.48 m 552.00 452.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 463.48 m 727.89 452.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 458.37 Td (38) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 458.60 Td (app/src/main/java/com/example/engine/pkg/UvRegistry.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 458.60 Td (Stage 4: Canonical 468/478 Face Mesh UV0/UV1) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 458.60 Td (Provides canonical normalized UV coordinates and 896-triangle topology index buffer for the) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 453.75 Td (468/478-vertex deforming face mesh and occluder.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 458.60 Td (OVERLAPS FaceMeshRenderer.kt, OccluderPass.kt & FaceRegions.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 458.60 Td (Snap Face Mesh Canonical UV0/UV1) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 453.75 Td (Topology) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 440.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 452.08 m 37.00 440.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 452.08 m 193.00 440.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 452.08 m 309.00 440.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 452.08 m 552.00 440.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 452.08 m 727.89 440.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 446.97 Td (39) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 447.20 Td (tools/build_reference_packages.py) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 447.20 Td (Offline Tool: Reference Filter Package Builder) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 447.20 Td (Python build script generating and packaging reference filter bundles \(ref_beauty, ref_face_paint,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 442.35 Td (ref_sticker_2d\) into assets/filters/.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 447.20 Td (OVERLAPS assets/filters/ref_* packages & furry_glasses/heart_mood) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 442.35 Td (source builders.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 447.20 Td (Lens Studio CLI Package Builder) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 429.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 440.68 m 37.00 429.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 440.68 m 193.00 429.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 440.68 m 309.00 429.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 440.68 m 552.00 429.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 440.68 m 727.89 429.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 435.57 Td (40) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 435.80 Td (tools/check_hardcoding.py) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 435.80 Td (Offline Tool: Zero-Hardcoding CI Guard) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 435.80 Td (Static audit script scanning Kotlin engine source files to ensure no filter-specific names/constants are) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 430.95 Td (hardcoded inside the generic runtime engine.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 435.80 Td (OVERLAPS GeneralityStep5ConformanceTest.kt & .github/workflows/ci.yml.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 435.80 Td (Architecture Conformance Linter) Tj ET
+Q
+q
+1.000 0.965 0.890 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 417.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 429.28 m 37.00 417.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 429.28 m 193.00 417.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 429.28 m 309.00 417.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 429.28 m 552.00 417.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 429.28 m 727.89 417.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 424.17 Td (41) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 424.40 Td (tools/validate_package.py) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 424.40 Td (Offline Tool: xfilter Schema & Budget CLI) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 424.40 Td (Python validator verifying manifest.json against xfilter.schema.json and checking GLB/PNG budgets) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 419.55 Td (offline.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.55 Tf 554.50 424.40 Td (DUPLICATE OVERLAP with periwinkle_forehead/tools/validate_package.py) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.55 Tf 554.50 419.55 Td (& sunflower_forehead/tools/validate_package.py \(3 copies\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 424.40 Td (Lens Studio Package Submission) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 419.55 Td (Validator) Tj ET
+Q
+q
+0.280 0.220 0.520 rg
+12.00 409.88 817.89 8.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 412.02 Td (CATEGORY 7: REACTIVE SCENE GRAPH, ANCHOR RESOLVER, SIGNAL BUS, EXPRESSION VM & BEHAVIOR RUNTIME \(engine/scene/ - 10 Kotlin Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 398.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 409.88 m 37.00 398.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 409.88 m 193.00 398.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 409.88 m 309.00 398.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 409.88 m 552.00 398.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 409.88 m 727.89 398.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 404.77 Td (42) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 405.00 Td (app/src/main/java/com/example/engine/scene/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 400.15 Td (AnchorResolver.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 405.00 Td (Stage 5: 3D/2D Facial Anchor Transform Solver) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 405.00 Td (Resolves semantic anchors \(FOREHEAD, HAIRLINE, NOSE_BRIDGE, EYE_CENTER, LEFT/RIGHT_CHEEK,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 400.15 Td (MOUTH, CRANIUM_CENTER\) from FaceState into 4x4 world matrices.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 405.00 Td (OVERLAPS PoseDecomposer.kt & ProjectionParams.kt \(combines rigid) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 400.15 Td (cranium pivot + local anatomical surface offsets\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 405.00 Td (Snap Head Binding 13 Attachment Point) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 400.15 Td (Solver) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 387.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 398.48 m 37.00 387.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 398.48 m 193.00 387.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 398.48 m 309.00 387.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 398.48 m 552.00 387.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 398.48 m 727.89 387.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 393.37 Td (43) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 393.60 Td (app/src/main/java/com/example/engine/scene/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 388.75 Td (BehaviorRegistry.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 393.60 Td (Stage 5: Declarative Behavior Catalog) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 393.60 Td (Registers built-in procedural node behaviors \(head-bob spring, blink trigger, mouth-open emitter,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 388.75 Td (expression-driven morph/opacity\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 393.60 Td (OVERLAPS BehaviorRunner.kt & SignalSourceRegistry.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 393.60 Td (Snap Lens Studio Behavior Script) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 388.75 Td (Registry) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 375.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 387.08 m 37.00 375.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 387.08 m 193.00 375.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 387.08 m 309.00 375.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 387.08 m 552.00 375.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 387.08 m 727.89 375.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 381.97 Td (44) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 382.20 Td (app/src/main/java/com/example/engine/scene/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 377.35 Td (BehaviorRunner.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 382.20 Td (Stage 5: Per-Frame Behavior Lifecycle Runner) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 382.20 Td (Executes active node behaviors during SceneEvaluator update tick \(OnAwake / Update / LateUpdate) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 377.35 Td (equivalent\) and writes into PropertySlots.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 382.20 Td (OVERLAPS SceneEvaluator.kt, ExpressionVM.kt & PropertySlots.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 382.20 Td (LensCore Script Update / LateUpdate) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 377.35 Td (Runner) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 364.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 375.68 m 37.00 364.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 375.68 m 193.00 364.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 375.68 m 309.00 364.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 375.68 m 552.00 364.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 375.68 m 727.89 364.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 370.57 Td (45) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 370.80 Td (app/src/main/java/com/example/engine/scene/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 365.95 Td (CompiledEffect.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 370.80 Td (Stage 5: Immutable Compiled Lens IR) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 370.80 Td (Data model representing a compiled filter package: scene node hierarchy, material descriptors, PassGraph) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 365.95 Td (declarations, and signal bindings.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 370.80 Td (OVERLAPS Compiler.kt \(producer\), SceneEvaluator.kt & RenderGraph.kt) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 365.95 Td (\(consumers\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 370.80 Td (Snap Compiled Lens Core Asset Graph) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 352.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 364.28 m 37.00 352.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 364.28 m 193.00 352.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 364.28 m 309.00 352.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 364.28 m 552.00 352.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 364.28 m 727.89 352.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 359.17 Td (46) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 359.40 Td (app/src/main/java/com/example/engine/scene/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 354.55 Td (ExpressionFunctionRegistry.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 359.40 Td (Stage 5: Expression VM Built-In Math Functions) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 359.40 Td (Registers pure math functions \(smoothstep, clamp, mix, sin, cos, pow, pulse, remap\) callable inside) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 354.55 Td (manifest reactive signal expressions.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 359.40 Td (OVERLAPS ExpressionVM.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 359.40 Td (Snap Material/Script Expression Math) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 354.55 Td (Lib) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 341.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 352.88 m 37.00 341.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 352.88 m 193.00 341.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 352.88 m 309.00 341.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 352.88 m 552.00 341.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 352.88 m 727.89 341.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 347.77 Td (47) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 348.00 Td (app/src/main/java/com/example/engine/scene/ExpressionVM.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 343.15 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 348.00 Td (Stage 5: Zero-Allocation Bytecode Evaluator) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 348.00 Td (Stack-based expression virtual machine evaluating reactive manifest formulas \(e.g., mouthSmile -> heart) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 343.15 Td (crown emission/scale\) with zero GC allocation.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 348.00 Td (OVERLAPS SignalBus.kt, ExpressionFunctionRegistry.kt & PropertySlots.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 348.00 Td (Snap Reactive Signal Graph Evaluator) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 330.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 341.48 m 37.00 330.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 341.48 m 193.00 330.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 341.48 m 309.00 330.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 341.48 m 552.00 330.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 341.48 m 727.89 330.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 336.37 Td (48) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 336.60 Td (app/src/main/java/com/example/engine/scene/PropertySlots.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 331.75 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 336.60 Td (Stage 5: Flat Node Property Memory Array) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 336.60 Td (Contiguous float/matrix slot storage for evaluated node transforms, opacities, colors, UV offsets, and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 331.75 Td (shader uniforms per frame.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 336.60 Td (OVERLAPS SceneEvaluator.kt \(writer\) & RenderGraph.kt / NodeRenderers) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 331.75 Td (\(readers\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 336.60 Td (LensCore Scene Component Property) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 331.75 Td (Buffer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 318.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 330.08 m 37.00 318.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 330.08 m 193.00 318.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 330.08 m 309.00 318.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 330.08 m 552.00 318.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 330.08 m 727.89 318.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 324.97 Td (49) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 325.20 Td (app/src/main/java/com/example/engine/scene/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 320.35 Td (SceneEvaluator.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 325.20 Td (Stage 5: Per-Frame Scene Graph Evaluator) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 325.20 Td (Takes FaceState + deltaTime, updates SignalBus, runs ExpressionVM & BehaviorRunner, resolves) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 320.35 Td (AnchorResolver hierarchies, and populates PropertySlots.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 325.20 Td (OVERLAPS XelvicGlSurfaceView.kt \(live loop\) & StillPipeline.kt \(still photo) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 320.35 Td (evaluation\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 325.20 Td (Snap Scene Hierarchy & Transform) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 320.35 Td (Updater) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 307.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 318.68 m 37.00 307.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 318.68 m 193.00 307.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 318.68 m 309.00 307.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 318.68 m 552.00 307.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 318.68 m 727.89 307.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 313.57 Td (50) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 313.80 Td (app/src/main/java/com/example/engine/scene/SignalBus.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 313.80 Td (Stage 5: Reactive Blendshape & Pose Signal Bus) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 313.80 Td (Publishes live 52 blendshape weights, head Euler angles \(yaw/pitch/roll\), mouth/eye openness, and time) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 308.95 Td (signals to ExpressionVM.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 313.80 Td (OVERLAPS FaceState.kt & SignalSourceRegistry.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 313.80 Td (FaceMesh.control.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 308.95 Td (onExpressionWeightsUpdate Bus) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 295.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 307.28 m 37.00 295.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 307.28 m 193.00 295.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 307.28 m 309.00 295.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 307.28 m 552.00 295.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 307.28 m 727.89 295.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 302.17 Td (51) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 302.40 Td (app/src/main/java/com/example/engine/scene/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 297.55 Td (SignalSourceRegistry.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 302.40 Td (Stage 5: Semantic Signal Name Mapper) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 302.40 Td (Maps manifest signal identifiers \(e.g., 'face.mouthSmile', 'face.browInnerUp', 'head.yaw', 'time.elapsed'\)) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 297.55 Td (to SignalBus channels.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 302.40 Td (OVERLAPS SignalBus.kt & Compiler.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 302.40 Td (Snap Facial Expression Name Registry) Tj ET
+Q
+q
+0.380 0.250 0.120 rg
+12.00 287.88 817.89 8.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 290.02 Td (CATEGORY 8: OPENGL ES 3.0 MULTI-PASS RENDER GRAPH, RT POOL, 3D GLTF/PBR, OCCLUDER, BEAUTY & MESH PASSES \(engine/render/ - All 17 Kotlin Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 276.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 287.88 m 37.00 276.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 287.88 m 193.00 276.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 287.88 m 309.00 276.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 287.88 m 552.00 276.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 287.88 m 727.89 276.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 282.77 Td (52) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 283.00 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 278.15 Td (CompositionSurface.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 283.00 Td (Stage 6: Final Screen & Encoder Blit Surface) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 283.00 Td (Manages default framebuffer presentation and blits the final composited RenderGraph texture to screen) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 278.15 Td (and VideoRecorderPipeline EGL surface.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 283.00 Td (OVERLAPS XelvicGlSurfaceView.kt & VideoRecorderPipeline.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 283.00 Td (Snap Live Target & Capture Target) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 278.15 Td (Presenter) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 265.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 276.48 m 37.00 265.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 276.48 m 193.00 265.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 276.48 m 309.00 265.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 276.48 m 552.00 265.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 276.48 m 727.89 265.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 271.37 Td (53) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 271.60 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 266.75 Td (FaceMeshRenderer.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 271.60 Td (Stage 6: Deforming 468-Vertex 3D Face Mesh) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 266.75 Td (Pass) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 271.60 Td (Streams smoothed 478/468 3D face vertices into dynamic VBO with canonical UVs to render face paint,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 266.75 Td (makeup textures, and soft-light skin overlays.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 271.60 Td (OVERLAPS UvRegistry.kt, OccluderPass.kt & RegionMaskPass.kt \(shares) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 266.75 Td (deforming face topology\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 271.60 Td (Snap 3D Face Mesh Component Renderer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 253.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 265.08 m 37.00 253.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 265.08 m 193.00 253.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 265.08 m 309.00 253.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 265.08 m 552.00 253.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 265.08 m 727.89 253.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 259.97 Td (54) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 260.20 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 255.35 Td (GlResourceOwner.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 260.20 Td (Stage 6: Deterministic GL Resource Tracker) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 260.20 Td (Tracks all allocated GL textures, FBOs, VBOs, and shader programs for deterministic cleanup on GL) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 255.35 Td (context loss or filter switch.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 260.20 Td (OVERLAPS RtPool.kt, TextureCache.kt & ModelRenderer.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 260.20 Td (LensCore GPU Memory & Context) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 255.35 Td (Lifecycle Manager) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 242.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 253.68 m 37.00 242.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 253.68 m 193.00 242.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 253.68 m 309.00 242.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 253.68 m 552.00 242.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 253.68 m 727.89 242.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 248.57 Td (55) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 248.80 Td (app/src/main/java/com/example/engine/render/GlbLoader.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 248.80 Td (Stage 6: Binary glTF 2.0 \(.glb\) Parser) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 248.80 Td (Parses binary .glb files \(JSON chunk + BIN buffers\), extracting positions, normals, tangents, UVs, PBR) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 243.95 Td (material factors, embedded PNGs, and sub-meshes.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 248.80 Td (OVERLAPS ModelRenderer.kt & PackagePreloader.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 248.80 Td (Snap glTF / 3D Mesh Asset Loader) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 230.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 242.28 m 37.00 230.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 242.28 m 193.00 230.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 242.28 m 309.00 230.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 242.28 m 552.00 230.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 242.28 m 727.89 230.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 237.17 Td (56) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 237.40 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 232.55 Td (MaterialRegistry.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 237.40 Td (Stage 6: Shader & Blend-Mode Material Registry) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 237.40 Td (Manages compiled GLSL shader programs and blend states \(NORMAL, MULTIPLY, SCREEN, OVERLAY,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 232.55 Td (SOFT_LIGHT, ADDITIVE\) across render passes.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 237.40 Td (OVERLAPS ModelRenderer.kt, FaceMeshRenderer.kt, SpriteRenderer.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 232.55 Td (PostRenderer.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 237.40 Td (Snap Uber PBR / Material Blend Mode) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 232.55 Td (Manager) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 219.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 230.88 m 37.00 219.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 230.88 m 193.00 219.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 230.88 m 309.00 219.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 230.88 m 552.00 219.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 230.88 m 727.89 219.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 225.77 Td (57) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 226.00 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 221.15 Td (ModelRenderer.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 226.00 Td (Stage 6: 3D PBR glTF Mesh & LOD Renderer) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 226.00 Td (Renders 3D head-attached props \(glasses, crowns, flowers, hats\) with Cook-Torrance GGX PBR lighting,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 221.15 Td (sRGB decode, and Governor-driven LOD A/B/C selection.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 226.00 Td (OVERLAPS GlbLoader.kt, OccluderPass.kt \(depth test against head) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 221.15 Td (occluder\) & PerformanceGovernor.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 226.00 Td (Snap Head-Attached 3D Mesh PBR) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 221.15 Td (Renderer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 208.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 219.48 m 37.00 208.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 219.48 m 193.00 208.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 219.48 m 309.00 208.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 219.48 m 552.00 208.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 219.48 m 727.89 208.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 214.37 Td (58) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 214.60 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 209.75 Td (NodeRendererRegistry.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 214.60 Td (Stage 6: Pluggable Scene Node Renderer Dispatch) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 214.60 Td (Dispatches scene node types \(model_3d, face_mesh, sprite_2d, occluder\) to their dedicated GL renderer) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 209.75 Td (implementations without switch-case coupling.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 214.60 Td (OVERLAPS RenderGraph.kt & CapabilityRegistry.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 214.60 Td (LensCore Scene Component Render) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 209.75 Td (Dispatcher) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 196.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 208.08 m 37.00 196.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 208.08 m 193.00 196.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 208.08 m 309.00 196.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 208.08 m 552.00 196.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 208.08 m 727.89 196.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 202.97 Td (59) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 203.20 Td (app/src/main/java/com/example/engine/render/OccluderPass.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 198.35 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 203.20 Td (Stage 6: Depth-Only Cranium & Nose Occluder) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 203.20 Td (Renders invisible 3D face + anatomical cranium dome with glColorMask\(false,false,false,false\) and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 198.35 Td (glDepthMask\(true\) to hide glasses arms & crown backs.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 203.20 Td (OVERLAPS FaceMeshRenderer.kt & ModelRenderer.kt \(writes depth buffer) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 198.35 Td (before 3D prop pass\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 203.20 Td (Snap Face Occluder / ARCore Depth) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 198.35 Td (Occluder) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 185.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 196.68 m 37.00 185.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 196.68 m 193.00 185.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 196.68 m 309.00 185.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 196.68 m 552.00 185.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 196.68 m 727.89 185.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 191.57 Td (60) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 191.80 Td (app/src/main/java/com/example/engine/render/PassGraph.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 191.80 Td (Stage 6: Multi-Pass Render Order & RTT DAG) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 191.80 Td (Defines ordered rendering passes \(Background -> RegionMask -> Beauty/Skin -> Recolor -> FaceMesh ->) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 186.95 Td (DepthOccluder -> 3D Props -> 2D Sprites -> Post\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 191.80 Td (OVERLAPS RenderGraph.kt & RtPool.kt \(manages FBO ping-ponging and depth) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 186.95 Td (attachment preservation\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 191.80 Td (Snap Camera Multi-Render-Target) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 186.95 Td (\(RTT\) Graph) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 173.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 185.28 m 37.00 173.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 185.28 m 193.00 173.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 185.28 m 309.00 173.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 185.28 m 552.00 173.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 185.28 m 727.89 173.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 180.17 Td (61) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 180.40 Td (app/src/main/java/com/example/engine/render/PostRenderer.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 175.55 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 180.40 Td (Stage 6: Full-Screen Beauty & Color Grading Pass) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 180.40 Td (Executes bilateral skin smoothing, high-frequency detail preservation, LUT/color grading, vignette, and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 175.55 Td (bloom post-processing shaders.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 180.40 Td (OVERLAPS RegionMaskPass.kt \(uses skin mask to protect eyes/lips from) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 175.55 Td (blur\) & PassGraph.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 180.40 Td (Snap Retouch / Post-Effect Shader) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 175.55 Td (Pass) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 162.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 173.88 m 37.00 162.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 173.88 m 193.00 162.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 173.88 m 309.00 162.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 173.88 m 552.00 162.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 173.88 m 727.89 162.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 168.77 Td (62) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 169.00 Td (app/src/main/java/com/example/engine/render/RecolorPass.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 164.15 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 169.00 Td (Stage 6: Lip, Hair, Eye & Skin Tint Pass) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 169.00 Td (Performs luminance-preserving HSV/LAB/Soft-Light recoloring masked by RegionMaskPass FBO textures) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 164.15 Td (for realistic lipstick, blush, and eyeshadow.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 169.00 Td (OVERLAPS RegionMaskPass.kt, FaceRegions.kt & PostRenderer.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 169.00 Td (Snap Lip/Eye/Blush Makeup Recolor) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 164.15 Td (Pass) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 151.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 162.48 m 37.00 151.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 162.48 m 193.00 151.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 162.48 m 309.00 151.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 162.48 m 552.00 151.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 162.48 m 727.89 151.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 157.37 Td (63) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 157.60 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 152.75 Td (RegionMaskPass.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 157.60 Td (Stage 6: Feather-Edged Facial Sub-Region Mask) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 152.75 Td (FBO) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 157.60 Td (Rasterizes FaceRegions \(lips, brows, eyes, cheeks, skin exclusion\) into half-res FBO masks with) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 152.75 Td (Gaussian/smoothstep edge feathering.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 157.60 Td (OVERLAPS FaceRegions.kt, RecolorPass.kt & PostRenderer.kt \(provides) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 152.75 Td (alpha masks for selective makeup & skin blur\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 157.60 Td (Snap Face Mask / Region Segmentation) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 152.75 Td (RTT Pass) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 139.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 151.08 m 37.00 139.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 151.08 m 193.00 139.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 151.08 m 309.00 139.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 151.08 m 552.00 139.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 151.08 m 727.89 139.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 145.97 Td (64) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 146.20 Td (app/src/main/java/com/example/engine/render/RenderGraph.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 141.35 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 146.20 Td (Stage 6: Master Per-Frame GL Render Executor) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 146.20 Td (Executes the compiled PassGraph each frame, binding RtPool FBOs, setting depth/blend states, and invoking) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 141.35 Td (Occluder, FaceMesh, Model, Sprite & Post passes.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 146.20 Td (OVERLAPS XelvicGlSurfaceView.kt \(live preview\) & OffscreenRenderer.kt) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 141.35 Td (\(high-res still photo\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 146.20 Td (Snap LensCore Unified Render Graph) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 141.35 Td (Executor) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 128.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 139.68 m 37.00 128.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 139.68 m 193.00 128.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 139.68 m 309.00 128.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 139.68 m 552.00 128.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 139.68 m 727.89 128.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 134.57 Td (65) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 134.80 Td (app/src/main/java/com/example/engine/render/RtPool.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 134.80 Td (Stage 6: Pooled Render-Target \(FBO\) Allocator) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 134.80 Td (Pre-allocates and recycles color/depth FBO render targets across passes \(full-res & half-res masks\) with) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 129.95 Td (zero per-frame glGenFramebuffers overhead.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 134.80 Td (OVERLAPS PassGraph.kt, RenderGraph.kt & GlResourceOwner.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 134.80 Td (Snap Render Target \(RTT\) Memory Pool) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 116.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 128.28 m 37.00 116.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 128.28 m 193.00 116.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 128.28 m 309.00 116.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 128.28 m 552.00 116.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 128.28 m 727.89 116.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 123.17 Td (66) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 123.40 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 118.55 Td (SpriteRenderer.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 123.40 Td (Stage 6: 2D Billboard & Atlas Sprite Renderer) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 123.40 Td (Renders 2D head-anchored quads and animated sprite-sheet atlases \(monocle, mustache, floating heart) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 118.55 Td (mood particles\) with alpha blending.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 123.40 Td (OVERLAPS legacy/StickerRenderer.kt \(replaces legacy Canvas 2D stickers) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 118.55 Td (with GPU-accelerated quads\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 123.40 Td (Snap 2D Face Image & Animated Sprite) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 118.55 Td (Renderer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 105.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 116.88 m 37.00 105.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 116.88 m 193.00 105.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 116.88 m 309.00 105.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 116.88 m 552.00 105.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 116.88 m 727.89 105.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 111.77 Td (67) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 112.00 Td (app/src/main/java/com/example/engine/render/TextureCache.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 107.15 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 112.00 Td (Stage 6: LRU GPU Texture Cache & Uploader) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 112.00 Td (Decodes PNG/JPG filter assets, uploads immutable GL textures with mipmaps/sRGB handling, and caches) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 107.15 Td (texture handles across filter switches.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 112.00 Td (OVERLAPS PackagePreloader.kt & GlResourceOwner.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 112.00 Td (LensCore GPU Texture Memory Cache) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 94.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 105.48 m 37.00 94.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 105.48 m 193.00 94.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 105.48 m 309.00 94.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 105.48 m 552.00 94.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 105.48 m 727.89 94.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 100.37 Td (68) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 100.60 Td (app/src/main/java/com/example/engine/render/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 95.75 Td (XelvicGlSurfaceView.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 100.60 Td (Stage 6: 60Hz GLSurfaceView & Frame Loop Host) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 100.60 Td (Owns the live OpenGL ES 3.0 RenderThread: pulls OES camera frame, ticks SignalPipeline & SceneEvaluator,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 95.75 Td (runs RenderGraph, and feeds LatencyProbe/Governor.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 100.60 Td (OVERLAPS CameraInputSurface.kt, SignalPipeline.kt, SceneEvaluator.kt,) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 95.75 Td (RenderGraph.kt & PerformanceGovernor.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 100.60 Td (Snap Camera KitGLView / 60Hz Render) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 95.75 Td (Loop) Tj ET
+Q
+q
+0.180 0.340 0.200 rg
+12.00 86.08 817.89 8.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 88.22 Td (CATEGORY 9: PERFORMANCE GOVERNOR, THERMAL MONITOR, TIER POLICY & DIAGNOSTIC TELEMETRY / REPLAY \(engine/governor/ + engine/debug/ - 6 Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 74.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 86.08 m 37.00 74.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 86.08 m 193.00 74.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 86.08 m 309.00 74.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 86.08 m 552.00 74.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 86.08 m 727.89 74.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 80.97 Td (69) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 81.20 Td (app/src/main/java/com/example/engine/governor/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 76.35 Td (PerformanceGovernor.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 81.20 Td (Stage 7: Dynamic Quality & LOD Governor) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 81.20 Td (Monitors frame time, FPS floor, and ThermalMonitor status to dynamically switch LOD A/B/C, toggle) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 76.35 Td (half-res beauty passes, and throttle CV cadence.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 81.20 Td (OVERLAPS ThermalMonitor.kt, TierPolicy.kt, ModelRenderer.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 76.35 Td (PostRenderer.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 81.20 Td (Snap Lens Runtime Performance) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 76.35 Td (Governor) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 63.28 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 74.68 m 37.00 63.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 74.68 m 193.00 63.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 74.68 m 309.00 63.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 74.68 m 552.00 63.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 74.68 m 727.89 63.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 69.57 Td (70) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 69.80 Td (app/src/main/java/com/example/engine/governor/) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 64.95 Td (ThermalMonitor.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 69.80 Td (Stage 7: Android PowerManager Thermal Listener) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 69.80 Td (Registers PowerManager.OnThermalStatusChangedListener to step down rendering/ML quality before OS) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 64.95 Td (thermal throttling drops FPS below 30.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 69.80 Td (OVERLAPS PerformanceGovernor.kt & TierPolicy.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 69.80 Td (Android Thermal Status Backoff) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 64.95 Td (Controller) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 51.88 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 63.28 m 37.00 51.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 63.28 m 193.00 51.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 63.28 m 309.00 51.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 63.28 m 552.00 51.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 63.28 m 727.89 51.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 58.17 Td (71) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 58.40 Td (app/src/main/java/com/example/engine/governor/TierPolicy.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 53.55 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 58.40 Td (Stage 7: Device Quality Tier Thresholds) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 58.40 Td (Defines HIGH / MEDIUM / LOW quality tier budgets \(MSAA/pass toggles, LOD index, mask resolution scale,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 53.55 Td (analysis interval\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 58.40 Td (OVERLAPS PerformanceGovernor.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 58.40 Td (Snap Device Cluster Quality Tier Policy) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 40.48 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 51.88 m 37.00 40.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 51.88 m 193.00 40.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 51.88 m 309.00 40.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 51.88 m 552.00 40.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 51.88 m 727.89 40.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 46.77 Td (72) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 47.00 Td (app/src/main/java/com/example/engine/debug/DebugOverlay.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 42.15 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 47.00 Td (Stage 7: Real-Time Telemetry HUD & Wireframe) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 47.00 Td (Renders on-screen engineering HUD showing FPS, p50/p95/p99 latency, active LOD tier, thermal state, pass) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 42.15 Td (timings, and landmark/anchor debug points.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 47.00 Td (OVERLAPS CameraScreen.kt & LatencyProbe.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 47.00 Td (Lens Studio Performance HUD / Profiler) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 42.15 Td (Overlay) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 29.08 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 40.48 m 37.00 29.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 40.48 m 193.00 29.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 40.48 m 309.00 29.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 40.48 m 552.00 29.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 40.48 m 727.89 29.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 35.37 Td (73) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 35.60 Td (app/src/main/java/com/example/engine/debug/LatencyProbe.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 30.75 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 35.60 Td (Stage 7: Rolling Percentile Stage Timer) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 35.60 Td (Records lock-free nanosecond durations for Camera->CV, Signal, Scene, and per-pass GL rendering,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 30.75 Td (computing rolling p50/p95/p99 metrics.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 35.60 Td (OVERLAPS XelvicGlSurfaceView.kt, MediaPipeFaceGeometryProvider.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 30.75 Td (DebugOverlay.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 35.60 Td (Snap Frame Processing Time \(FPT\)) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 30.75 Td (Profiler) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 17.68 817.89 11.40 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 29.08 m 37.00 17.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 29.08 m 193.00 17.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 29.08 m 309.00 17.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 29.08 m 552.00 17.68 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 29.08 m 727.89 17.68 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 23.97 Td (74) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 24.20 Td (app/src/main/java/com/example/engine/debug/ReplayHarness.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.55 Tf 39.50 19.35 Td (kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.55 Tf 195.50 24.20 Td (Stage 7: Deterministic Landmark Replay Engine) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 24.20 Td (Feeds recorded FaceGeometrySnapshot sequences into SignalPipeline & SceneEvaluator for deterministic) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.55 Tf 311.50 19.35 Td (regression benchmarking without a live camera.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.55 Tf 554.50 24.20 Td (OVERLAPS FaceGeometryProvider.kt & unit test suite.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 24.20 Td (Snap Automated Tracking Replay) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.55 Tf 730.39 19.35 Td (Harness) Tj ET
+Q
+q
+0.350 0.400 0.480 rg
+BT /F1 5.00 Tf 12.00 4.90 Td (Xelvic AR SDK Complete Codebase File Categorization & Pipeline Overlap Audit \(100% Inventory: 70 Main Kotlin + 35 Tests + 60 Assets + 3 Tools + 34 Config/Res = 202 Files\) | Page 2 of 4) Tj ET
+Q
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 10 0 R >>
+endobj
+10 0 obj
+<< /Length 28146 >>
+stream
+q
+0.975 0.980 0.990 rg
+0.00 0.00 841.89 595.28 re f
+Q
+q
+0.070 0.110 0.220 rg
+12.00 563.28 817.89 24.00 re f
+Q
+q
+1.000 0.920 0.230 rg
+BT /F2 8.20 Tf 19.00 577.56 Td (XELVIC AR SDK - COMPLETE CODEBASE FILE TAXONOMY, PIPELINE STAGE & OVERLAP ATLAS \(PAGE 3 OF 4\)) Tj ET
+Q
+q
+0.860 0.910 0.980 rg
+BT /F1 5.70 Tf 19.00 569.11 Td (Part 3: All 11 Bundled Filter Packages \(59 Asset Files in assets/filters/*\) + Android Manifest, Resources, Icons, Gradle & CI Config \(34 Files\)) Tj ET
+Q
+q
+0.120 0.180 0.320 rg
+12.00 551.28 817.89 10.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 14.50 554.73 Td (#) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 39.50 554.73 Td (Exact Xelvic Codebase File Path) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 195.50 554.73 Td (Pipeline Stage & Feature Layer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 311.50 554.73 Td (Core Use-Case & Technical Responsibility in Xelvic SDK) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 554.50 554.73 Td (Cross-Module, Pipeline & Legacy Overlaps) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 730.39 554.73 Td (Snap Kit / LensCore Equivalent) Tj ET
+Q
+q
+0.140 0.280 0.480 rg
+12.00 542.88 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 545.42 Td (CATEGORY 10A: 3D GLTF + LOD + PBR + REACTIVE EXPRESSION FILTER PACKAGES \(4 Production 3D Filter Bundles = 38 Individual Asset Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 515.93 817.89 26.95 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 542.88 m 37.00 515.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 542.88 m 193.00 515.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 542.88 m 309.00 515.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 542.88 m 552.00 515.93 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 542.88 m 727.89 515.93 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 537.77 Td (75-83) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 537.92 Td (assets/filters/furry_glasses_filter/ \(9 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 532.87 Td (README.md, thumbnail.png,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 527.82 Td (assets/furry_plush_pink_srgb.png,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 522.77 Td (models/furry_glasses_lod_{a,b,c}.glb,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 517.72 Td (source/build_furry_glasses.py, validation/report.json\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 537.92 Td (3D Eyewear Prop + 3-Tier LOD + Cranium) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 532.87 Td (Occluder) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 537.92 Td (3D pink plush glasses anchored to NOSE_BRIDGE / EYE_CENTER with 3 LOD GLBs \(LOD A/B/C\), sRGB) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 532.87 Td (plush texture, depth occlusion for temple arms, and procedural generator script.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 537.92 Td (OVERLAPS ModelRenderer.kt \(LOD switch\), OccluderPass.kt \(temple) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 532.87 Td (occlusion\), AnchorResolver.kt & round_glasses/ \(both test 3D eyewear) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 527.82 Td (anchor\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 537.92 Td (Snap 3D Head-Attached Eyewear Lens) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 532.87 Td (with LODs) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 494.03 817.89 21.90 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 515.93 m 37.00 494.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 515.93 m 193.00 494.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 515.93 m 309.00 494.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 515.93 m 552.00 494.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 515.93 m 727.89 494.03 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 510.82 Td (84-92) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 510.97 Td (assets/filters/heart_mood_filter/ \(9 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 505.92 Td (README.md, thumbnail.png, assets/heart_mood_atlas.png,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 500.87 Td (models/heart_mood_crown_lod_{a,b,c}.glb,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 495.82 Td (source/build_heart_mood_filter.py, validation/report.json\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 510.97 Td (3D Crown LODs + 2D Sprite Atlas + Expression) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 505.92 Td (VM) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 510.97 Td (Combines 3D heart crown \(LOD A/B/C anchored to FOREHEAD/CRANIUM\) with 2D animated) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 505.92 Td (heart_mood_atlas.png driven by ExpressionVM facial smile/brow blendshape signals.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 510.97 Td (OVERLAPS ModelRenderer.kt \(3D crown\) + SpriteRenderer.kt \(2D atlas\) +) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 505.92 Td (ExpressionVM.kt / SignalBus.kt \(blendshape reactivity\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 510.97 Td (Snap Hybrid 3D Crown + Expression) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 505.92 Td (Particle Lens) Tj ET
+Q
+q
+1.000 0.965 0.890 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 462.03 817.89 32.00 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 494.03 m 37.00 462.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 494.03 m 193.00 462.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 494.03 m 309.00 462.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 494.03 m 552.00 462.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 494.03 m 727.89 462.03 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 488.92 Td (93-103) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 489.07 Td (assets/filters/periwinkle_forehead/ \(11 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 484.02 Td (README.md, preview.jpg, assets/periwinkle_forehead.glb,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 478.97 Td (schema/xfilter.schema.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 473.92 Td (source_textures/{center_magenta,flower_design_) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 468.87 Td (reference,periwinkle_mesh_preview,petal_veins,petals_) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 463.82 Td (periwinkle}.png, tools/validate_package.py\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 489.07 Td (3D Forehead Botanical Prop + Bundled) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 484.02 Td (Schema/Tool) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 489.07 Td (3D periwinkle flower anchored to FOREHEAD / HAIRLINE surface normal with baked petal/vein/center) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 484.02 Td (textures and local package validator.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 489.07 Td (DUPLICATE OVERLAP: Bundles its own schema/xfilter.schema.json &) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 484.02 Td (tools/validate_package.py identical to sunflower_forehead/ and root) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 478.97 Td (tools/validate_package.py.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 489.07 Td (Snap Forehead Region Pose 3D) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 484.02 Td (Botanical Lens) Tj ET
+Q
+q
+0.990 0.945 0.850 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 435.08 817.89 26.95 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 462.03 m 37.00 435.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 462.03 m 193.00 435.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 462.03 m 309.00 435.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 462.03 m 552.00 435.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 462.03 m 727.89 435.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 456.92 Td (104-112) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 457.07 Td (assets/filters/sunflower_forehead/ \(9 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 452.02 Td (README.md, preview.jpg, assets/sunflower_forehead.glb,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 446.97 Td (schema/xfilter.schema.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 441.92 Td (source_textures/{foliage_green,petals_gold,seeds_brown}.) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 436.87 Td (png, tools/validate_package.py\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 457.07 Td (3D Forehead Botanical Prop + Bundled) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 452.02 Td (Schema/Tool) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 457.07 Td (3D golden sunflower crown/prop anchored to FOREHEAD with gold petals, brown seeds, and green foliage) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 452.02 Td (PBR textures.) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 457.07 Td (DUPLICATE OVERLAP with periwinkle_forehead/: Both test FOREHEAD) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 452.02 Td (hairline placement and duplicate schema/xfilter.schema.json +) Tj ET
+Q
+q
+0.600 0.120 0.120 rg
+BT /F2 4.65 Tf 554.50 446.97 Td (tools/validate_package.py.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 457.07 Td (Snap Forehead Region Pose 3D) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 452.02 Td (Botanical Lens) Tj ET
+Q
+q
+0.110 0.380 0.340 rg
+12.00 426.68 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 429.22 Td (CATEGORY 10B: MULTI-PROP, EYEWEAR, BEAUTY, RECOLOR, FACE PAINT & 2D STICKER PACKAGES \(7 Filter Bundles = 21 Individual Asset Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 409.83 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 426.68 m 37.00 409.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 426.68 m 193.00 409.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 426.68 m 309.00 409.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 426.68 m 552.00 409.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 426.68 m 727.89 409.83 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 421.57 Td (113-117) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 421.72 Td (assets/filters/multi_prop/ \(5 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 416.67 Td (preview.jpg, assets/hat.glb, assets/monocle.png,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 411.62 Td (assets/mustache.png\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 421.72 Td (Hybrid 3D Hat + Multiple 2D Facial Anchors) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 421.72 Td (Simultaneously anchors 3D hat.glb to head top, 2D monocle.png to right eye, and 2D mustache.png to upper) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 416.67 Td (lip to test multi-anchor scene hierarchy.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 421.72 Td (OVERLAPS ModelRenderer.kt \(hat.glb\) + SpriteRenderer.kt) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 416.67 Td (\(monocle/mustache\) + AnchorResolver.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 421.72 Td (Snap Multi-Attachment Head Binding) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 416.67 Td (Lens) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 398.03 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 409.83 m 37.00 398.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 409.83 m 193.00 398.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 409.83 m 309.00 398.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 409.83 m 552.00 398.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 409.83 m 727.89 398.03 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 404.72 Td (118-120) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 404.87 Td (assets/filters/round_glasses/ \(3 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 399.82 Td (preview.jpg, assets/glasses.glb\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 404.87 Td (Single-Mesh 3D Eyewear + Nose/Temple) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 399.82 Td (Occlusion) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 404.87 Td (Classic 3D round glasses GLB anchored to nose bridge / eye center testing 3D rigid pose stability and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 399.82 Td (HeadOccluderMesh temple arm clipping.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 404.87 Td (OVERLAPS furry_glasses_filter/ \(single-GLB eyewear vs 3-LOD plush) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 399.82 Td (eyewear\) & OccluderPass.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 404.87 Td (Snap 3D Eyewear Head Binding Template) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 386.23 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 398.03 m 37.00 386.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 398.03 m 193.00 386.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 398.03 m 309.00 386.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 398.03 m 552.00 386.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 398.03 m 727.89 386.23 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 392.92 Td (121-124) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 393.07 Td (assets/filters/ref_face_paint/ \(4 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 388.02 Td (preview.jpg, assets/paint.png, assets/paint_mask.png\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 393.07 Td (Deforming 3D Face Mesh UV Paint + Opacity) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 388.02 Td (Mask) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 393.07 Td (Maps paint.png and paint_mask.png directly onto the 468-vertex deforming FaceMeshRenderer using) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 388.02 Td (canonical UVRegistry coordinates.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 393.07 Td (OVERLAPS FaceMeshRenderer.kt, UvRegistry.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 388.02 Td (tools/build_reference_packages.py.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 393.07 Td (Snap Face Mesh + Opacity Texture Lens) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 374.43 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 386.23 m 37.00 374.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 386.23 m 193.00 374.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 386.23 m 309.00 374.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 386.23 m 552.00 374.43 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 386.23 m 727.89 374.43 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 381.12 Td (125-127) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 381.27 Td (assets/filters/ref_sticker_2d/ \(3 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 376.22 Td (preview.jpg, assets/star.png\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 381.27 Td (Reference 2D Cheek/Forehead Quad Sticker) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 381.27 Td (Renders 2D star.png quad attached to facial anchor via SpriteRenderer to validate 2D billboard alignment) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 376.22 Td (and alpha blending.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 381.27 Td (OVERLAPS SpriteRenderer.kt & legacy/StickerRenderer.kt \(modern) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 376.22 Td (compiled replacement for legacy sticker\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 381.27 Td (Snap 2D Face Image Component) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 376.22 Td (Template) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 362.63 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 374.43 m 37.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 374.43 m 193.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 374.43 m 309.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 374.43 m 552.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 374.43 m 727.89 362.63 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 369.32 Td (128-129) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 369.47 Td (assets/filters/no_makeup_beauty/ \(2 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 364.42 Td (preview.jpg\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 369.47 Td (Procedural Skin Smoothing + Recolor + Post Pass) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 369.47 Td (Zero-external-mesh beauty filter exercising RegionMaskPass \(skin/lip/cheek masks\), RecolorPass) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 364.42 Td (\(natural lip/blush tint\), and PostRenderer bilateral skin smoothing.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 369.47 Td (OVERLAPS ref_beauty/ & light_lens/ \(all 3 are procedural shader-only) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 364.42 Td (filters using RegionMask/Recolor/Post passes\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 369.47 Td (Snap Retouch + Makeup Post-Effect) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 364.42 Td (Lens) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 350.83 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 362.63 m 37.00 350.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 362.63 m 193.00 350.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 362.63 m 309.00 350.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 362.63 m 552.00 350.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 362.63 m 727.89 350.83 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 357.52 Td (130-131) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 357.67 Td (assets/filters/ref_beauty/ \(2 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 352.62 Td (preview.jpg\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 357.67 Td (Reference Conformance Beauty & Skin Pass) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 357.67 Td (Reference procedural beauty package generated by tools/build_reference_packages.py to verify) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 352.62 Td (RegionMaskPass + PostRenderer skin smoothing.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 357.67 Td (OVERLAPS no_makeup_beauty/ \(reference conformance twin for beauty) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 352.62 Td (pipeline testing\).) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 357.67 Td (Snap Retouch Reference Lens) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 339.03 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 350.83 m 37.00 339.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 350.83 m 193.00 339.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 350.83 m 309.00 339.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 350.83 m 552.00 339.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 350.83 m 727.89 339.03 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 345.72 Td (132-133) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 345.87 Td (assets/filters/light_lens/ \(2 files: manifest.json,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 340.82 Td (preview.jpg\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 345.87 Td (Color Grading, Eye Recolor & Soft-Light Post) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 340.82 Td (Lens) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 345.87 Td (Procedural color-grading and eye/skin tone enhancement lens executing RecolorPass and PostRenderer) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 340.82 Td (full-screen shader passes.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 345.87 Td (OVERLAPS no_makeup_beauty/ & PostRenderer.kt / RecolorPass.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 345.87 Td (Snap Color Correction / LUT Post Lens) Tj ET
+Q
+q
+0.280 0.220 0.520 rg
+12.00 330.63 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 333.17 Td (CATEGORY 11: ANDROID MANIFEST, XML RESOURCES, LAUNCHER ICONS, GRADLE BUILD CONFIG & CI PIPELINE \(34 Codebase Config/Resource Files\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 318.83 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 330.63 m 37.00 318.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 330.63 m 193.00 318.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 330.63 m 309.00 318.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 330.63 m 552.00 318.83 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 330.63 m 727.89 318.83 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 325.52 Td (134-136) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 325.67 Td (app/src/main/AndroidManifest.xml, app/build.gradle.kts,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 320.62 Td (app/proguard-rules.pro) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 325.67 Td (App Module Manifest, Dependencies & R8 Rules) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 325.67 Td (Declares CAMERA permission, OpenGL ES 3.0 feature requirement, MainActivity, CameraX + MediaPipe) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 320.62 Td (Tasks Vision + Compose dependencies, and ProGuard keep rules.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 325.67 Td (OVERLAPS gradle/libs.versions.toml & root build.gradle.kts.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 325.67 Td (Android App Module Build & Manifest) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 320.62 Td (Layer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 291.88 817.89 26.95 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 318.83 m 37.00 291.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 318.83 m 193.00 291.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 318.83 m 309.00 291.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 318.83 m 552.00 291.88 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 318.83 m 727.89 291.88 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 313.72 Td (137-143) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 313.87 Td (build.gradle.kts, settings.gradle.kts, gradle.properties,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 308.82 Td (gradle/libs.versions.toml,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 303.77 Td (gradle/wrapper/gradle-wrapper.jar,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 298.72 Td (gradle/wrapper/gradle-wrapper.properties,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 293.67 Td (debug.keystore.base64) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 313.87 Td (Root Gradle Toolchain & Version Catalog) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 313.87 Td (Defines AGP/Kotlin plugins, JVM memory flags, centralized library versions \(CameraX, MediaPipe,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 308.82 Td (Compose, Robolectric\), and deterministic debug signing keystore.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 313.87 Td (OVERLAPS app/build.gradle.kts & .github/workflows/ci.yml.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 313.87 Td (Project Build & Dependency) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 308.82 Td (Infrastructure) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 280.08 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 291.88 m 37.00 280.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 291.88 m 193.00 280.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 291.88 m 309.00 280.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 291.88 m 552.00 280.08 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 291.88 m 727.89 280.08 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 286.77 Td (144-148) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 286.92 Td (metadata.json, .env.example, .gitignore, app/.gitignore,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 281.87 Td (.github/workflows/ci.yml) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 286.92 Td (AI Studio Platform Metadata & GitHub Actions) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 281.87 Td (CI) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 286.92 Td (Syncs AI Studio platform metadata with strings.xml, defines secret placeholders, git ignore rules, and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 281.87 Td (automated CI pipeline running check_hardcoding.py + unit tests.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 286.92 Td (OVERLAPS res/values/strings.xml \(app_name sync\) &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 281.87 Td (tools/check_hardcoding.py.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 286.92 Td (CI/CD & Platform Metadata Layer) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 258.18 817.89 21.90 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 280.08 m 37.00 258.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 280.08 m 193.00 258.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 280.08 m 309.00 258.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 280.08 m 552.00 258.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 280.08 m 727.89 258.18 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 274.97 Td (149-155) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 275.12 Td (app/src/main/res/values/{colors.xml, strings.xml,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 270.07 Td (themes.xml}, res/drawable/{ic_launcher_background.xml,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 265.02 Td (ic_launcher_foreground.xml}, res/xml/{backup_rules.xml,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 259.97 Td (data_extraction_rules.xml}) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 275.12 Td (Android XML Values, Adaptive Icon & Backup) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 270.07 Td (Rules) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 275.12 Td (Defines app_name, base XML theme, vector adaptive launcher icon foreground/background, and Android) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 270.07 Td (12+ backup/data extraction policies.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 275.12 Td (OVERLAPS ui/theme/{Color.kt, Theme.kt} & metadata.json.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 275.12 Td (Android Resource & Adaptive Icon) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 270.07 Td (Layer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 236.28 817.89 21.90 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 258.18 m 37.00 236.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 258.18 m 193.00 236.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 258.18 m 309.00 236.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 258.18 m 552.00 236.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 258.18 m 727.89 236.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 253.07 Td (156-167) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 253.22 Td (app/src/main/res/mipmap-anydpi-v26/{ic_launcher.xml,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 248.17 Td (ic_launcher_round.xml} +) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 243.12 Td (mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher*.webp) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 238.07 Td (\(12 launcher icon files\)) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 253.22 Td (Multi-Density Adaptive Launcher Icon Assets) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 253.22 Td (Adaptive icon XML bindings for API 26+ and rasterized WebP launcher icons across mdpi, hdpi, xhdpi,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 248.17 Td (xxhdpi, and xxxhdpi densities.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 253.22 Td (OVERLAPS res/drawable/ic_launcher_foreground.xml &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 248.17 Td (ic_launcher_background.xml.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 253.22 Td (Android Launcher Icon Density Pack) Tj ET
+Q
+q
+0.350 0.400 0.480 rg
+BT /F1 5.00 Tf 12.00 4.90 Td (Xelvic AR SDK Complete Codebase File Categorization & Pipeline Overlap Audit \(100% Inventory: 70 Main Kotlin + 35 Tests + 60 Assets + 3 Tools + 34 Config/Res = 202 Files\) | Page 3 of 4) Tj ET
+Q
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 12 0 R >>
+endobj
+12 0 obj
+<< /Length 19653 >>
+stream
+q
+0.975 0.980 0.990 rg
+0.00 0.00 841.89 595.28 re f
+Q
+q
+0.070 0.110 0.220 rg
+12.00 563.28 817.89 24.00 re f
+Q
+q
+1.000 0.920 0.230 rg
+BT /F2 8.20 Tf 19.00 577.56 Td (XELVIC AR SDK - COMPLETE CODEBASE FILE TAXONOMY, PIPELINE STAGE & OVERLAP ATLAS \(PAGE 4 OF 4\)) Tj ET
+Q
+q
+0.860 0.910 0.980 rg
+BT /F1 5.70 Tf 19.00 569.11 Td (Part 4: Complete Verification & Conformance Test Suite \(All 35 Test Files: 168 - 202\) + Codebase Overlap & Redundancy Synthesis Matrix) Tj ET
+Q
+q
+0.120 0.180 0.320 rg
+12.00 551.28 817.89 10.00 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 14.50 554.73 Td (#) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 39.50 554.73 Td (Exact Xelvic Codebase File Path) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 195.50 554.73 Td (Pipeline Stage & Feature Layer) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 311.50 554.73 Td (Core Use-Case & Technical Responsibility in Xelvic SDK) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 554.50 554.73 Td (Cross-Module, Pipeline & Legacy Overlaps) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.30 Tf 730.39 554.73 Td (Snap Kit / LensCore Equivalent) Tj ET
+Q
+q
+0.520 0.160 0.240 rg
+12.00 542.88 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 545.42 Td (CATEGORY 12A: PERCEPTION, TEMPORAL SIGNAL, PROJECTION, ANCHOR & OCCLUDER CONFORMANCE TESTS \(13 Test Files in app/src/test/\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 526.03 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 542.88 m 37.00 526.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 542.88 m 193.00 526.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 542.88 m 309.00 526.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 542.88 m 552.00 526.03 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 542.88 m 727.89 526.03 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 537.77 Td (168-170) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 537.92 Td (AlignmentStep1UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 532.87 Td (ProjectionCorrectnessUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 527.82 Td (AnchorCorrectnessG1UnitTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 537.92 Td (Stage 1-5: Coordinate, Frustum & Anchor Tests) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 537.92 Td (Verifies 2D/3D frustum alignment, mirror consistency, Perspective projection NDC mapping, and 3D) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 532.87 Td (semantic anchor transforms \(NOSE_BRIDGE, FOREHEAD, CRANIUM\).) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 537.92 Td (OVERLAPS FacePoseAdapter.kt, ProjectionParams.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 532.87 Td (AnchorResolver.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 537.92 Td (Snap Coordinate & Head Binding) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 532.87 Td (Conformance) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 509.18 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 526.03 m 37.00 509.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 526.03 m 193.00 509.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 526.03 m 309.00 509.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 526.03 m 552.00 509.18 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 526.03 m 727.89 509.18 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 520.92 Td (171-173) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 521.07 Td (ForeheadHairlinePlacementP1UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 516.02 Td (FaceMeshOccluderParityUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 510.97 Td (FaceMeshTextureStep8UnitTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 521.07 Td (Stage 5-6: Forehead Placement, Occluder & UV) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 516.02 Td (Tests) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 521.07 Td (Validates forehead/hairline normal orientation \(periwinkle/sunflower\), depth-only OccluderPass parity) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 516.02 Td (with FaceMesh geometry, and canonical UV0 texture mapping.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 521.07 Td (OVERLAPS AnchorResolver.kt, OccluderPass.kt, FaceMeshRenderer.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 516.02 Td (UvRegistry.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 521.07 Td (Snap Face Occluder & Face Mesh UV) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 516.02 Td (Parity) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 487.28 817.89 21.90 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 509.18 m 37.00 487.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 509.18 m 193.00 487.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 509.18 m 309.00 487.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 509.18 m 552.00 487.28 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 509.18 m 727.89 487.28 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 504.07 Td (174-177) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 504.22 Td (engine/signal/SignalStep2UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 499.17 Td (PredictionWiringUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 494.12 Td (PerceptionPipelineRobustnessUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 489.07 Td (SnapParityAuditFixesUnitTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 504.22 Td (Stage 2-3: 1-Euro, Kalman, Coasting & Prediction) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 504.22 Td (Tests OneEuroFilter jitter reduction, PoseFilter quaternion SLERP, LatencyCompensator forward) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 499.17 Td (extrapolation, FaceLifecycle dropout coasting, and Snap parity fixes.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 504.22 Td (OVERLAPS SignalPipeline.kt, PoseFilter.kt, LatencyCompensator.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 499.17 Td (FaceLifecycle.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 504.22 Td (Snap Temporal Stabilization Test Suite) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 475.48 817.89 11.80 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 487.28 m 37.00 475.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 487.28 m 193.00 475.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 487.28 m 309.00 475.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 487.28 m 552.00 475.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 487.28 m 727.89 475.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 482.17 Td (178-180) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 482.32 Td (AnalysisCostUnitTest.kt, FastYuvConversionR4UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 477.27 Td (DedicatedDispatchThreadR3UnitTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 482.32 Td (Stage 1-2: Camera YUV Speed & Threading Tests) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 482.32 Td (Benchmarks YUV_420_888 -> RGB conversion throughput, zero-allocation AnalysisFrame reuse, and) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 477.27 Td (single-thread non-blocking MediaPipe dispatch.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 482.32 Td (OVERLAPS AnalysisFrame.kt, CameraSession.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 477.27 Td (MediaPipeFaceGeometryProvider.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 482.32 Td (Snap Camera Input & Threading) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 477.27 Td (Benchmark) Tj ET
+Q
+q
+0.180 0.340 0.200 rg
+12.00 467.08 817.89 8.40 re f
+Q
+q
+1.000 1.000 1.000 rg
+BT /F2 5.20 Tf 16.00 469.62 Td (CATEGORY 12B: PACKAGE COMPILER, SCENE VM, RENDER GRAPH, RT POOL, BEAUTY PASSES & GOVERNOR TESTS \(22 Test Files in app/src/test/ & androidTest/\)) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 450.23 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 467.08 m 37.00 450.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 467.08 m 193.00 450.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 467.08 m 309.00 450.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 467.08 m 552.00 450.23 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 467.08 m 727.89 450.23 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 461.97 Td (181-183) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 462.12 Td (PackagePipelineStep3UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 457.07 Td (SceneRuntimeStep4UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 452.02 Td (GeneralityStep5ConformanceTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 462.12 Td (Stage 4-5: Compiler, ExpressionVM & Generality) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 462.12 Td (Tests manifest compilation, schema validation, ExpressionVM bytecode evaluation, BehaviorRunner) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 457.07 Td (lifecycle, and verifies zero filter hardcoding in engine.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 462.12 Td (OVERLAPS Compiler.kt, SceneEvaluator.kt, ExpressionVM.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 457.07 Td (tools/check_hardcoding.py.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 462.12 Td (LensCore Package & Script VM) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 457.07 Td (Conformance) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 428.33 817.89 21.90 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 450.23 m 37.00 428.33 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 450.23 m 193.00 428.33 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 450.23 m 309.00 428.33 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 450.23 m 552.00 428.33 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 450.23 m 727.89 428.33 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 445.12 Td (184-187) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 445.27 Td (ChunkG0PassGraphRtPoolAndBindingUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 440.22 Td (ChunkB0PathBAndPassOrderUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 435.17 Td (ChunkPrimitives1Fm1Ec1UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 430.12 Td (ChunkPrimitives2Cf1BeautyUnitTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 445.27 Td (Stage 6: PassGraph, RtPool, FaceMesh & Beauty) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 445.27 Td (Verifies topological PassGraph ordering, RtPool FBO ping-pong recycling, FaceMesh/Eye-color) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 440.22 Td (primitives, and bilateral skin smoothing / beauty pass chaining.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 445.27 Td (OVERLAPS PassGraph.kt, RtPool.kt, RenderGraph.kt, FaceMeshRenderer.kt) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 440.22 Td (& PostRenderer.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 445.27 Td (Snap Render Target \(RTT\) & Beauty) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 440.22 Td (Pass Tests) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 411.48 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 428.33 m 37.00 411.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 428.33 m 193.00 411.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 428.33 m 309.00 411.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 428.33 m 552.00 411.48 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 428.33 m 727.89 411.48 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 423.22 Td (188-190) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 423.37 Td (ChunkR1RegionMaskAndTelemetryUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 418.32 Td (PostProcessingStep10UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 413.27 Td (StillPipelineStep9UnitTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 423.37 Td (Stage 6 & 8: RegionMask, Recolor, Post & Still) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 418.32 Td (Photo) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 423.37 Td (Validates procedural lip/eye/skin RegionMaskPass contours, RecolorPass tint blending, PostRenderer) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 418.32 Td (grading, and offscreen StillPipeline high-res photo rendering.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 423.37 Td (OVERLAPS FaceRegions.kt, RegionMaskPass.kt, RecolorPass.kt,) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 418.32 Td (PostRenderer.kt & StillPipeline.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 423.37 Td (Snap Makeup Mask & Offscreen Capture) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 418.32 Td (Tests) Tj ET
+Q
+q
+0.955 0.968 0.990 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 394.63 817.89 16.85 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 411.48 m 37.00 394.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 411.48 m 193.00 394.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 411.48 m 309.00 394.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 411.48 m 552.00 394.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 411.48 m 727.89 394.63 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 406.37 Td (191-194) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 406.52 Td (GovernorPreloadStep6UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 401.47 Td (GovernorWarmupAndFloorUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 396.42 Td (GovernorAndLightingE1UnitTest.kt, LatencyProbeUnitTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 406.52 Td (Stage 7: Governor LOD, Preloader & Telemetry) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 406.52 Td (Tests PerformanceGovernor hysteresis tier transitions, LOD A/B/C selection, PackagePreloader) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 401.47 Td (warmup latency \(<650ms\), PBR lighting, and LatencyProbe p50/p95/p99 math.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 406.52 Td (OVERLAPS PerformanceGovernor.kt, TierPolicy.kt, PackagePreloader.kt &) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 401.47 Td (LatencyProbe.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 406.52 Td (Snap LAT < 650ms & 30/60 FPS) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 401.47 Td (Governor Tests) Tj ET
+Q
+q
+1.000 1.000 1.000 rg
+0.820 0.850 0.900 RG
+0.35 w
+12.00 362.63 817.89 32.00 re B
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+37.00 394.63 m 37.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+193.00 394.63 m 193.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+309.00 394.63 m 309.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+552.00 394.63 m 552.00 362.63 l S
+Q
+q
+0.820 0.850 0.900 RG
+0.35 w
+727.89 394.63 m 727.89 362.63 l S
+Q
+q
+0.150 0.220 0.380 rg
+BT /F2 4.65 Tf 14.50 389.52 Td (195-202) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 389.67 Td (CompositionLifecycleStep7UnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 384.62 Td (LifecyclePauseResumeUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 379.57 Td (DebugAdditionsUnitTest.kt, DebugHudLayoutUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 374.52 Td (XelvicEngineUnitTest.kt, ExampleRobolectricTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 369.47 Td (ExampleUnitTest.kt,) Tj ET
+Q
+q
+0.080 0.140 0.280 rg
+BT /F2 4.65 Tf 39.50 364.42 Td (androidTest/ExampleInstrumentedTest.kt) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 389.67 Td (Stage 0-8: End-to-End Lifecycle, HUD &) Tj ET
+Q
+q
+0.120 0.160 0.220 rg
+BT /F1 4.65 Tf 195.50 384.62 Td (Robolectric) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 389.67 Td (Verifies GL context pause/resume resource cleanup, CompositionSurface video recording sync,) Tj ET
+Q
+q
+0.100 0.120 0.160 rg
+BT /F1 4.65 Tf 311.50 384.62 Td (DebugOverlay layout bounds, and full end-to-end XelvicEngine smoke tests.) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 389.67 Td (OVERLAPS MainActivity.kt, CameraScreen.kt, XelvicGlSurfaceView.kt,) Tj ET
+Q
+q
+0.120 0.280 0.160 rg
+BT /F1 4.65 Tf 554.50 384.62 Td (GlResourceOwner.kt & DebugOverlay.kt.) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 389.67 Td (End-to-End Session & Lifecycle) Tj ET
+Q
+q
+0.100 0.240 0.460 rg
+BT /F2 4.65 Tf 730.39 384.62 Td (Regression Suite) Tj ET
+Q
+q
+1.000 0.965 0.900 rg
+0.850 0.450 0.120 RG
+0.70 w
+12.00 14.00 817.89 342.63 re B
+Q
+q
+0.550 0.180 0.060 rg
+12.00 345.63 817.89 11.00 re f
+Q
+q
+1.000 0.940 0.350 rg
+BT /F2 5.70 Tf 18.00 349.76 Td (CRITICAL XELVIC CODEBASE OVERLAPS, DUAL-PATH MODULES & REDUNDANT FILES DISCOVERED ACROSS ALL 202 FILES) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 338.07 Td (1. [DUAL CAMERA CONTROLLER OVERLAP]: camera/CameraController.kt + camera/CameraLifecycleObserver.kt act as an outer UI wrapper around engine/capture/CameraSession.kt + CameraInputSurface.kt. Both manage camera lifecycle and capture triggers; CameraSession.kt is the real engine owner of CameraX Preview,) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 332.27 Td (ImageAnalysis, and ImageCapture.) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 324.67 Td (2. [LEGACY 2D STICKER vs MODERN GLES3 RENDER GRAPH OVERLAP]: legacy/StickerRenderer.kt + engine/pkg/LegacyAdapters.kt overlap with engine/render/SpriteRenderer.kt + engine/scene/AnchorResolver.kt. LegacyAdapters migrates old v1 sticker configs into CompiledEffect nodes rendered on the GPU by SpriteRenderer.) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 317.07 Td (3. [LIVE 60Hz PREVIEW vs OFFSCREEN STILL PHOTO PIPELINE OVERLAP]: engine/render/XelvicGlSurfaceView.kt \(live preview\) and engine/photo/StillPipeline.kt + OffscreenRenderer.kt \(still capture\) share the exact same MediaPipeFaceGeometryProvider -> SignalPipeline -> SceneEvaluator -> RenderGraph/PassGraph) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 311.27 Td (execution chain.) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 303.67 Td (4. [RIGID 6DoF HEAD POSE vs NON-RIGID 478-VERTEX SMOOTHING OVERLAP]: engine/signal/PoseDecomposer.kt + PoseFilter.kt + LatencyCompensator.kt stabilize the 6DoF rigid cranium transform \(for 3D GLB props in ModelRenderer.kt\), whereas ControlPointSmoother.kt stabilizes individual 478 3D mesh vertices \(for) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 297.87 Td (FaceMeshRenderer.kt & OccluderPass.kt\) using shared OneEuroFilter.kt instances.) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 290.27 Td (5. [PROCEDURAL BEAUTY / MAKEUP FILTER PACKAGE OVERLAP]: assets/filters/no_makeup_beauty/, ref_beauty/, and light_lens/ contain no 3D GLBs or PNGs; all three overlap on the same procedural shader chain: FaceRegions.kt -> RegionMaskPass.kt -> RecolorPass.kt -> PostRenderer.kt.) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 282.67 Td (6. [EXACT DUPLICATE SCHEMA & VALIDATOR FILES INSIDE FILTER ASSETS]: tools/validate_package.py \(root\) is duplicated inside assets/filters/periwinkle_forehead/tools/validate_package.py and assets/filters/sunflower_forehead/tools/validate_package.py \(3 copies\), and schema/xfilter.schema.json is duplicated in both) Tj ET
+Q
+q
+0.120 0.140 0.180 rg
+BT /F1 4.95 Tf 18.00 276.87 Td (periwinkle_forehead/ and sunflower_forehead/ \(while runtime validation is also implemented in Kotlin in engine/pkg/PackageValidator.kt\).) Tj ET
+Q
+q
+0.350 0.400 0.480 rg
+BT /F1 5.00 Tf 12.00 4.90 Td (Xelvic AR SDK Complete Codebase File Categorization & Pipeline Overlap Audit \(100% Inventory: 70 Main Kotlin + 35 Tests + 60 Assets + 3 Tools + 34 Config/Res = 202 Files\) | Page 4 of 4) Tj ET
+Q
+endstream
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000140 00000 n 
+0000000210 00000 n 
+0000000285 00000 n 
+0000000427 00000 n 
+0000043849 00000 n 
+0000043991 00000 n 
+0000106184 00000 n 
+0000106327 00000 n 
+0000134527 00000 n 
+0000134671 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R >>
+startxref
+154378
+%%EOF

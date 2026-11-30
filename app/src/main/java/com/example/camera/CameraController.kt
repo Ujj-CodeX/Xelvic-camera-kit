@@ -495,8 +495,11 @@ class CameraController(
         enableAudio: Boolean,
         previewView: PreviewView?,
         glView: com.example.engine.render.XelvicGlSurfaceView?,
-        width: Int = cachedPreviewWidth.coerceAtLeast(720),
-        height: Int = cachedPreviewHeight.coerceAtLeast(1280)
+        // Pass the real preview geometry through. The recorder derives the encoder size from these
+        // dimensions while preserving this aspect ratio and clamping to the device's advertised
+        // encoder limits; independently clamping width/height here would distort the aspect instead.
+        width: Int = cachedPreviewWidth.coerceAtLeast(2),
+        height: Int = cachedPreviewHeight.coerceAtLeast(2)
     ): Boolean {
         val view = glView ?: return false
         if (pathMode != CompositionMode.SINGLE_SCENE_GL) {
