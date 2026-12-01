@@ -259,6 +259,10 @@ fun CameraScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val cameraController = remember { CameraController(context, lifecycleOwner) }
+    LaunchedEffect(cameraController, filterRepository) {
+        // Prefetch at the governor's live tier cap instead of the 1024 default.
+        filterRepository.textureCapProvider = { cameraController.governor.maxTextureSize }
+    }
     val installedFilters by filterRepository.installedFilters.collectAsState()
     val activeEffect by filterRepository.activeEffect.collectAsState()
     val selectedId by filterRepository.selectedFilterId.collectAsState()

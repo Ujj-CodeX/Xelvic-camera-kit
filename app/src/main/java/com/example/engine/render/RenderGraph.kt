@@ -52,6 +52,9 @@ class RenderGraph {
     private val nodeMvp = FloatArray(16)
     private val scratchNodeMat = FloatArray(16)
 
+    // Last tier texture cap applied to the cache; used to evict superseded sizes when it falls.
+    private var lastAppliedTextureCap: Int = Int.MAX_VALUE
+
     @Volatile
     var areGlResourcesAllocated: Boolean = false
         private set
@@ -393,6 +396,11 @@ class RenderGraph {
         effect.activeTier = effectiveTier.tierId
         val tierOverride = effect.tierOverrides[effectiveTier.tierId]
         val tierTexMaxSize = effectiveTier.textureMaxSize
+        // When the tier cap falls, drop the now-superseded larger texture copies.
+        if (tierTexMaxSize < lastAppliedTextureCap) {
+            textures.evictOversized(tierTexMaxSize)
+        }
+        lastAppliedTextureCap = tierTexMaxSize
         val govLatSegments = governor?.occluderLatSegments ?: 16
         val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
 

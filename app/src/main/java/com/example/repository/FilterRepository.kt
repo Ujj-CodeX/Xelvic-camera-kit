@@ -37,6 +37,12 @@ class FilterRepository(private val context: Context) {
     private val installer = PackageInstaller(context)
     val preloader = PackagePreloader(installer)
 
+    /**
+     * Supplies the live tier texture cap for prefetch. Wired to the governor in CameraScreen;
+     * defaults to the 1024 ceiling when unset (for example before the controller exists).
+     */
+    var textureCapProvider: () -> Int = { 1024 }
+
     private val _installedFilters = MutableStateFlow<List<InstalledFilter>>(emptyList())
     val installedFilters: StateFlow<List<InstalledFilter>> = _installedFilters.asStateFlow()
 
@@ -213,7 +219,11 @@ class FilterRepository(private val context: Context) {
                 val selectedIdx = list.indexOfFirst { it.id == filterId }
                 if (selectedIdx >= 0) {
                     val carouselPairs = list.map { it.id to it.packageDir }
-                    preloader.preloadCarouselNeighbors(carouselPairs, selectedIdx)
+                    preloader.preloadCarouselNeighbors(
+                        carouselPairs,
+                        selectedIdx,
+                        tierMaxTextureSize = textureCapProvider()
+                    )
                 }
             }
             is PackagePreloader.SwitchResult.RolledBack -> {

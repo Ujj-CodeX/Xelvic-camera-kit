@@ -429,4 +429,68 @@ class GovernorPreloadStep6UnitTest {
         assertSame("Previous active filter must be preserved on switch failure", act2.activeEffect, rolledBack.preservedEffect)
         assertTrue("Explicit failure reason must be exposed", rolledBack.failureReason.isNotBlank())
     }
+
+    @Test
+    fun testCarouselPrefetchHonoursTierTextureCap() {
+        val preloader = PackagePreloader()
+        val owner = GlResourceOwner().apply { bindGlThread(Thread.currentThread().id) }
+        val cache = TextureCache(resourceOwner = owner, maxEntries = 16)
+
+        val stickerDir = listOf(
+            File("app/src/main/assets/filters/ref_sticker_2d"),
+            File("src/main/assets/filters/ref_sticker_2d")
+        ).firstOrNull { it.exists() }
+        assertNotNull("Reference sticker directory must exist", stickerDir)
+
+        val carousel = listOf("cap_center" to stickerDir!!, "cap_neighbor" to stickerDir)
+        preloader.preloadCarouselNeighbors(
+            carousel,
+            selectedIndex = 0,
+            radius = 1,
+            textureCache = cache,
+            tierMaxTextureSize = 256
+        )
+
+        val deadline = System.currentTimeMillis() + 15_000L
+        while (preloader.getPreloaded("cap_neighbor") == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        val neighbor = preloader.getPreloaded("cap_neighbor")
+        assertNotNull("Neighbor package must finish preloading", neighbor)
+
+        var guard = 0
+        while ((preloader.getPendingGpuUploadCount() > 0 || cache.pendingUploadCount() > 0) && guard++ < 10_000) {
+            preloader.stepGlUploads(renderGraph = null, textureCache = cache, maxUploadsPerFrame = 1)
+        }
+
+        val image = neighbor!!.assets.values.first { it.type == "image" }
+        assertNotNull(
+            "Prefetched texture must be cached at the tier cap",
+            cache.getEntry(image.localPath, 256)
+        )
+        assertNull(
+            "Prefetch must not upload at the 1024 default when the tier cap is 256",
+            cache.getEntry(image.localPath, 1024)
+        )
+    }
+
+    @Test
+    fun testTextureCacheEvictsSupersededSizesWhenTierCapDrops() {
+        val owner = GlResourceOwner().apply { bindGlThread(Thread.currentThread().id) }
+        val cache = TextureCache(resourceOwner = owner, maxEntries = 16, maxTotalBytes = 64L * 1024L * 1024L)
+
+        val path = "/virtual/lens_texture.png"
+        cache.stageDecodedDimensions(path, 2048, 2048, maxSize = 1024)
+        cache.stageDecodedDimensions(path, 2048, 2048, maxSize = 512)
+        cache.stageDecodedDimensions(path, 2048, 2048, maxSize = 256)
+        assertEquals(3, cache.stepFrameUploads(maxUploadsPerFrame = 3))
+        assertEquals(3, cache.size())
+
+        val evicted = cache.evictOversized(256)
+        assertEquals("Only the two superseded sizes must be evicted", 2, evicted)
+        assertNull("1024 copy must be evicted", cache.getEntry(path, 1024))
+        assertNull("512 copy must be evicted", cache.getEntry(path, 512))
+        assertNotNull("256 copy must survive", cache.getEntry(path, 256))
+        assertEquals(1, cache.size())
+    }
 }

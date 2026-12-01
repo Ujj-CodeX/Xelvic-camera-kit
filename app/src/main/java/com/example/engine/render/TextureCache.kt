@@ -484,6 +484,33 @@ class TextureCache @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Evicts cached non-LUT textures whose decoded cap exceeds [activeMaxSize], so superseded
+     * larger copies (for example a 1024 entry after the tier cap drops to 256) do not linger in
+     * the LRU and inflate RSS as quality falls. Safe to call from any thread because texture
+     * deletion is queued on [GlResourceOwner].
+     */
+    fun evictOversized(activeMaxSize: Int): Int {
+        val cap = activeMaxSize.coerceIn(16, 2048)
+        var evicted = 0
+        synchronized(lruMap) {
+            val iterator = lruMap.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next().value
+                if (!entry.isLut && entry.maxSizeCap > cap) {
+                    iterator.remove()
+                    totalBytes = (totalBytes - entry.byteCount).coerceAtLeast(0L)
+                    evictionCount++
+                    if (entry.textureId != 0) {
+                        resourceOwner.queueDeleteTexture(entry.textureId)
+                    }
+                    evicted++
+                }
+            }
+        }
+        return evicted
+    }
+
     private fun decodeBitmapBounded(file: File, maxSize: Int, isLut: Boolean = false): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, options)
