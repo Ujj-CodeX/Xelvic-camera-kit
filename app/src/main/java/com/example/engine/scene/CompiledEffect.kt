@@ -22,6 +22,7 @@ data class CompiledEffect(
     val propertySlots: PropertySlots,
     val passGraph: PassGraph = PassGraph.defaultCanonical9StageGraph(),
     val maskDefs: Map<String, RegionMaskPass.MaskExpr> = RegionMaskPass.BUILTIN_MASKS,
+    @Volatile
     var activeTier: String = "A",
     val minTier: String? = null,
     val tierOverrides: Map<String, TierOverride> = emptyMap(),

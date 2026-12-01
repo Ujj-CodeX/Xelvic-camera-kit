@@ -75,6 +75,47 @@ object TierPolicy {
         return toConfig(fallbackOverride, governorMaxTextureSize)
     }
 
+    /**
+     * Resolves the plan and publishes it on `effect.activeTier`. This is the single implementation
+     * that writes that field, so every pipeline applies the same rule to the same effect (D4).
+     */
+    fun applyEffectiveTier(
+        effect: CompiledEffect,
+        requestedTier: PerformanceGovernor.Tier,
+        governorMaxTextureSize: Int = 1024
+    ): EffectiveTierConfig {
+        val plan = resolveEffectiveTier(effect, requestedTier, governorMaxTextureSize)
+        val tierChanged = plan.tierId != effect.activeTier
+        effect.activeTier = plan.tierId
+        // D5: a tier change is an epoch boundary — re-anchor springs for the next frame.
+        if (tierChanged) {
+            effect.behaviorRunner.requestSpringRebase()
+        }
+        return plan
+    }
+
+    /**
+     * Parses a tier id ("A"/"B"/"C", case-insensitive), returning null when absent or invalid.
+     * Used for the content floor, where an invalid minTier must not invent a constraint (D6).
+     */
+    fun parseTierOrNull(tierId: String?): PerformanceGovernor.Tier? =
+        when (tierId?.trim()?.uppercase()) {
+            "A" -> PerformanceGovernor.Tier.A
+            "B" -> PerformanceGovernor.Tier.B
+            "C" -> PerformanceGovernor.Tier.C
+            else -> null
+        }
+
+    /**
+     * Maps a persisted tier id ("A"/"B"/"C") back to the governor enum. Defaults to Tier A.
+     */
+    fun tierFromActiveTier(activeTier: String): PerformanceGovernor.Tier =
+        when (activeTier.trim().uppercase()) {
+            "B" -> PerformanceGovernor.Tier.B
+            "C" -> PerformanceGovernor.Tier.C
+            else -> PerformanceGovernor.Tier.A
+        }
+
     private fun toConfig(override: TierOverride, governorMaxTextureSize: Int): EffectiveTierConfig {
         return EffectiveTierConfig(
             tierId = override.tierId,

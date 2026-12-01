@@ -326,7 +326,8 @@ class RenderGraph {
         viewportWidth: Int = this.viewportWidth,
         viewportHeight: Int = this.viewportHeight,
         governor: PerformanceGovernor? = null,
-        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT
+        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT,
+        tierConfig: TierPolicy.EffectiveTierConfig? = null
     ) {
         resourceOwner.bindGlThread()
         this.viewportWidth = viewportWidth.coerceAtLeast(1)
@@ -386,14 +387,13 @@ class RenderGraph {
         )
 
         val nodes = effect.nodes
-        val requestedTier = governor?.currentTier ?: when (effect.activeTier) {
-            "B" -> PerformanceGovernor.Tier.B
-            "C" -> PerformanceGovernor.Tier.C
-            else -> PerformanceGovernor.Tier.A
-        }
-        val govMaxTex = governor?.maxTextureSize ?: 1024
-        val effectiveTier = TierPolicy.resolveEffectiveTier(effect, requestedTier, govMaxTex)
-        effect.activeTier = effectiveTier.tierId
+        // D4: consume the same published snapshot as CompositionSurface; never republish mid-frame.
+        val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
+            ?: TierPolicy.applyEffectiveTier(
+                effect = effect,
+                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                governorMaxTextureSize = 1024
+            )
         val tierOverride = effect.tierOverrides[effectiveTier.tierId]
         val tierTexMaxSize = effectiveTier.textureMaxSize
         // When the tier cap falls, drop the now-superseded larger texture copies.

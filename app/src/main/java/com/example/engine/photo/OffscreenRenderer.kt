@@ -23,7 +23,6 @@ import android.opengl.GLES30
 import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.util.Log
-import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.GlbLoader
@@ -447,7 +446,8 @@ class OffscreenRenderer {
         evaluator: SceneEvaluator,
         sharedContext: EGLContext? = null,
         forceCpuFallback: Boolean = false,
-        tierMaxTexSize: Int = 1024
+        tierMaxTexSize: Int = 1024,
+        tierConfig: TierPolicy.EffectiveTierConfig? = null
     ): OffscreenRenderOutput {
         val width = baseBitmap.width.coerceAtLeast(1)
         val height = baseBitmap.height.coerceAtLeast(1)
@@ -458,7 +458,7 @@ class OffscreenRenderer {
         if (!forceCpuFallback) {
             val eglReady = initEglContext(width, height, sharedContext)
             if (eglReady && ensureOffscreenFbo(width, height)) {
-                val eglResult = renderViaEglOffscreen(baseBitmap, effect, faceState, evaluator, width, height, tierMaxTexSize)
+                val eglResult = renderViaEglOffscreen(baseBitmap, effect, faceState, evaluator, width, height, tierMaxTexSize, tierConfig)
                 if (eglResult != null) {
                     return eglResult
                 }
@@ -470,7 +470,7 @@ class OffscreenRenderer {
         }
 
         // Documented CPU fallback for sprite/faceMesh/model effects or headless/incompatible devices
-        return renderCpuFallback(baseBitmap, effect, faceState, evaluator, tierMaxTexSize)
+        return renderCpuFallback(baseBitmap, effect, faceState, evaluator, tierMaxTexSize, tierConfig)
     }
 
     private fun renderViaEglOffscreen(
@@ -480,7 +480,8 @@ class OffscreenRenderer {
         evaluator: SceneEvaluator,
         width: Int,
         height: Int,
-        tierMaxTexSize: Int
+        tierMaxTexSize: Int,
+        tierConfig: TierPolicy.EffectiveTierConfig? = null
     ): OffscreenRenderOutput? {
         return try {
             photoStageOrderScratch.clear()
@@ -521,7 +522,8 @@ class OffscreenRenderer {
                 evaluator = evaluator,
                 viewportWidth = width,
                 viewportHeight = height,
-                frameContext = photoFrameCtx
+                frameContext = photoFrameCtx,
+                tierConfig = tierConfig
             )
             GLES30.glFinish()
             photoStageOrderScratch.add("EFFECTS")
@@ -584,7 +586,8 @@ class OffscreenRenderer {
         effect: CompiledEffect,
         faceState: FaceState,
         evaluator: SceneEvaluator,
-        tierMaxTexSize: Int = 1024
+        tierMaxTexSize: Int = 1024,
+        tierConfig: TierPolicy.EffectiveTierConfig? = null
     ): OffscreenRenderOutput {
         val width = baseBitmap.width.coerceAtLeast(1)
         val height = baseBitmap.height.coerceAtLeast(1)
@@ -625,12 +628,12 @@ class OffscreenRenderer {
             out = viewProjMatrix
         )
 
-        val requestedTier = when (effect.activeTier) {
-            "B" -> PerformanceGovernor.Tier.B
-            "C" -> PerformanceGovernor.Tier.C
-            else -> PerformanceGovernor.Tier.A
-        }
-        val effectiveTier = TierPolicy.resolveEffectiveTier(effect, requestedTier, tierMaxTexSize)
+        // D4: read the session plan when supplied instead of resolving independently.
+        val effectiveTier = tierConfig ?: TierPolicy.resolveEffectiveTier(
+            effect,
+            TierPolicy.tierFromActiveTier(effect.activeTier),
+            tierMaxTexSize
+        )
         val tierOverride = effect.tierOverrides[effectiveTier.tierId]
         val maxTex = effectiveTier.textureMaxSize
 

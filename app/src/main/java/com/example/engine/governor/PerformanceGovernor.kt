@@ -2,6 +2,7 @@ package com.example.engine.governor
 
 import android.content.Context
 import android.util.Log
+import com.example.engine.scene.CompiledEffect
 import java.util.Locale
 
 /**
@@ -144,21 +145,133 @@ class PerformanceGovernor @JvmOverloads constructor(
     var isIrisTrackingRequired: Boolean = false
         private set
 
-    // Current active tier: low-end starts at Tier B (never Tier C); high-end starts at Tier A
-    var currentTier: Tier = if (isLowEndDevice) Tier.B else Tier.A
+    /**
+     * Capability plane: static, measured once per session. It sets where the device starts and the
+     * ceiling it may reach; it never changes with runtime load or a Lens's content floor (D6).
+     */
+    data class DeviceCapability(
+        val isLowEndDevice: Boolean,
+        val startingTier: Tier,
+        val startingAnalysisSizePx: Int,
+        val startingTextureMaxSize: Int,
+        val ceilingTier: Tier,
+        val ceilingTextureMaxSize: Int
+    )
+
+    val capability: DeviceCapability = DeviceCapability(
+        isLowEndDevice = isLowEndDevice,
+        startingTier = if (isLowEndDevice) Tier.B else Tier.A,
+        startingAnalysisSizePx = if (isLowEndDevice) ANALYSIS_SIZE_LOW_PX else ANALYSIS_SIZE_HIGH_PX,
+        startingTextureMaxSize = if (isLowEndDevice) TEXTURE_MAX_MED else TEXTURE_MAX_HIGH,
+        ceilingTier = Tier.A,
+        ceilingTextureMaxSize = TEXTURE_MAX_HIGH
+    )
+
+    // Runtime plane: the live tier the governor moves with load. Distinct from the capability and
+    // the content floor, which it must never be confused with (D6).
+    var currentTier: Tier = capability.startingTier
         private set
 
     // Step 1 controls: Tracker cadence (floor 15 Hz, ceiling 30 Hz) & analysis size (floor minAnalysisLongEdgePx)
     var targetTrackerCadenceHz: Int = MAX_TRACKER_CADENCE_HZ
         private set
 
-    var targetAnalysisSizePx: Int = (if (isLowEndDevice) ANALYSIS_SIZE_LOW_PX else ANALYSIS_SIZE_HIGH_PX)
+    var targetAnalysisSizePx: Int = capability.startingAnalysisSizePx
         .coerceAtLeast(this.minAnalysisLongEdgePx)
         private set
 
     // Step 3 controls: LOD & texture size cap (Tier B = 512, Tier A = 1024)
-    var maxTextureSize: Int = if (isLowEndDevice) TEXTURE_MAX_MED else TEXTURE_MAX_HIGH
+    var maxTextureSize: Int = capability.startingTextureMaxSize
         private set
+
+    /**
+     * Pure tier resolution for [effect] against the governor's live state, without publishing.
+     * Render paths must use [publishQualityPlan] or [currentQualityPlan] so they share one
+     * immutable snapshot per epoch (D4).
+     */
+    fun qualityPlanFor(effect: CompiledEffect): TierPolicy.EffectiveTierConfig =
+        TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
+
+    /**
+     * Composes the three planes into the tier the planner targets:
+     * 1. runtime load proposes [runtimeTier];
+     * 2. the content floor raises it to at least the Lens's minTier;
+     * 3. the capability ceiling caps it at the best tier the device may reach.
+     */
+    fun composeEffectiveTier(runtimeTier: Tier = currentTier): Tier {
+        val floored = TierPolicy.clampToMinTier(runtimeTier, packageMinTier)
+        return if (floored.ordinal < capability.ceilingTier.ordinal) {
+            capability.ceilingTier
+        } else {
+            floored
+        }
+    }
+
+    /**
+     * Last published immutable plan snapshot. Written atomically (volatile reference) by
+     * [publishQualityPlan] at a frame boundary and read by every render path.
+     */
+    @Volatile
+    var publishedQualityPlan: QualityPlan? = null
+        private set
+
+    private val qualityPlanLock = Any()
+    private var nextQualityEpochId: Long = 0L
+
+    /**
+     * Planner entry point, called once per frame at the render boundary. Publishes a new immutable
+     * [QualityPlan] only when the resolved configuration actually changes; otherwise returns the
+     * current snapshot so the whole frame (and any concurrent photo capture) sees one epoch.
+     */
+    fun publishQualityPlan(effect: CompiledEffect): QualityPlan {
+        synchronized(qualityPlanLock) {
+            val config = TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
+            val previous = publishedQualityPlan
+            if (previous != null &&
+                previous.packageId == effect.packageId &&
+                previous.config == config
+            ) {
+                if (effect.activeTier != previous.tierId) effect.activeTier = previous.tierId
+                return previous
+            }
+
+            val plan = QualityPlan(
+                epochId = nextQualityEpochId++,
+                packageId = effect.packageId,
+                config = config
+            )
+            effect.activeTier = config.tierId
+            // D5: a tier change is an epoch boundary — re-anchor springs for the next frame.
+            if (previous != null &&
+                previous.packageId == effect.packageId &&
+                previous.tierId != config.tierId
+            ) {
+                effect.behaviorRunner.requestSpringRebase()
+            }
+            publishedQualityPlan = plan
+            return plan
+        }
+    }
+
+    /**
+     * Consumer entry point for photo and offscreen paths: returns the published snapshot for
+     * [effect] without advancing the epoch. Publishes one only if nothing has been published yet.
+     */
+    fun currentQualityPlan(effect: CompiledEffect): QualityPlan {
+        val published = publishedQualityPlan
+        if (published != null && published.packageId == effect.packageId) {
+            if (effect.activeTier != published.tierId) effect.activeTier = published.tierId
+            return published
+        }
+        return publishQualityPlan(effect)
+    }
+
+    /**
+     * Convenience wrapper that publishes the plan and returns its configuration.
+     * Prefer [publishQualityPlan] or [currentQualityPlan] where the snapshot identity matters.
+     */
+    fun applyQualityPlan(effect: CompiledEffect): TierPolicy.EffectiveTierConfig =
+        publishQualityPlan(effect).config
 
     // Step 4 controls: Occluder ellipsoid segment counts [lat, lon]
     var occluderLatSegments: Int = 16
@@ -182,8 +295,15 @@ class PerformanceGovernor @JvmOverloads constructor(
 
     var onTransitionLogged: ((String) -> Unit)? = null
 
-    // Optional package minTier constraint ("A", "B", or "C")
+    /**
+     * Content plane: the floor authored by the active Lens ("A"/"B"/"C"), or null when the Lens
+     * declares none. Kept separate from the capability and runtime planes (D6).
+     */
     var packageMinTier: String? = null
+
+    /** Content floor as a tier, or null when the Lens declares no floor. */
+    val contentFloorTier: Tier?
+        get() = TierPolicy.parseTierOrNull(packageMinTier)
 
     // Measured telemetry inputs
     var frameTimeP50Ms: Float = 16.6f
@@ -448,17 +568,11 @@ class PerformanceGovernor @JvmOverloads constructor(
      * Resets governor state to initial device-class defaults at `nowMs`.
      */
     fun reset(nowMs: Long = System.currentTimeMillis()) {
-        currentTier = if (isLowEndDevice) Tier.B else Tier.A
+        currentTier = capability.startingTier
         targetTrackerCadenceHz = MAX_TRACKER_CADENCE_HZ
-        val defaultSizePx = if (isIrisTrackingRequired) {
-            irisAnalysisSizePx
-        } else if (isLowEndDevice) {
-            ANALYSIS_SIZE_LOW_PX
-        } else {
-            ANALYSIS_SIZE_HIGH_PX
-        }
+        val defaultSizePx = if (isIrisTrackingRequired) irisAnalysisSizePx else capability.startingAnalysisSizePx
         targetAnalysisSizePx = defaultSizePx.coerceAtLeast(minAnalysisLongEdgePx)
-        maxTextureSize = if (isLowEndDevice) TEXTURE_MAX_MED else TEXTURE_MAX_HIGH
+        maxTextureSize = capability.startingTextureMaxSize
         occluderLatSegments = 16
         occluderLonSegments = 24
         isPreviewQualityReduced = false
@@ -490,6 +604,8 @@ class PerformanceGovernor @JvmOverloads constructor(
         promotedSinceLastFrameP95Demote = true
         tierStableStartTimeMs = nowMs
         lastTimeToPromotionMs = timeToPromotionMs(nowMs)
+        // Invalidate the published plan; the next frame boundary publishes a fresh epoch.
+        synchronized(qualityPlanLock) { publishedQualityPlan = null }
     }
 
     /**

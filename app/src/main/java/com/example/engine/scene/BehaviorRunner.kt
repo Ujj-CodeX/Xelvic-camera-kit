@@ -134,6 +134,18 @@ class BehaviorRunner(
         for (m in maps) m.reset()
         for (t in triggers) t.reset()
         for (s in springs) s.reset()
+        springsNeedRebase = false
+    }
+
+    /** Set when a quality-tier boundary must re-anchor spring simulation state (D5). */
+    private var springsNeedRebase = false
+
+    /**
+     * Requests spring state to be re-anchored at the next [step]. Called at a quality-tier
+     * boundary so inertia springs never carry stale velocity across the change.
+     */
+    fun requestSpringRebase() {
+        springsNeedRebase = true
     }
 
     /**
@@ -156,6 +168,17 @@ class BehaviorRunner(
         hiddenNodes: Set<Int> = emptySet()
     ) {
         val clampedDt = dt.coerceIn(0.001f, 0.05f)
+
+        // Continuity at a tier boundary: re-anchor springs to the current pose at rest, so the
+        // first frame after the change does not integrate a stale pose delta or velocity (D5).
+        if (springsNeedRebase) {
+            for (s in springs) {
+                s.pos = 0f
+                s.vel = 0f
+                s.prevPoseAngle = faceState.rollDeg
+            }
+            springsNeedRebase = false
+        }
 
         // 0. Base: Reset property slots to identity rest state
         slots.reset()
@@ -493,8 +516,15 @@ class BehaviorRunner(
         hiddenNodes: Set<Int>
     ) {
         for (spring in springs) {
-            if (disabledBehaviors.contains(spring.id) || hiddenNodes.contains(spring.targetNodeIndex)) continue
             val currentAngle = faceState.rollDeg
+            if (disabledBehaviors.contains(spring.id) || hiddenNodes.contains(spring.targetNodeIndex)) {
+                // D5: keep a skipped spring at equilibrium and anchored to the current pose, so it
+                // re-enters with no stale delta or velocity when the tier promotes again.
+                spring.pos = 0f
+                spring.vel = 0f
+                spring.prevPoseAngle = currentAngle
+                continue
+            }
             val deltaAngle = currentAngle - spring.prevPoseAngle
             spring.prevPoseAngle = currentAngle
 

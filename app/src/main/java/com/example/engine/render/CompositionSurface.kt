@@ -359,17 +359,13 @@ abstract class BaseCompositionSurface(
             if (governor != null) {
                 governor.packageMinTier = effect.minTier
             }
-            val requestedTier = governor?.currentTier ?: when (effect.activeTier) {
-                "B" -> PerformanceGovernor.Tier.B
-                "C" -> PerformanceGovernor.Tier.C
-                else -> PerformanceGovernor.Tier.A
-            }
-            val effectiveTier = TierPolicy.resolveEffectiveTier(
-                effect = effect,
-                requestedTier = requestedTier,
-                governorMaxTextureSize = governor?.maxTextureSize ?: 1024
-            )
-            effect.activeTier = effectiveTier.tierId
+            // D4: publish the immutable session plan once per frame at this render boundary.
+            val effectiveTier = governor?.publishQualityPlan(effect)?.config
+                ?: TierPolicy.applyEffectiveTier(
+                    effect = effect,
+                    requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                    governorMaxTextureSize = 1024
+                )
 
             // 1. Evaluate SignalBus in topological order into float slots
             effect.signalBus.evaluate(effectiveFaceState, renderTimeSec)

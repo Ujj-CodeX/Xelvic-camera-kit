@@ -781,7 +781,8 @@ class CameraController(
                                     rotationDegrees = rotation,
                                     targetAspectRatio = targetAspectRatio,
                                     sourceAlreadyMirrored = false,
-                                    previewFaceStateToIgnore = signalPipeline.getLatestState()
+                                    previewFaceStateToIgnore = signalPipeline.getLatestState(),
+                                    governor = governor
                                 )
                                 if (rawBitmap !== photoResult.bitmap && !rawBitmap.isRecycled) {
                                     rawBitmap.recycle()
@@ -816,7 +817,8 @@ class CameraController(
                     rotationDegrees = 0,
                     targetAspectRatio = targetAspectRatio,
                     sourceAlreadyMirrored = _isFrontCamera.value,
-                    previewFaceStateToIgnore = signalPipeline.getLatestState()
+                    previewFaceStateToIgnore = signalPipeline.getLatestState(),
+                    governor = governor
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Still fallback photo processing error: ${e.message}", e)

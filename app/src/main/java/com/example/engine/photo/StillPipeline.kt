@@ -179,7 +179,8 @@ class StillPipeline(
         sharedEglContext: EGLContext? = null,
         forceCpuFallback: Boolean = false,
         previewFaceStateToIgnore: FaceState? = null,
-        stillInferenceOverride: ((Bitmap, Int, Boolean, Long) -> FaceGeometrySnapshot)? = null
+        stillInferenceOverride: ((Bitmap, Int, Boolean, Long) -> FaceGeometrySnapshot)? = null,
+        governor: PerformanceGovernor? = null
     ): PhotoResult {
         val runtime = Runtime.getRuntime()
         val heapBefore = runtime.totalMemory() - runtime.freeMemory()
@@ -346,20 +347,27 @@ class StillPipeline(
             timestampNs = captureTimestampNs
         )
 
+        // D4: capture one immutable plan snapshot for this capture. Both the photo evaluation and the
+        // offscreen render below consume this exact snapshot rather than re-resolving the tier.
+        val qualityPlan = governor?.currentQualityPlan(effect)
+        val tierConfig = qualityPlan?.config
+
         // Step 8: Evaluate the active CompiledEffect deterministically with the manifest's `photo` policy
         val settledReport = evaluateCompiledEffectForPhoto(
             effect = effect,
             freshFaceState = freshFaceState,
-            evaluator = sceneEvaluator
+            evaluator = sceneEvaluator,
+            governor = governor,
+            tierConfig = tierConfig
         )
 
-        // Step 9: Render offscreen via OffscreenRenderer (owned EGL context with sharing or documented CPU fallback)
-        val requestedTier = when (effect.activeTier) {
-            "B" -> PerformanceGovernor.Tier.B
-            "C" -> PerformanceGovernor.Tier.C
-            else -> PerformanceGovernor.Tier.A
-        }
-        val effectiveTier = TierPolicy.resolveEffectiveTier(effect, requestedTier, 1024)
+        // Step 9: Render offscreen via OffscreenRenderer using the same snapshot as live preview.
+        val effectiveTier = tierConfig
+            ?: TierPolicy.applyEffectiveTier(
+                effect = effect,
+                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                governorMaxTextureSize = 1024
+            )
         val renderOutput = offscreenRenderer.renderToPhoto(
             baseBitmap = basePhotoBmp,
             effect = effect,
@@ -367,7 +375,8 @@ class StillPipeline(
             evaluator = sceneEvaluator,
             sharedContext = sharedEglContext,
             forceCpuFallback = forceCpuFallback,
-            tierMaxTexSize = effectiveTier.textureMaxSize
+            tierMaxTexSize = effectiveTier.textureMaxSize,
+            tierConfig = effectiveTier
         )
         sampleHeapPeak()
 
@@ -472,15 +481,17 @@ class StillPipeline(
     fun evaluateCompiledEffectForPhoto(
         effect: CompiledEffect,
         freshFaceState: FaceState,
-        evaluator: SceneEvaluator = sceneEvaluator
+        evaluator: SceneEvaluator = sceneEvaluator,
+        governor: PerformanceGovernor? = null,
+        tierConfig: TierPolicy.EffectiveTierConfig? = null
     ): BehaviorRunner.PhotoEvaluationReport {
-        val requestedTier = when (effect.activeTier) {
-            "B" -> PerformanceGovernor.Tier.B
-            "C" -> PerformanceGovernor.Tier.C
-            else -> PerformanceGovernor.Tier.A
-        }
-        val effectiveTier = TierPolicy.resolveEffectiveTier(effect, requestedTier, 1024)
-        effect.activeTier = effectiveTier.tierId
+        // D4: the photo policy reads the same session plan the preview renders with.
+        val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
+            ?: TierPolicy.applyEffectiveTier(
+                effect = effect,
+                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                governorMaxTextureSize = 1024
+            )
         val tierOverride = effect.tierOverrides[effectiveTier.tierId]
         val disabledBehaviors: Set<String> = tierOverride?.disabledBehaviors ?: emptySet()
         val hiddenNodes: Set<Int> = tierOverride?.hideNodes ?: emptySet()
