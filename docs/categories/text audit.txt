@@ -1,0 +1,72 @@
+5. Camera Kit: resource preparation before a Lens switch
+Snap Camera Kit Android publicly exposes asynchronous Lens application and a warmup() operation.
+
+warmup() prepares a Lens by applying it and preloading resources without rendering it to the screen. It is limited to the first frame. Multiple warmed-up Lenses can affect the active Lens's performance, and warm-up resources are cleared when a new Lens is applied. 
+developers.snap.com+1
+
+
+This is a subtle but important design decision:
+
+Fast Lens activation should be achieved through controlled resource preparation, not by loading everything for every Lens simultaneously.
+
+There is also a platform distinction worth preserving:
+- Camera Kit Web has an optional estimateLensPerformance() benchmark which returns a performance cluster from 1 to 6, along with raw benchmark results and WebGL renderer information. 
+  developers.snap.com+1
+- Camera Kit Web also exposes setFPSLimit(), allowing the host application to cap rendering FPS to reduce CPU/GPU work or gracefully degrade performance. 
+  CameraKit Web SDK - v1.11.0
+- The current public Android Camera Kit 1.46.0 Processor configuration documents input-frame rotation and face-detection orientation settings; its public API does not document an equivalent Android A/B/C runtime quality-tier setter. This does not establish what Snap's private engine does internally. 
+  developers.snap.com+1
+
+
+
+6. Spectacles: this is where Snap explicitly documents dynamic thermal tiering
+Official runtime behaviour
+Snap's SPECS platform is the clearest publicly documented example of automatic, runtime quality adaptation.
+
+Its Device Power Management documentation describes three throttle modes:
+Mode	Power state
+None	No power restriction
+Medium	Reduced power budget
+High	Lowest power budget
+
+SnapOS monitors the temperature of the right temple and right battery. But the important detail is that Medium or High mode does not automatically mean every Lens gets its FPS reduced.
+
+The FPS cap depends on whether the Lens actually exceeds its power budget.
+
+The documented calculation is:
+\[
+FPS_{\max}=\frac{90}{frameFactor}
+\]
+
+The initial cap uses frameFactor = 3, giving 30 FPS. If power remains above budget, the factor can increase, reducing the cap further. As power consumption falls, the factor can decrease.
+Illustrative documented frame caps
+Frame factor	Maximum FPS
+0	No cap
+3	30 FPS
+4	22.5 FPS
+5	18 FPS
+6	15 FPS
+
+Calculated from Snap's published 90 ÷ frameFactor formula. Values after factor 3 illustrate the formula, not a guaranteed sequence of production throttle steps.
+This leads to a crucial detail: the Lens should react to frameFactor, not merely the thermal mode.
+
+Snap exposes SnapOS.onThrottleStateChanged. A Lens can listen for this event and disable optional effects when an actual frame cap is active. A Medium/High state with frameFactor = 0 means the Lens is still within its power budget and does not need that degradation. 
+Lens Studio Docs
+
+
+The platform also allows developers to simulate throttle states in Lens Studio before running on actual Spectacles. The SPECS Monitor graphs temperature, CPU power usage, power-throttle state and Perfetto traces. 
+Lens Studio Docs+1
+
+What happens during video capture?
+Snap documents another useful continuity rule: while the wearer is recording video, the frame cap cannot be raised above the value that existed when capture began. The cap is lifted after recording ends.
+
+That prevents a quality/FPS upgrade during the recording session from changing capture behaviour midway. 
+Lens Studio Docs
+
+
+This is a concrete example of runtime degradation being coordinated with user-visible session state, not just triggered by a number.
+
+
+
+
+

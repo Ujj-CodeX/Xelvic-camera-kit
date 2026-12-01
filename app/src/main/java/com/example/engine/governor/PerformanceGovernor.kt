@@ -462,6 +462,10 @@ class PerformanceGovernor @JvmOverloads constructor(
         occluderLatSegments = 16
         occluderLonSegments = 24
         isPreviewQualityReduced = false
+        // Release the latched memory-pressure flag; it has no natural clear path from Android.
+        // Clears the monitor too so its latch cannot desync from this copy.
+        isMemoryPressured = false
+        thermalMonitor.clearMemoryPressure()
         lastDegradationStep = DegradationStep.NONE
         lastTransitionReason = "none"
         frameWindowCount = 0

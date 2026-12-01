@@ -336,6 +336,8 @@ class CameraController(
     @JvmOverloads
     fun onResume(nowElapsedMs: Long = FrameClock.elapsedRealtimeNs() / 1_000_000L) {
         mainHandler.removeCallbacks(longStopCloseRunnable)
+        // Foreground is a memory-pressure boundary: release any latch left from before background.
+        governor.thermalMonitor.clearMemoryPressure()
         governor.thermalMonitor.start()
         cameraInputSurface.setPaused(false)
         cameraSession.onResume(nowElapsedMs)

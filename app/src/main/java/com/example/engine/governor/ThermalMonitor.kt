@@ -210,22 +210,42 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
 
     /**
      * Updates memory pressure state (invoked by ComponentCallbacks2 or deterministic tests).
+     *
+     * Only genuine pressure levels latch the flag. `TRIM_MEMORY_UI_HIDDEN` is numerically above
+     * `TRIM_MEMORY_RUNNING_LOW` but reports UI visibility, not memory pressure, so it must not
+     * demote the session. Android has no "memory recovered" callback, so the flag is released
+     * explicitly through [clearMemoryPressure] at foreground and reset boundaries.
      */
     fun reportMemoryTrim(level: Int, lowMemory: Boolean = false) {
         lastTrimMemoryLevel = level
-        val pressured = lowMemory ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE
-        isMemoryPressured = pressured
+        val pressured = lowMemory || isGenuineMemoryPressure(level)
+        if (!pressured || isMemoryPressured) return
+        isMemoryPressured = true
         for (l in listeners) {
-            l.onMemoryPressure(level, pressured)
+            l.onMemoryPressure(level, true)
         }
     }
 
+    private fun isGenuineMemoryPressure(level: Int): Boolean = when (level) {
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+        ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+        ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+        ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> true
+        else -> false
+    }
+
+    /**
+     * Clears latched memory pressure and notifies listeners, so a governor holding its own copy
+     * of the flag releases it. Call on foreground/resume and on session reset.
+     */
     fun clearMemoryPressure() {
         lastTrimMemoryLevel = 0
+        if (!isMemoryPressured) return
         isMemoryPressured = false
+        for (l in listeners) {
+            l.onMemoryPressure(0, false)
+        }
     }
 
     /**
