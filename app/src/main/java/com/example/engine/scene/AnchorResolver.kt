@@ -36,6 +36,38 @@ import kotlin.math.abs
  * `OccluderPass`), transform by `inverse(poseMatrix)`, divide by `FW`, and add `offsetFW` with
  * zero per-frame heap allocations.
  *
+ * ### Phase 2: the twelve Snap attachment points
+ *
+ * [SNAP_ATTACHMENT_POINT_ANCHORS] is the ordered 12-point contract. The names are canonical and
+ * use the engine's subject-side convention (`*_left` = subject-left = negative X):
+ *
+ * | # | Snap point | Xelvic anchor | Definition |
+ * |---|---|---|---|
+ * | 1 | Head Center | `head_center` | Phase 0 forehead/temple placement anchor (unchanged) |
+ * | 2 | Candide Center | `candide_center` | **Approximation:** half of the nose-bridge (#6) local position, i.e. the midpoint of the nose bridge and the cheek-midpoint origin; static `[0,0.075,0.09]` |
+ * | 3 | Face Mesh Center | `face_mesh_center` | Centroid of the 468 unprojected live mesh vertices; static `[0,0.08,0.02]` |
+ * | 4 | Left Eyeball | `eyeball_left` | Subject-left iris centre #473; static `[-0.10,0.15,0.16]` |
+ * | 5 | Right Eyeball | `eyeball_right` | Subject-right iris centre #468; static `[0.10,0.15,0.16]` |
+ * | 6 | Mouth Center | `mouth_center` | Existing #13 (unchanged) |
+ * | 7 | Chin | `chin` | Existing #152 (unchanged) |
+ * | 8 | Forehead | `forehead` | Existing #10 (unchanged) |
+ * | 9 | Left Forehead | `forehead_left` | 0.5·#297 + 0.5·#332; static `[-0.22,0.38,0.05]` |
+ * | 10 | Right Forehead | `forehead_right` | Mirrored 0.5·#67 + 0.5·#103; static `[0.22,0.38,0.05]` |
+ * | 11 | Left Cheek | `cheek_left` | Existing #280 (unchanged) |
+ * | 12 | Right Cheek | `cheek_right` | Existing #50 (unchanged) |
+ *
+ * Also built-in: the promoted `forehead_left_hairline` (0.5·#297 + 0.25·#338 + 0.25·#332) and its
+ * mirror `forehead_right_hairline` (0.5·#67 + 0.25·#109 + 0.25·#103); packages that declare the
+ * anchor still override it with their own calibration. `cranium_center` is a new **additive**
+ * anchor `[0, 0.10, -0.35]` FW behind the nose — the pose origin and `head_center` are not re-based.
+ *
+ * ### Phase 2: per-anchor orientation and Z offset
+ *
+ * [CustomAnchorDef] may carry a normalized `orientation` quaternion and an additive `zOffsetFW`.
+ * [SceneEvaluator] composes the orientation outside the node's own rotation (`q_anchor * q_node`),
+ * and the Z offset is added to the resolved position. Both default to the historical behaviour
+ * (identity / 0), so existing anchor definitions are placement-identical.
+ *
  * ### Unknown anchor names
  *
  * [BUILT_IN_ANCHOR_NAMES] plus [customAnchors] is the complete set of resolvable names. Names
@@ -59,6 +91,56 @@ class AnchorResolver(
         const val HEAD_CENTER_LIVE_TEMPLE_Y_FW = 0.40f
         const val HEAD_CENTER_LIVE_TEMPLE_Z_FW = 0.44f
 
+        // ---- Phase 2 attachment-point constants ----
+        /** Surface nudge used by the existing forehead/cheek anchors; kept for the new forehead pair. */
+        const val FOREHEAD_SURFACE_Z_NUDGE_FW = 0.02f
+
+        /**
+         * Candide Center approximation (Xelvic has no Candide mesh): the midpoint of the nose-bridge
+         * landmark and the cheek-midpoint pose origin (0,0,0), i.e. half of the nose-bridge FW.
+         * The static fallback is half of the canonical `nose_bridge` `[0, 0.15, 0.18]`.
+         */
+        const val CANDIDE_CENTER_DEFAULT_X_FW = 0.0f
+        const val CANDIDE_CENTER_DEFAULT_Y_FW = 0.075f
+        const val CANDIDE_CENTER_DEFAULT_Z_FW = 0.09f
+
+        /**
+         * Face Mesh Center static fallback. The live path is the exact centroid of the 468
+         * unprojected mesh vertices; without a live face we use this documented canonical-face
+         * approximation (a point near the middle of the face, slightly above the origin).
+         */
+        const val FACE_MESH_CENTER_DEFAULT_X_FW = 0.0f
+        const val FACE_MESH_CENTER_DEFAULT_Y_FW = 0.08f
+        const val FACE_MESH_CENTER_DEFAULT_Z_FW = 0.02f
+
+        /**
+         * Cranium Center: a *rigid* offset behind the nose relative to the existing cheek-midpoint
+         * origin. This is a new anchor, not a re-base: the pose origin and `head_center` are
+         * deliberately unchanged.
+         */
+        const val CRANIUM_CENTER_X_FW = 0.0f
+        const val CRANIUM_CENTER_Y_FW = 0.10f
+        const val CRANIUM_CENTER_Z_FW = -0.35f
+
+        /**
+         * The twelve Snap Head Binding attachment points, in documented order, mapped to the
+         * canonical Xelvic anchor name. Tested by `Phase2AttachmentPointParityUnitTest`.
+         */
+        val SNAP_ATTACHMENT_POINT_ANCHORS: List<String> = listOf(
+            "head_center",       // 1
+            "candide_center",    // 2
+            "face_mesh_center",  // 3
+            "eyeball_left",      // 4
+            "eyeball_right",     // 5
+            "mouth_center",      // 6
+            "chin",              // 7
+            "forehead",          // 8
+            "forehead_left",     // 9
+            "forehead_right",    // 10
+            "cheek_left",        // 11
+            "cheek_right"        // 12
+        )
+
         /**
          * Every built-in anchor name `resolveAnchor` can resolve without a package definition.
          * Kept in sync with the live `when` block and the canonical fallback `when` block by
@@ -66,7 +148,13 @@ class AnchorResolver(
          */
         val BUILT_IN_ANCHOR_NAMES: Set<String> = linkedSetOf(
             "head_center",
+            "candide_center",
+            "face_mesh_center",
             "forehead",
+            "forehead_left",
+            "forehead_right",
+            "forehead_left_hairline",
+            "forehead_right_hairline",
             "nose_tip",
             "nose_bridge",
             "chin",
@@ -75,10 +163,13 @@ class AnchorResolver(
             "eye_right",
             "eye_center",
             "eyes_center",
+            "eyeball_left",
+            "eyeball_right",
             "ear_left",
             "ear_right",
             "cheek_left",
-            "cheek_right"
+            "cheek_right",
+            "cranium_center"
         )
 
         /** True when [anchorName] is a built-in anchor or is declared in [customAnchors]. */
@@ -101,10 +192,40 @@ class AnchorResolver(
         private set
 
     data class LandmarkWeight(val id: Int, val weight: Float)
+
+    /**
+     * A package-declared anchor.
+     *
+     * @property landmarks weighted landmark IDs; empty for an offset-only anchor.
+     * @property offsetFW position offset in FW units relative to the pose origin.
+     * @property zOffsetFW **Phase 2:** additional Z offset in FW units, additive to [offsetFW].
+     *   Defaults to `0` so existing definitions are byte-for-byte backward compatible.
+     * @property orientation **Phase 2:** optional normalized quaternion `[x, y, z, w]` describing
+     *   the attachment point's orientation in the face-local frame. `null` for the historical
+     *   behaviour. [SceneEvaluator] composes it outside the node's own rotation.
+     */
     data class CustomAnchorDef(
         val landmarks: List<LandmarkWeight>,
-        val offsetFW: FloatArray // [x, y, z]
+        val offsetFW: FloatArray, // [x, y, z]
+        val zOffsetFW: Float = 0f,
+        val orientation: FloatArray? = null
     )
+
+    /** Optional per-anchor orientation for [anchorName], or `null` when the anchor has none. */
+    fun orientationFor(anchorName: String?): FloatArray? {
+        if (anchorName == null) return null
+        return customAnchors[anchorName]?.orientation
+    }
+
+    // Phase 2 weighted-landmark definitions (subject-left and its mirrored subject-right pair).
+    private val foreheadLeftIds = intArrayOf(297, 332)
+    private val foreheadLeftWeights = floatArrayOf(0.5f, 0.5f)
+    private val foreheadRightIds = intArrayOf(67, 103)
+    private val foreheadRightWeights = floatArrayOf(0.5f, 0.5f)
+    private val foreheadLeftHairlineIds = intArrayOf(297, 338, 332)
+    private val foreheadLeftHairlineWeights = floatArrayOf(0.5f, 0.25f, 0.25f)
+    private val foreheadRightHairlineIds = intArrayOf(67, 109, 103)
+    private val foreheadRightHairlineWeights = floatArrayOf(0.5f, 0.25f, 0.25f)
 
     // Pre-allocated scratch buffers for zero per-frame allocation during landmark anchor resolution
     private val scratchLandmarkCam = FloatArray(3)
@@ -214,6 +335,98 @@ class AnchorResolver(
     }
 
     /**
+     * Resolves a weighted blend of live landmarks into face-local FW units. Weights are normalized
+     * by the weights that actually resolved, so an absent optional landmark does not bias the
+     * result. Zero per-frame allocation.
+     */
+    private fun resolveLiveWeightedFW(
+        faceState: FaceState,
+        ids: IntArray,
+        weights: FloatArray,
+        out: FloatArray
+    ): Boolean {
+        var sumX = 0f
+        var sumY = 0f
+        var sumZ = 0f
+        var totalW = 0f
+        for (i in ids.indices) {
+            val w = weights[i]
+            if (w <= 0f) continue
+            if (resolveSingleLiveLandmarkLocalFW(faceState, ids[i], scratchLocalFW)) {
+                sumX += scratchLocalFW[0] * w
+                sumY += scratchLocalFW[1] * w
+                sumZ += scratchLocalFW[2] * w
+                totalW += w
+            }
+        }
+        if (totalW <= 0f) return false
+        val invW = 1f / totalW
+        out[0] = sumX * invW
+        out[1] = sumY * invW
+        out[2] = sumZ * invW
+        return true
+    }
+
+    /**
+     * Face Mesh Center live path: the arithmetic centroid of the 468 unprojected mesh vertices,
+     * transformed into face-local FW units. This is the centre of the *deforming* mesh, matching
+     * Snap's documented meaning. Zero per-frame allocation.
+     */
+    private fun resolveLiveMeshCenterFW(faceState: FaceState, out: FloatArray): Boolean {
+        val lm = faceState.landmarks ?: return false
+        val meshCount = FaceLandmarkContract.FACE_MESH_LANDMARK_COUNT
+        if (!FaceLandmarkContract.hasFaceMesh(lm.size / 3)) return false
+
+        var sumX = 0f
+        var sumY = 0f
+        var sumZ = 0f
+        var count = 0
+        for (id in 0 until meshCount) {
+            if (FacePoseAdapter.unprojectLandmarkToCameraSpace(
+                    faceState = faceState,
+                    landmarkId = id,
+                    pushBackFW = 0f,
+                    outCam = scratchLandmarkCam
+                )
+            ) {
+                sumX += scratchLandmarkCam[0]
+                sumY += scratchLandmarkCam[1]
+                sumZ += scratchLandmarkCam[2]
+                count++
+            }
+        }
+        if (count == 0) return false
+        val invCount = 1f / count.toFloat()
+        val refPose = if (abs(faceState.landmarkPoseMatrix[14]) > 0.05f) {
+            faceState.landmarkPoseMatrix
+        } else {
+            faceState.poseMatrix
+        }
+        FacePoseAdapter.cameraToFaceLocalFW(
+            camX = sumX * invCount,
+            camY = sumY * invCount,
+            camZ = sumZ * invCount,
+            poseMatrix = refPose,
+            fw = faceState.faceWidth,
+            outLocalFW = out
+        )
+        return true
+    }
+
+    /**
+     * Candide Center approximation: half of the live nose-bridge (#6) local FW position, i.e. the
+     * midpoint of the nose bridge and the cheek-midpoint pose origin. Documented as an
+     * approximation because Xelvic has no Candide parametric mesh.
+     */
+    private fun resolveLiveCandideCenterFW(faceState: FaceState, out: FloatArray): Boolean {
+        if (!resolveSingleLiveLandmarkLocalFW(faceState, 6, scratchLocalFW)) return false
+        out[0] = 0.5f * scratchLocalFW[0]
+        out[1] = 0.5f * scratchLocalFW[1]
+        out[2] = 0.5f * scratchLocalFW[2]
+        return true
+    }
+
+    /**
      * Resolves an anchor name to a 3D offset in FW units relative to the head pose origin (`cheek_mid`).
      * Writes into `out` `[x, y, z]` to avoid per-frame allocations.
      */
@@ -229,16 +442,20 @@ class AnchorResolver(
             val offX = custom.offsetFW.getOrElse(0) { 0f }
             val offY = custom.offsetFW.getOrElse(1) { 0f }
             val offZ = custom.offsetFW.getOrElse(2) { 0f }
+            // Phase 2: additive per-anchor Z offset. Defaults to 0, so existing definitions are
+            // placement-identical.
+            val extraZ = custom.zOffsetFW
 
             if (lmWeights.isEmpty()) {
                 if (anchorName == "head_center" && isFullLiveTrackedFace(faceState)) {
                     if (resolveLiveHeadCenterFW(faceState, offX, offY, offZ, out)) {
+                        out[2] += extraZ
                         return
                     }
                 }
                 out[0] = offX
                 out[1] = offY
-                out[2] = offZ
+                out[2] = offZ + extraZ
                 return
             }
 
@@ -293,7 +510,7 @@ class AnchorResolver(
 
                     out[0] = scratchLocalFW[0] + offX
                     out[1] = scratchLocalFW[1] + offY
-                    out[2] = scratchLocalFW[2] + offZ
+                    out[2] = scratchLocalFW[2] + offZ + extraZ
                     return
                 }
             }
@@ -301,7 +518,7 @@ class AnchorResolver(
             // Fallback when landmarks are absent on FaceState
             out[0] = offX
             out[1] = offY
-            out[2] = offZ
+            out[2] = offZ + extraZ
             return
         }
 
@@ -373,6 +590,58 @@ class AnchorResolver(
                         return
                     }
                 }
+                "candide_center" -> {
+                    if (resolveLiveCandideCenterFW(faceState, out)) {
+                        return
+                    }
+                }
+                "face_mesh_center" -> {
+                    if (resolveLiveMeshCenterFW(faceState, out)) {
+                        return
+                    }
+                }
+                "forehead_left" -> {
+                    if (resolveLiveWeightedFW(faceState, foreheadLeftIds, foreheadLeftWeights, out)) {
+                        out[2] += FOREHEAD_SURFACE_Z_NUDGE_FW
+                        return
+                    }
+                }
+                "forehead_right" -> {
+                    if (resolveLiveWeightedFW(faceState, foreheadRightIds, foreheadRightWeights, out)) {
+                        out[2] += FOREHEAD_SURFACE_Z_NUDGE_FW
+                        return
+                    }
+                }
+                "forehead_left_hairline" -> {
+                    if (resolveLiveWeightedFW(
+                            faceState, foreheadLeftHairlineIds, foreheadLeftHairlineWeights, out
+                        )
+                    ) {
+                        out[2] += FOREHEAD_SURFACE_Z_NUDGE_FW
+                        return
+                    }
+                }
+                "forehead_right_hairline" -> {
+                    if (resolveLiveWeightedFW(
+                            faceState, foreheadRightHairlineIds, foreheadRightHairlineWeights, out
+                        )
+                    ) {
+                        out[2] += FOREHEAD_SURFACE_Z_NUDGE_FW
+                        return
+                    }
+                }
+                "eyeball_left" -> {
+                    // Subject-left iris centre (#473, MediaPipe 478 topology).
+                    if (resolveSingleLiveLandmarkLocalFW(faceState, 473, out)) {
+                        return
+                    }
+                }
+                "eyeball_right" -> {
+                    // Subject-right iris centre (#468).
+                    if (resolveSingleLiveLandmarkLocalFW(faceState, 468, out)) {
+                        return
+                    }
+                }
                 "cheek_left" -> {
                     if (resolveSingleLiveLandmarkLocalFW(faceState, 280, out)) {
                         out[2] += 0.02f
@@ -421,6 +690,39 @@ class AnchorResolver(
             }
             "eyes_center" -> {
                 out[0] = 0f; out[1] = 0.14f; out[2] = 0.16f
+            }
+            "candide_center" -> {
+                out[0] = CANDIDE_CENTER_DEFAULT_X_FW
+                out[1] = CANDIDE_CENTER_DEFAULT_Y_FW
+                out[2] = CANDIDE_CENTER_DEFAULT_Z_FW
+            }
+            "face_mesh_center" -> {
+                out[0] = FACE_MESH_CENTER_DEFAULT_X_FW
+                out[1] = FACE_MESH_CENTER_DEFAULT_Y_FW
+                out[2] = FACE_MESH_CENTER_DEFAULT_Z_FW
+            }
+            "forehead_left" -> {
+                out[0] = -0.22f; out[1] = 0.38f; out[2] = 0.05f
+            }
+            "forehead_right" -> {
+                out[0] = 0.22f; out[1] = 0.38f; out[2] = 0.05f
+            }
+            "forehead_left_hairline" -> {
+                out[0] = -0.25f; out[1] = 0.42f; out[2] = 0.05f
+            }
+            "forehead_right_hairline" -> {
+                out[0] = 0.25f; out[1] = 0.42f; out[2] = 0.05f
+            }
+            "eyeball_left" -> {
+                out[0] = -0.10f; out[1] = 0.15f; out[2] = 0.16f
+            }
+            "eyeball_right" -> {
+                out[0] = 0.10f; out[1] = 0.15f; out[2] = 0.16f
+            }
+            "cranium_center" -> {
+                out[0] = CRANIUM_CENTER_X_FW
+                out[1] = CRANIUM_CENTER_Y_FW
+                out[2] = CRANIUM_CENTER_Z_FW
             }
             "ear_left" -> {
                 out[0] = -0.50f; out[1] = 0.05f; out[2] = -0.15f

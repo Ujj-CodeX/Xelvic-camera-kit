@@ -19,6 +19,14 @@ object CapabilityRegistry {
         "node.sprite@1",
         "node.model@1",
         "node.faceMesh@1",
+        // Phase 4: implemented Face Mesh geometry controls. Skull/Ear geometry and UV1 are NOT
+        // advertised: the pinned topology is the 468-face-only MediaPipe mesh and the extended
+        // 468+skull+ears geometry/UV1 asset is not bundled (audit data prerequisite).
+        "faceMesh.geometryParts@1",
+        "faceMesh.externalMesh@1",
+        "faceMesh.externalScale@1",
+        "faceMesh.meshMapUvSets@1",
+        "faceMesh.expressionMultiplier@1",
         "node.occluder@1",
         "node.post@1",
         "post.colorGrade@1",
@@ -37,17 +45,21 @@ object CapabilityRegistry {
         "material.pbr@1",
         "material.faceTexture@1",
         "material.recolor@1",
+        // Phase 3: asset-backed depth-only occluder material.
+        "material.occluder@1",
         // Blend features are advertised only for modes the sprite/overlay path actually
-        // implements in `SpriteRenderer.applyGlBlendMode`: alpha, opaque, additive, screen,
-        // multiply. `softLight` is deliberately NOT listed — it exists only inside the
-        // faceTexture@1 material shader (`MaterialRegistry`), and `overlay` is absent everywhere,
-        // so advertising either would over-claim sprite support. Phase 1 (2D Face Image parity)
-        // adds both to the sprite path and re-advertises `blend.softLight@1` here then.
+        // implements. Phase 1 added fixed-function approximations for `overlay` and `softLight` to
+        // `SpriteRenderer.applyGlBlendMode`, mirrored exactly by the offscreen CPU fallback, so both
+        // are advertised again (Phase 0 deliberately withheld them while only the faceTexture@1
+        // shader implemented soft light). The approximations are documented on
+        // `SpriteRenderer.glBlendModeFor` and in `docs/phase1_face_image_parity.md`.
         "blend.opaque@1",
         "blend.alpha@1",
         "blend.additive@1",
         "blend.multiply@1",
         "blend.screen@1",
+        "blend.overlay@1",
+        "blend.softLight@1",
         "node.eyeColor@1",
         "node.overlay@1",
         "sprite.flipbook@1",
@@ -73,6 +85,8 @@ object CapabilityRegistry {
         "occluder.faceMesh@1",
         "occluder.ellipsoid@1",
         "occluder.box@1",
+        "occluder.noseBridge@1",
+        "occluder.customMesh@1",
         "signal.blendshapes@1",
         "signal.pose@1",
         "signal.tap@1",
@@ -86,11 +100,26 @@ object CapabilityRegistry {
         //                           (NOT a cranium pivot — see AnchorResolver's class doc).
         // `anchor.eyesCenter@1`  -> built-in `eyes_center`: centre of the bilateral eye-contour
         //                           landmarks (support surface for rigid eyewear), NOT iris centres.
-        // Deliberately not advertised (Snap documents them, Xelvic does not implement them yet —
-        // Phase 2 attachment-point parity): cranium/Head Center, Candide Center, Face Mesh Center,
-        // left/right eyeball, left/right forehead.
+        // Phase 2 completes the twelve Snap attachment points. Every name below maps to a built-in
+        // in `AnchorResolver.BUILT_IN_ANCHOR_NAMES`:
+        //   Candide Center    -> candide_center (documented anatomical approximation; no Candide mesh)
+        //   Face Mesh Center  -> face_mesh_center (live centroid of the 468-vertex mesh)
+        //   Left/Right Eyeball-> eyeball_left / eyeball_right (iris centres #473 / #468)
+        //   Left/Right Forehead -> forehead_left / forehead_right (+ promoted *_hairline pair)
+        //   Cranium Center    -> cranium_center (new opt-in anchor; the pose origin is NOT re-based)
         "anchor.headCenter@1",
         "anchor.eyesCenter@1",
+        "anchor.candideCenter@1",
+        "anchor.faceMeshCenter@1",
+        "anchor.leftEyeball@1",
+        "anchor.rightEyeball@1",
+        "anchor.leftForehead@1",
+        "anchor.rightForehead@1",
+        "anchor.foreheadHairline@1",
+        "anchor.craniumCenter@1",
+        // Per-anchor definition fields (Phase 2): optional orientation quaternion and additive Z.
+        "anchor.perAnchorOrientation@1",
+        "anchor.perAnchorZOffset@1",
         "pose.rigidHeadAttachment@1",
         // `occlusion.*` names the occlusion *behaviours* a package can require; `occluder.*`
         // (above) names the node shapes that implement them. All three behaviours below are
@@ -99,6 +128,8 @@ object CapabilityRegistry {
         "occlusion.faceMesh@1",
         "occlusion.headProxyEllipsoid@1",
         "occlusion.earTempleProxy@1",
+        "occlusion.noseBridge@1",
+        "occlusion.customMesh@1",
         "lifecycle.faceLost@1",
         "render.opaqueModel@1",
         "behavior.boundedFloat@1"

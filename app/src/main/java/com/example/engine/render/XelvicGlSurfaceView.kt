@@ -899,7 +899,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
 
             GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rbos[0])
-            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, width, height)
+            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GlDepthFormat.INTERNAL_FORMAT, width, height)
 
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
             GLES30.glFramebufferTexture2D(

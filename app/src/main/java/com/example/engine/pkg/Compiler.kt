@@ -12,6 +12,13 @@ import java.io.File
  */
 object Compiler {
 
+    /**
+     * Default full-size box for `shape: "noseBridge"` in FW units. The unit box spans
+     * [-0.5, 0.5], so these are the box's full X/Y/Z extents: a small box around the nose bridge
+     * that sits behind a prop mounted on the nose.
+     */
+    private val NOSE_BRIDGE_OCCLUDER_RADII_FW = floatArrayOf(0.18f, 0.22f, 0.14f)
+
     fun compile(
         manifestJson: JSONObject,
         packageDir: File,
@@ -78,12 +85,22 @@ object Compiler {
             val assetId = a.getString("id")
             val path = a.optString("path", a.optString("uri", ""))
             val localFile = File(packageDir, path)
+            val assetType = a.optString("type", "image")
+            // Phase 1: intrinsic image dimensions must be available at evaluation time for sprite
+            // stretch modes. Header read only; unknown/unreadable assets keep 0 and fall back to stretch.
+            val dims = if (assetType.equals("image", ignoreCase = true) || assetType.equals("mask", ignoreCase = true)) {
+                ImageDimensions.read(localFile)
+            } else {
+                null
+            }
             assetsMap[assetId] = CompiledAsset(
                 id = assetId,
-                type = a.optString("type", "image"),
+                type = assetType,
                 localPath = localFile.absolutePath,
                 sha256 = a.optString("sha256", ""),
-                bytes = a.optLong("bytes", localFile.length())
+                bytes = a.optLong("bytes", localFile.length()),
+                width = dims?.first ?: 0,
+                height = dims?.second ?: 0
             )
         }
 
@@ -105,6 +122,12 @@ object Compiler {
                 floatArrayOf(1f, 1f, 1f)
             }
             val rawUvLayout = params.optString("uvLayout", UvRegistry.TOPOLOGY_ID).ifBlank { UvRegistry.TOPOLOGY_ID }
+            if (template == "faceTexture@1" && rawUvLayout == UvRegistry.TOPOLOGY_ID_FACE_SKULL_EARS) {
+                throw IllegalArgumentException(
+                    "Material '$mKey' requests the 468+skull+ears topology, but that geometry asset is " +
+                        "not bundled (Phase 4 data prerequisite). Use '${UvRegistry.TOPOLOGY_ID_FACE_ONLY}'."
+                )
+            }
             if (template == "faceTexture@1" && !UvRegistry.isSupportedUvLayoutId(rawUvLayout)) {
                 throw IllegalArgumentException("Material '$mKey' specifies unsupported or legacy UV layout '$rawUvLayout'")
             }
@@ -207,7 +230,35 @@ object Compiler {
                 } else {
                     floatArrayOf(0f, 0f, 0f)
                 }
-                customAnchorsMap[aKey] = AnchorResolver.CustomAnchorDef(lmWeights, off)
+                // Phase 2: optional additive Z offset and per-anchor orientation. Both default to
+                // the historical behaviour (0 / identity), so existing anchors are unchanged.
+                val zOffsetRaw = if (aDef.isNull("zOffsetFW")) null else aDef.opt("zOffsetFW")
+                val zOffset = when (zOffsetRaw) {
+                    null -> 0f
+                    is Number -> zOffsetRaw.toFloat()
+                    else -> throw IllegalArgumentException(
+                        "Anchor '$aKey' zOffsetFW must be a number (FW units)"
+                    )
+                }
+                if (!zOffset.isFinite()) {
+                    throw IllegalArgumentException("Anchor '$aKey' zOffsetFW must be finite")
+                }
+                val orientationRaw = when {
+                    !aDef.isNull("orientation") -> aDef.opt("orientation")
+                    !aDef.isNull("rotation") -> aDef.opt("rotation")
+                    else -> null
+                }
+                val orientation = if (orientationRaw != null) {
+                    parseRotationValue("Anchor '$aKey'", "orientation", orientationRaw)
+                } else {
+                    null
+                }
+                customAnchorsMap[aKey] = AnchorResolver.CustomAnchorDef(
+                    landmarks = lmWeights,
+                    offsetFW = off,
+                    zOffsetFW = zOffset,
+                    orientation = orientation
+                )
             }
         }
         val anchorResolver = AnchorResolver(customAnchorsMap)
@@ -277,6 +328,16 @@ object Compiler {
                     scale[2] = scVal.getDouble(2).toFloat()
                 }
 
+                // Phase 1: local rotation was previously ignored (`baseRotation` stayed identity).
+                // Accept a single Z angle in degrees, an [x, y, z] Euler triple in degrees, or an
+                // [x, y, z, w] quaternion. Composed with animated rotation slots as before.
+                // `isNull` covers both a missing key and an explicit JSON null without referring to
+                // `JSONObject.NULL` (not exposed by every compile-SDK stub).
+                val rotVal = if (transform.isNull("rotation")) null else transform.opt("rotation")
+                if (rotVal != null) {
+                    rot = parseNodeRotation(nodeId, rotVal)
+                }
+
                 val rotFollowRaw = transform.optString("rotationFollow", "full")
                 if (rotFollowRaw !in CompiledNode.ALLOWED_ROTATION_FOLLOW_VALUES) {
                     throw IllegalArgumentException(
@@ -290,17 +351,63 @@ object Compiler {
             val sizeObj = n.optJSONObject("size")
             val wFw = sizeObj?.optDouble("widthFW", 0.5)?.toFloat() ?: 0.5f
             val hFw = sizeObj?.optDouble("heightFW", 0.5)?.toFloat() ?: 0.5f
+            // Phase 1: named pivot presets map onto the existing continuous [0..1]² pivot; the
+            // numeric `pivot` array remains the escape hatch and wins only when no preset is given.
+            val pivotPresetRaw = n.optString(
+                "pivotPreset",
+                sizeObj?.optString("pivotPreset", "") ?: ""
+            )
+            val presetPivot = if (pivotPresetRaw.isNotBlank()) {
+                CompiledNode.pivotForPreset(pivotPresetRaw)
+                    ?: throw IllegalArgumentException(
+                        "Node '$nodeId' has unknown pivotPreset '$pivotPresetRaw' " +
+                            "(known: ${CompiledNode.PIVOT_PRESETS.keys.joinToString(", ")})"
+                    )
+            } else {
+                null
+            }
             val pivotArr = n.optJSONArray("pivot") ?: sizeObj?.optJSONArray("pivot")
-            val spritePivot = if (pivotArr != null && pivotArr.length() >= 2) {
-                floatArrayOf(
+            val spritePivot = when {
+                presetPivot != null -> presetPivot
+                pivotArr != null && pivotArr.length() >= 2 -> floatArrayOf(
                     pivotArr.optDouble(0, 0.5).toFloat().coerceIn(0f, 1f),
                     pivotArr.optDouble(1, 0.5).toFloat().coerceIn(0f, 1f)
                 )
-            } else {
-                floatArrayOf(0.5f, 0.5f)
+                else -> floatArrayOf(0.5f, 0.5f)
             }
 
-            val occluderShape = n.optString("shape", null)
+            // Phase 1: Face Image control group (stretch / flip / align-to-camera).
+            val stretchRaw = (
+                n.optString("stretchMode", sizeObj?.optString("stretchMode", "") ?: "")
+                    .ifBlank { n.optString("stretch", "") }
+                ).trim().lowercase()
+            val stretchMode = if (stretchRaw.isEmpty()) {
+                CompiledNode.STRETCH_STRETCH
+            } else {
+                when (stretchRaw) {
+                    "fill" -> CompiledNode.STRETCH_STRETCH
+                    "fit", "contain", "cover", "tile", "stretch" -> stretchRaw
+                    else -> throw IllegalArgumentException(
+                        "Node '$nodeId' has unsupported stretchMode '$stretchRaw' " +
+                            "(allowed: ${CompiledNode.ALLOWED_STRETCH_MODES.joinToString(", ")})"
+                    )
+                }
+            }
+            val flipObj = n.optJSONObject("flip")
+            val flipH = n.optBoolean(
+                "flipH",
+                n.optBoolean("flipHorizontal", flipObj?.optBoolean("horizontal", false) ?: false)
+            )
+            val flipV = n.optBoolean(
+                "flipV",
+                n.optBoolean("flipVertical", flipObj?.optBoolean("vertical", false) ?: false)
+            )
+            val alignToCamera = parseAlignToCamera(
+                nodeId,
+                if (n.isNull("alignToCamera")) null else n.opt("alignToCamera")
+            )
+
+            val occluderShapeRaw = n.optString("shape", null)
             val pushBack = n.optDouble("pushBackFW", 0.015).toFloat()
             var radii: FloatArray? = null
             val radiiArr = n.optJSONArray("radiiFW")
@@ -318,9 +425,76 @@ object Compiler {
             }
 
             val nodeType = n.optString("type", "group")
+            // Historical behaviour: an occluder without a shape rendered as the ellipsoid head
+            // proxy. Keep that default; only genuinely unknown non-empty shapes fail closed.
+            val occluderShape = if (nodeType == "occluder") {
+                occluderShapeRaw?.takeIf { it.isNotBlank() } ?: CompiledNode.OCCLUDER_ELLIPSOID
+            } else {
+                occluderShapeRaw
+            }
             val matId = n.optString("material", null)?.takeIf { it.isNotBlank() }
             val faceMeshRegion = n.optString("region", n.optString("mask", null))?.takeIf { it.isNotBlank() }
 
+            // Phase 3: occluder shapes fail closed, and the two new shapes carry compile-time
+            // contracts (nose-bridge anchor + default box, asset-backed custom mesh + occluder
+            // material template).
+            if (nodeType == "occluder") {
+                val shape = occluderShape ?: CompiledNode.OCCLUDER_ELLIPSOID
+                if (shape !in CompiledNode.ALLOWED_OCCLUDER_SHAPES) {
+                    throw IllegalArgumentException(
+                        "Occluder node '$nodeId' has unsupported shape '$shape' " +
+                            "(allowed: ${CompiledNode.ALLOWED_OCCLUDER_SHAPES.joinToString(", ")})"
+                    )
+                }
+                when (shape) {
+                    CompiledNode.OCCLUDER_NOSE_BRIDGE -> {
+                        if (nodeAnchor != "nose_bridge") {
+                            throw IllegalArgumentException(
+                                "Occluder node '$nodeId' shape 'noseBridge' requires anchor 'nose_bridge' " +
+                                    "(was '${nodeAnchor ?: "-"}')"
+                            )
+                        }
+                        if (radii == null) {
+                            radii = floatArrayOf(
+                                NOSE_BRIDGE_OCCLUDER_RADII_FW[0],
+                                NOSE_BRIDGE_OCCLUDER_RADII_FW[1],
+                                NOSE_BRIDGE_OCCLUDER_RADII_FW[2]
+                            )
+                        }
+                    }
+                    CompiledNode.OCCLUDER_CUSTOM_MESH -> {
+                        val customAssetId = n.optString("asset", null)?.takeIf { it.isNotBlank() }
+                            ?: throw IllegalArgumentException(
+                                "Occluder node '$nodeId' shape 'customMesh' requires an 'asset' glTF reference"
+                            )
+                        val customAsset = assetsMap[customAssetId]
+                            ?: throw IllegalArgumentException(
+                                "Occluder node '$nodeId' references unknown asset '$customAssetId'"
+                            )
+                        if (!customAsset.type.equals("model", ignoreCase = true)) {
+                            throw IllegalArgumentException(
+                                "Occluder node '$nodeId' asset '$customAssetId' must be a model/glTF asset " +
+                                    "(was '${customAsset.type}')"
+                            )
+                        }
+                        val customMat = matId?.let { materialsMap[it] }
+                            ?: throw IllegalArgumentException(
+                                "Occluder node '$nodeId' shape 'customMesh' requires an occluder@1 material"
+                            )
+                        if (customMat.template != "occluder@1") {
+                            throw IllegalArgumentException(
+                                "Occluder node '$nodeId' requires an 'occluder@1' material, got '${customMat.template}'"
+                            )
+                        }
+                    }
+                }
+            }
+
+            var faceMeshPartsMask = CompiledNode.FACE_MESH_PARTS_ALL
+            var faceMeshExternalAssetId: String? = null
+            var faceMeshExternalScale = 1f
+            var faceMeshExternalUvSet = 0
+            var faceMeshExpressionMultiplier = 1f
             if (nodeType == "faceMesh") {
                 val mat = matId?.let { materialsMap[it] }
                     ?: throw IllegalArgumentException("faceMesh node '$nodeId' missing valid material reference")
@@ -336,6 +510,92 @@ object Compiler {
                 }
                 if (faceMeshRegion != null && mat.maskAssetId == null && assetsMap.containsKey(faceMeshRegion)) {
                     materialsMap[mat.id] = mat.copy(maskAssetId = faceMeshRegion)
+                }
+
+                // Phase 4: geometry part toggles. When a `parts` object is present, omitted keys
+                // default to Snap's Face + Eye Corner set; when it is absent, the historical full
+                // mesh is kept so existing packages render unchanged.
+                if (n.has("parts") && n.optJSONObject("parts") == null) {
+                    throw IllegalArgumentException("faceMesh node '$nodeId' 'parts' must be an object")
+                }
+                if (n.has("geometry") && n.optJSONObject("geometry") == null) {
+                    throw IllegalArgumentException("faceMesh node '$nodeId' 'geometry' must be an object")
+                }
+                val partsObj = n.optJSONObject("parts") ?: n.optJSONObject("geometry")
+                if (partsObj != null) {
+                    var face = true
+                    var eye = false
+                    var eyeCorner = true
+                    var mouth = false
+                    for (key in partsObj.keys()) {
+                        val norm = key.trim().lowercase().replace('-', '_')
+                        val enabled = partsObj.optBoolean(key, false)
+                        when (norm) {
+                            "face" -> face = enabled
+                            "eye" -> eye = enabled
+                            "eyecorner", "eye_corner" -> eyeCorner = enabled
+                            "mouth" -> mouth = enabled
+                            "skull", "ear" -> if (enabled) {
+                                throw IllegalArgumentException(
+                                    "faceMesh node '$nodeId' enables the '$norm' part, which requires the " +
+                                        "extended 468+skull+ears topology. That geometry asset is not bundled " +
+                                        "(Phase 4 data prerequisite)."
+                                )
+                            }
+                            else -> throw IllegalArgumentException(
+                                "faceMesh node '$nodeId' has unknown geometry part '$key' " +
+                                    "(allowed: ${CompiledNode.FACE_MESH_PART_KEYS.keys.joinToString(", ")}, skull, ear)"
+                            )
+                        }
+                    }
+                    faceMeshPartsMask =
+                        (if (face) CompiledNode.FACE_MESH_PART_FACE else 0) or
+                        (if (eye) CompiledNode.FACE_MESH_PART_EYE else 0) or
+                        (if (eyeCorner) CompiledNode.FACE_MESH_PART_EYE_CORNER else 0) or
+                        (if (mouth) CompiledNode.FACE_MESH_PART_MOUTH else 0)
+                }
+
+                // Phase 4: external glTF mesh mapped 1:1 onto the 468 landmarks.
+                if (n.has("externalMesh") && n.optJSONObject("externalMesh") == null) {
+                    throw IllegalArgumentException("faceMesh node '$nodeId' 'externalMesh' must be an object")
+                }
+                val extObj = n.optJSONObject("externalMesh")
+                if (extObj != null) {
+                    val extAssetId = extObj.optString("asset", "").takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException(
+                            "faceMesh node '$nodeId' externalMesh requires an 'asset' glTF reference"
+                        )
+                    val extAsset = assetsMap[extAssetId]
+                        ?: throw IllegalArgumentException(
+                            "faceMesh node '$nodeId' externalMesh references unknown asset '$extAssetId'"
+                        )
+                    if (!extAsset.type.equals("model", ignoreCase = true)) {
+                        throw IllegalArgumentException(
+                            "faceMesh node '$nodeId' externalMesh asset '$extAssetId' must be a model/glTF asset"
+                        )
+                    }
+                    val scale = extObj.optDouble("scale", 1.0).toFloat()
+                    if (!scale.isFinite() || scale <= 0f) {
+                        throw IllegalArgumentException(
+                            "faceMesh node '$nodeId' externalMesh scale must be finite and > 0"
+                        )
+                    }
+                    val uvSet = extObj.optInt("uvSet", 0)
+                    if (uvSet !in 0..3) {
+                        throw IllegalArgumentException(
+                            "faceMesh node '$nodeId' externalMesh uvSet must be in 0..3 (Texcoord0-3)"
+                        )
+                    }
+                    val exprMul = extObj.optDouble("expressionMultiplier", 1.0).toFloat()
+                    if (!exprMul.isFinite() || exprMul < 0f) {
+                        throw IllegalArgumentException(
+                            "faceMesh node '$nodeId' externalMesh expressionMultiplier must be finite and >= 0"
+                        )
+                    }
+                    faceMeshExternalAssetId = extAssetId
+                    faceMeshExternalScale = scale
+                    faceMeshExternalUvSet = uvSet
+                    faceMeshExpressionMultiplier = exprMul
                 }
             }
 
@@ -498,7 +758,16 @@ object Compiler {
                     particleTwinkleSpeed = particleTwinkleSpeed,
                     particleScaleMin = particleScaleMin,
                     particleScaleMax = particleScaleMax,
-                    particleSeed = particleSeed
+                    particleSeed = particleSeed,
+                    spriteStretch = stretchMode,
+                    spriteFlipH = flipH,
+                    spriteFlipV = flipV,
+                    alignToCamera = alignToCamera,
+                    faceMeshPartsMask = faceMeshPartsMask,
+                    faceMeshExternalAssetId = faceMeshExternalAssetId,
+                    faceMeshExternalScale = faceMeshExternalScale,
+                    faceMeshExternalUvSet = faceMeshExternalUvSet,
+                    faceMeshExpressionMultiplier = faceMeshExpressionMultiplier
                 )
             )
         }
@@ -1343,5 +1612,118 @@ object Compiler {
     ): Int {
         val list = resolveSelector(selector, nodeNames, tags)
         return if (list.isNotEmpty()) list[0] else 0
+    }
+
+    /**
+     * Parses `transform.rotation` (Phase 1 local rotation) into an XYZW quaternion.
+     *
+     * Accepted forms:
+     * - number `r` — rotation about Z in degrees (the natural control for a 2D Face Image);
+     * - `[x, y, z]` — Euler XYZ in degrees, applied Z ∘ Y ∘ X (i.e. intrinsic X then Y then Z);
+     * - `[x, y, z, w]` — a quaternion, normalized; a zero quaternion is rejected.
+     *
+     * Unknown types/sizes throw a named error rather than silently rendering unrotated.
+     */
+    private fun parseNodeRotation(nodeId: String, value: Any): FloatArray =
+        parseRotationValue("Node '$nodeId'", "transform.rotation", value)
+
+    /**
+     * Shared parser for node `transform.rotation` and Phase 2 per-anchor `orientation`.
+     * Accepts a number (Z degrees), `[x,y,z]` Euler degrees, `[x,y,z,w]` quaternion, or an
+     * `{x,y,z}` degrees object. Degenerate/unsupported values throw a named error.
+     */
+    private fun parseRotationValue(owner: String, field: String, value: Any): FloatArray {
+        when (value) {
+            is Number -> {
+                val half = Math.toRadians(value.toDouble()) * 0.5
+                return floatArrayOf(0f, 0f, kotlin.math.sin(half).toFloat(), kotlin.math.cos(half).toFloat())
+            }
+            is JSONArray -> {
+                if (value.length() == 4) {
+                    val qx = value.optDouble(0, 0.0).toFloat()
+                    val qy = value.optDouble(1, 0.0).toFloat()
+                    val qz = value.optDouble(2, 0.0).toFloat()
+                    val qw = value.optDouble(3, 1.0).toFloat()
+                    val len = kotlin.math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+                    if (!len.isFinite() || len < 1e-6f) {
+                        throw IllegalArgumentException("$owner $field quaternion is degenerate")
+                    }
+                    return floatArrayOf(qx / len, qy / len, qz / len, qw / len)
+                }
+                if (value.length() == 3) {
+                    return eulerDegreesToQuaternion(
+                        rx = value.optDouble(0, 0.0),
+                        ry = value.optDouble(1, 0.0),
+                        rz = value.optDouble(2, 0.0)
+                    )
+                }
+                throw IllegalArgumentException(
+                    "$owner $field array must have 3 (Euler degrees) or 4 (quaternion) elements"
+                )
+            }
+            is JSONObject -> {
+                // Object form: {"x": deg, "y": deg, "z": deg} (matches legacy rotationDeg objects).
+                if (value.has("x") || value.has("y") || value.has("z")) {
+                    return eulerDegreesToQuaternion(
+                        rx = value.optDouble("x", 0.0),
+                        ry = value.optDouble("y", 0.0),
+                        rz = value.optDouble("z", 0.0)
+                    )
+                }
+                throw IllegalArgumentException("$owner $field object must contain x/y/z degrees")
+            }
+            else -> throw IllegalArgumentException(
+                "$owner $field has unsupported type ${value::class.simpleName}"
+            )
+        }
+    }
+
+    /** Euler XYZ degrees -> quaternion, composed as q = qz * qy * qx (intrinsic X, then Y, then Z). */
+    private fun eulerDegreesToQuaternion(rx: Double, ry: Double, rz: Double): FloatArray {
+        val hx = Math.toRadians(rx) * 0.5
+        val hy = Math.toRadians(ry) * 0.5
+        val hz = Math.toRadians(rz) * 0.5
+        val cx = kotlin.math.cos(hx).toFloat(); val sx = kotlin.math.sin(hx).toFloat()
+        val cy = kotlin.math.cos(hy).toFloat(); val sy = kotlin.math.sin(hy).toFloat()
+        val cz = kotlin.math.cos(hz).toFloat(); val sz = kotlin.math.sin(hz).toFloat()
+        // Hamilton product qz * qy:
+        //   w = cz·cy, x = −sz·sy, y = cz·sy, z = sz·cy
+        val x1 = -sy * sz
+        val y1 = cz * sy
+        val z1 = sz * cy
+        val w1 = cz * cy
+        // (qz*qy) * qx, with qx = (sx, 0, 0, cx):
+        return floatArrayOf(
+            x1 * cx + w1 * sx,
+            y1 * cx + z1 * sx,
+            z1 * cx - y1 * sx,
+            w1 * cx - x1 * sx
+        )
+    }
+
+    /**
+     * Parses the Snap "Align to Camera" control: `true`/`"full"` -> spherical billboard,
+     * `"yAxis"`/`"y"`/`"cylinder"` -> cylindrical billboard, `false`/`"off"`/`"none"` -> off.
+     * Absent means [CompiledNode.ALIGN_OFF] (historical behaviour).
+     */
+    private fun parseAlignToCamera(nodeId: String, raw: Any?): String {
+        if (raw == null) return CompiledNode.ALIGN_OFF
+        val normalized = when (raw) {
+            is Boolean -> if (raw) CompiledNode.ALIGN_FULL else CompiledNode.ALIGN_OFF
+            is String -> when (raw.trim().lowercase()) {
+                "", "off", "none", "false" -> CompiledNode.ALIGN_OFF
+                "full", "true", "billboard", "spherical" -> CompiledNode.ALIGN_FULL
+                "yaxis", "y_axis", "y-axis", "y", "cylinder", "cylindrical" -> CompiledNode.ALIGN_Y_AXIS
+                else -> null
+            }
+            else -> null
+        }
+        if (normalized == null || normalized !in CompiledNode.ALLOWED_ALIGN_TO_CAMERA_VALUES) {
+            throw IllegalArgumentException(
+                "Node '$nodeId' has unsupported alignToCamera '$raw' " +
+                    "(allowed: ${CompiledNode.ALLOWED_ALIGN_TO_CAMERA_VALUES.joinToString(", ")} or boolean)"
+            )
+        }
+        return normalized
     }
 }

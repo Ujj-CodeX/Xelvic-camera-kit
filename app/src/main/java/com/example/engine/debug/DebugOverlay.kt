@@ -52,6 +52,23 @@ class DebugOverlay @JvmOverloads constructor(
         private const val HEAD_PROXY_RZ_FW = 0.68f
         private const val PROXY_RING_SEGMENTS = 16
 
+        /**
+         * Phase 2 attachment points exposed as resolved markers. `head_center` and `forehead` are
+         * drawn by the existing dedicated markers; this array covers the newly added pair anchors,
+         * the promoted hairline aliases, the mesh/Candide centres and the cranium anchor.
+         */
+        val DEBUG_ANCHOR_NAMES: Array<String> = arrayOf(
+            "forehead_left",
+            "forehead_right",
+            "forehead_left_hairline",
+            "forehead_right_hairline",
+            "eyeball_left",
+            "eyeball_right",
+            "face_mesh_center",
+            "candide_center",
+            "cranium_center"
+        )
+
         // Precomputed unit-circle tables for zero-allocation 3D head-proxy ring projection
         private val COS_TABLE = FloatArray(PROXY_RING_SEGMENTS + 1) { i ->
             cos((2.0 * PI * i) / PROXY_RING_SEGMENTS).toFloat()
@@ -132,6 +149,11 @@ class DebugOverlay @JvmOverloads constructor(
     val lastProjectedCustomLandmarkAnchorPx = FloatArray(2)
     var lastResolvedCustomLandmarkAnchorName: String = "custom_lm"
         private set
+
+    // Phase 2: pre-allocated resolved/projected buffers for [DEBUG_ANCHOR_NAMES].
+    private val debugAnchorFwScratch = FloatArray(3)
+    val lastProjectedDebugAnchorsPx: Array<FloatArray> =
+        Array(DEBUG_ANCHOR_NAMES.size) { FloatArray(2) }
 
     // Exposed projection telemetry for unit-test verification
     var lastUsedFovYCropDeg: Float = ProjectionParams.DEFAULT_FOV_Y_DEG
@@ -425,6 +447,21 @@ class DebugOverlay @JvmOverloads constructor(
                 safeH,
                 lastProjectedCustomLandmarkAnchorPx
             )
+
+            // Phase 2: expose the completed attachment-point surface. Index loop avoids a
+            // per-frame iterator; buffers are pre-allocated.
+            for (i in DEBUG_ANCHOR_NAMES.indices) {
+                anchorResolver.resolveAnchor(DEBUG_ANCHOR_NAMES[i], faceState, debugAnchorFwScratch)
+                projectLocalToPixel(
+                    debugAnchorFwScratch[0],
+                    debugAnchorFwScratch[1],
+                    debugAnchorFwScratch[2],
+                    faceState,
+                    safeW,
+                    safeH,
+                    lastProjectedDebugAnchorsPx[i]
+                )
+            }
         }
         return true
     }
@@ -568,6 +605,14 @@ class DebugOverlay @JvmOverloads constructor(
                 py = lastProjectedCustomLandmarkAnchorPx[1],
                 label = "ANC:$lastResolvedCustomLandmarkAnchorName"
             )
+            for (i in DEBUG_ANCHOR_NAMES.indices) {
+                drawResolvedAnchorMarker(
+                    canvas = canvas,
+                    px = lastProjectedDebugAnchorsPx[i][0],
+                    py = lastProjectedDebugAnchorsPx[i][1],
+                    label = "ANC:${DEBUG_ANCHOR_NAMES[i]}"
+                )
+            }
         }
 
         // 7. Optional FaceRegions contour loops for Chunk R1 region-mask visual verification

@@ -12,7 +12,7 @@ import android.opengl.GLES30
  * Key guarantees:
  * - Zero per-frame heap or GPU allocations after initial warmup: temporary targets leased via
  *   [acquireTemp] are returned to the free pool at [endFrame] and reused on subsequent frames.
- * - Named render targets (`$rt:<name>`, `$mask:<id>`, `$scene`) leased via [acquireNamed] persist
+ * - Named render targets (`$rt:<name>`, `$mask:<id>`) leased via [acquireNamed] persist
  *   across frames at their requested resolution and scale until [resize] or [releaseAll].
  * - All GL handles (FBOs, textures, depth renderbuffers) are tracked via [GlResourceOwner].
  * - Safe on headless JVM unit tests where no active EGL context is present (assigns deterministic
@@ -55,15 +55,6 @@ class RtPool {
         val byteSize: Long,
         var inUse: Boolean = true,
         var isNamed: Boolean = false
-    )
-
-    data class ResolvedTarget(
-        val ref: String,
-        val fboId: Int,
-        val texId: Int,
-        val width: Int,
-        val height: Int,
-        val format: RtFormat
     )
 
     private val namedTargets = LinkedHashMap<String, PooledRenderTarget>(16)
@@ -191,118 +182,6 @@ class RtPool {
     }
 
     /**
-     * Resolves a canonical target reference (`$camera`, `$scene`, `$mask:<id>`, `$rt:<name>`, `$output`).
-     */
-    fun resolveTargetRef(
-        ref: String,
-        viewportWidth: Int,
-        viewportHeight: Int,
-        cameraTexId: Int = 0,
-        defaultOutputFboId: Int = 0,
-        resourceOwner: GlResourceOwner? = null
-    ): ResolvedTarget {
-        val trimmed = ref.trim()
-        return when {
-            trimmed == RenderTargetRef.TARGET_CAMERA -> {
-                ResolvedTarget(
-                    ref = RenderTargetRef.TARGET_CAMERA,
-                    fboId = 0,
-                    texId = cameraTexId,
-                    width = viewportWidth,
-                    height = viewportHeight,
-                    format = RtFormat.RGBA8
-                )
-            }
-            trimmed == RenderTargetRef.TARGET_OUTPUT -> {
-                ResolvedTarget(
-                    ref = RenderTargetRef.TARGET_OUTPUT,
-                    fboId = defaultOutputFboId,
-                    texId = 0,
-                    width = viewportWidth,
-                    height = viewportHeight,
-                    format = RtFormat.RGBA8
-                )
-            }
-            trimmed == RenderTargetRef.TARGET_SCENE -> {
-                val rt = acquireNamed(
-                    name = RenderTargetRef.TARGET_SCENE,
-                    baseWidth = viewportWidth,
-                    baseHeight = viewportHeight,
-                    format = RtFormat.RGBA8,
-                    scaleFactor = 1.0f,
-                    withDepth = true,
-                    resourceOwner = resourceOwner
-                )
-                ResolvedTarget(
-                    ref = RenderTargetRef.TARGET_SCENE,
-                    fboId = rt.fboId,
-                    texId = rt.texId,
-                    width = rt.width,
-                    height = rt.height,
-                    format = rt.format
-                )
-            }
-            trimmed.startsWith(RenderTargetRef.PREFIX_MASK) -> {
-                val rt = acquireNamed(
-                    name = trimmed,
-                    baseWidth = viewportWidth,
-                    baseHeight = viewportHeight,
-                    format = RtFormat.R8,
-                    scaleFactor = 0.5f,
-                    withDepth = false,
-                    resourceOwner = resourceOwner
-                )
-                ResolvedTarget(
-                    ref = trimmed,
-                    fboId = rt.fboId,
-                    texId = rt.texId,
-                    width = rt.width,
-                    height = rt.height,
-                    format = rt.format
-                )
-            }
-            trimmed.startsWith(RenderTargetRef.PREFIX_RT) -> {
-                val rt = acquireNamed(
-                    name = trimmed,
-                    baseWidth = viewportWidth,
-                    baseHeight = viewportHeight,
-                    format = RtFormat.RGBA8,
-                    scaleFactor = 1.0f,
-                    withDepth = false,
-                    resourceOwner = resourceOwner
-                )
-                ResolvedTarget(
-                    ref = trimmed,
-                    fboId = rt.fboId,
-                    texId = rt.texId,
-                    width = rt.width,
-                    height = rt.height,
-                    format = rt.format
-                )
-            }
-            else -> {
-                val rt = acquireNamed(
-                    name = "${RenderTargetRef.PREFIX_RT}$trimmed",
-                    baseWidth = viewportWidth,
-                    baseHeight = viewportHeight,
-                    format = RtFormat.RGBA8,
-                    scaleFactor = 1.0f,
-                    withDepth = false,
-                    resourceOwner = resourceOwner
-                )
-                ResolvedTarget(
-                    ref = "${RenderTargetRef.PREFIX_RT}$trimmed",
-                    fboId = rt.fboId,
-                    texId = rt.texId,
-                    width = rt.width,
-                    height = rt.height,
-                    format = rt.format
-                )
-            }
-        }
-    }
-
-    /**
      * Marks all temporary render targets as free at the end of a frame without freeing GL memory.
      */
     fun endFrame() {
@@ -342,7 +221,7 @@ class RtPool {
     ): PooledRenderTarget {
         allocationCount++
         val slotId = nextSlotId++
-        val depthBytes = if (withDepth) width.toLong() * height.toLong() * 2L else 0L
+        val depthBytes = if (withDepth) width.toLong() * height.toLong() * GlDepthFormat.BYTES_PER_PIXEL.toLong() else 0L
         val colorBytes = width.toLong() * height.toLong() * format.bytesPerPixel.toLong()
         val totalBytes = colorBytes + depthBytes
 
@@ -405,7 +284,7 @@ class RtPool {
                     val prevRbo = IntArray(1)
                     GLES30.glGetIntegerv(GLES30.GL_RENDERBUFFER_BINDING, prevRbo, 0)
                     GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rbo)
-                    GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, width, height)
+                    GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GlDepthFormat.INTERNAL_FORMAT, width, height)
                     GLES30.glFramebufferRenderbuffer(
                         GLES30.GL_FRAMEBUFFER,
                         GLES30.GL_DEPTH_ATTACHMENT,

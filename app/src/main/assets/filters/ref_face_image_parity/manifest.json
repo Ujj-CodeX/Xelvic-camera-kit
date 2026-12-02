@@ -1,0 +1,223 @@
+{
+  "schema": "xfilter/3",
+  "id": "ref_face_image_parity",
+  "name": "Face Image Parity Reference",
+  "version": "1.0.0",
+  "description": "Phase 1 reference package: exercises every 2D Face Image control (Align to Camera, stretch modes, pivot presets, flip H/V, Overlay/SoftLight blend, local rotation) on the live and still paths.",
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "node.sprite@1",
+      "material.unlit@1",
+      "blend.alpha@1",
+      "blend.overlay@1",
+      "blend.softLight@1"
+    ],
+    "faces": 1
+  },
+  "materials": {
+    "mat_alpha": {
+      "template": "unlit@1",
+      "params": {
+        "map": "star"
+      },
+      "blend": "alpha"
+    },
+    "mat_overlay": {
+      "template": "unlit@1",
+      "params": {
+        "map": "star"
+      },
+      "blend": "overlay"
+    },
+    "mat_soft_light": {
+      "template": "unlit@1",
+      "params": {
+        "map": "star"
+      },
+      "blend": "softLight"
+    }
+  },
+  "nodes": [
+    {
+      "id": "stretch_fit",
+      "type": "sprite",
+      "anchor": "cheek_left",
+      "material": "mat_alpha",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.26,
+        "heightFW": 0.16
+      },
+      "stretchMode": "fit",
+      "pivotPreset": "center",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.02
+        ],
+        "rotationFollow": "full"
+      }
+    },
+    {
+      "id": "stretch_cover",
+      "type": "sprite",
+      "anchor": "cheek_right",
+      "material": "mat_alpha",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.26,
+        "heightFW": 0.16
+      },
+      "stretchMode": "cover",
+      "pivotPreset": "bottom_center",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.02
+        ],
+        "rotationFollow": "full"
+      }
+    },
+    {
+      "id": "stretch_tile",
+      "type": "sprite",
+      "anchor": "forehead",
+      "material": "mat_alpha",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.42,
+        "heightFW": 0.10
+      },
+      "stretchMode": "tile",
+      "transform": {
+        "position": [
+          0.0,
+          0.02,
+          0.02
+        ],
+        "rotationFollow": "full"
+      }
+    },
+    {
+      "id": "flip_hv_rotated",
+      "type": "sprite",
+      "anchor": "nose_tip",
+      "material": "mat_alpha",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.16,
+        "heightFW": 0.16
+      },
+      "flip": {
+        "horizontal": true,
+        "vertical": true
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.03
+        ],
+        "rotation": 15,
+        "rotationFollow": "full"
+      }
+    },
+    {
+      "id": "billboard_full",
+      "type": "sprite",
+      "anchor": "chin",
+      "material": "mat_alpha",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.18,
+        "heightFW": 0.12
+      },
+      "alignToCamera": "full",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.02
+        ],
+        "rotation": 10,
+        "rotationFollow": "full"
+      }
+    },
+    {
+      "id": "billboard_y_axis",
+      "type": "sprite",
+      "anchor": "head_center",
+      "material": "mat_alpha",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.18,
+        "heightFW": 0.12
+      },
+      "alignToCamera": "yAxis",
+      "transform": {
+        "position": [
+          0.0,
+          0.02,
+          0.02
+        ],
+        "rotationFollow": "full"
+      }
+    },
+    {
+      "id": "blend_overlay",
+      "type": "sprite",
+      "anchor": "mouth_center",
+      "material": "mat_overlay",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.20,
+        "heightFW": 0.14
+      },
+      "pivotPreset": "center",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.02
+        ],
+        "rotationFollow": "full"
+      }
+    },
+    {
+      "id": "blend_soft_light",
+      "type": "sprite",
+      "anchor": "eyes_center",
+      "material": "mat_soft_light",
+      "asset": "star",
+      "size": {
+        "widthFW": 0.20,
+        "heightFW": 0.14
+      },
+      "flipH": true,
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.02
+        ],
+        "rotationFollow": "full"
+      }
+    }
+  ],
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "assets": [
+    {
+      "id": "star",
+      "type": "image",
+      "path": "assets/star.png",
+      "sha256": "37a26a5914f4b898615bc9feb83c6e8010cae7fe12b9e69ce76ee5cbaa239f5b",
+      "bytes": 104
+    }
+  ]
+}

@@ -16,7 +16,7 @@ import java.io.File
  * 1. Camera frame (`CAMERA_FRAME`, no depth)
  * 2. Camera-pixel passes (`CAMERA_PIXEL_PASSES`: `faceMesh` paint, `eyeColor`) — before 3D occluders/models
  * 3. Depth clear (`CLEAR_DEPTH`)
- * 4. Occluder nodes (`OCCLUDERS`: depth-only `faceMesh`, `ellipsoid`, `box`)
+ * 4. Occluder nodes (`OCCLUDERS`: depth-only `faceMesh`, `ellipsoid`, `box`, `noseBridge`, `customMesh`)
  * 5. Opaque nodes (`OPAQUE_NODES`: depth test/write enabled)
  * 6. Transparent nodes (`TRANSPARENT_NODES`: alpha lenses & props sorted by renderOrder, then depth)
  * 7. Post nodes (`POST_NODES`: sorted by renderOrder)
@@ -311,7 +311,7 @@ class RenderGraph {
      * 1. Camera frame (`CAMERA_FRAME`)
      * 2. Camera-pixel passes (`CAMERA_PIXEL_PASSES`: `faceMesh` paint, `eyeColor`) — before 3D occluders/models
      * 3. Clear depth (`CLEAR_DEPTH`)
-     * 4. Occluders (`OCCLUDERS`: depth-only `faceMesh`, `ellipsoid`, `box`)
+     * 4. Occluders (`OCCLUDERS`: depth-only `faceMesh`, `ellipsoid`, `box`, `noseBridge`, `customMesh`)
      * 5. Opaque 3D/2D nodes (`OPAQUE_NODES`)
      * 6. Alpha lenses / transparent 3D/2D props (`TRANSPARENT_NODES`, sorted by renderOrder, then depth)
      * 7. Post-processing nodes (`POST_NODES`, sorted by renderOrder)
@@ -677,6 +677,18 @@ class RenderGraph {
                                     viewportAspect = aspect
                                 )
                                 "box" -> occluder.renderBox(nodeMvp, materials.programOccluder)
+                                "noseBridge" -> occluder.renderBox(nodeMvp, materials.programOccluder)
+                                "customMesh" -> {
+                                    val customAsset = node.modelAssetId?.let { effect.assets[it] }
+                                    if (customAsset != null) {
+                                        occluder.renderCustomMesh(
+                                            assetPath = customAsset.localPath,
+                                            mvpMatrix = nodeMvp,
+                                            program = materials.programOccluder,
+                                            resourceOwner = resourceOwner
+                                        )
+                                    }
+                                }
                                 else -> occluder.renderEllipsoid(nodeMvp, materials.programOccluder, effectiveLatSegs)
                             }
                             occluderCount++
@@ -885,7 +897,11 @@ class RenderGraph {
                     colorTint = mat?.color,
                     explicitFrameIndex = explicitFrameIndex,
                     texWidth = texEntry?.width ?: 0,
-                    texHeight = texEntry?.height ?: 0
+                    texHeight = texEntry?.height ?: 0,
+                    // Stretch modes must use the same intrinsic aspect as SceneEvaluator; the
+                    // uploaded texture may be tier-capped.
+                    layoutTexWidth = asset?.width?.takeIf { it > 0 } ?: (texEntry?.width ?: 0),
+                    layoutTexHeight = asset?.height?.takeIf { it > 0 } ?: (texEntry?.height ?: 0)
                 )
             }
             "overlay" -> {
@@ -935,21 +951,74 @@ class RenderGraph {
                 }
                 GLES30.glDepthMask(mat?.depthWrite ?: false)
 
-                faceMesh.render(
-                    viewProjectionMatrix = viewProjectionMatrix,
-                    textureId = texId,
-                    maskId = maskId,
-                    opacity = effectiveOpacity,
-                    program = materials.programFaceTexture,
-                    tintColor = mat?.color,
-                    protectEyes = mat?.protectEyes ?: true,
-                    protectLips = mat?.protectLips ?: true,
-                    protectMouthInterior = mat?.protectMouthInterior ?: true,
-                    frontFacing = faceState.isFrontCamera,
-                    faceState = faceState,
-                    blendMode = mat?.blend ?: "alpha",
-                    cull = mat?.cull ?: false
-                )
+                // Phase 4: an external glTF mesh (468 vertices) replaces the canonical surface.
+                var externalMesh: GlbLoader.GlbMesh? = null
+                val extAssetId = node.faceMeshExternalAssetId
+                if (extAssetId != null) {
+                    val extAsset = effect.assets[extAssetId]
+                    if (extAsset != null) {
+                        val currentGen = resourceOwner.contextGeneration
+                        if (loadedGlbGenerations[extAsset.id] != currentGen) {
+                            loadedGlbModels.remove(extAsset.id)
+                            loadedGlbGenerations.remove(extAsset.id)
+                        }
+                        val extModel = loadedGlbModels.getOrPut(extAsset.id) {
+                            val loaded = glbLoader.load(File(extAsset.localPath))
+                                ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
+                            trackGlbModelResources(loaded)
+                            loadedGlbGenerations[extAsset.id] = currentGen
+                            loaded
+                        }
+                        externalMesh = extModel.meshes.firstOrNull {
+                            it.cpuPositions.size / 3 == com.example.engine.pkg.UvRegistry.VERTEX_COUNT
+                        }
+                    }
+                }
+
+                if (externalMesh != null &&
+                    faceMesh.configureExternalMesh(
+                        assetKey = extAssetId!!,
+                        mesh = externalMesh,
+                        uvSet = node.faceMeshExternalUvSet,
+                        resourceOwner = resourceOwner
+                    )
+                ) {
+                    faceMesh.renderExternal(
+                        viewProjectionMatrix = viewProjectionMatrix,
+                        textureId = texId,
+                        maskId = maskId,
+                        opacity = effectiveOpacity,
+                        program = materials.programFaceTexture,
+                        tintColor = mat?.color,
+                        protectEyes = mat?.protectEyes ?: true,
+                        protectLips = mat?.protectLips ?: true,
+                        protectMouthInterior = mat?.protectMouthInterior ?: true,
+                        frontFacing = faceState.isFrontCamera,
+                        faceState = faceState,
+                        blendMode = mat?.blend ?: "alpha",
+                        cull = mat?.cull ?: false,
+                        scale = node.faceMeshExternalScale,
+                        expressionMultiplier = node.faceMeshExpressionMultiplier,
+                        viewportAspect = aspect
+                    )
+                } else {
+                    faceMesh.render(
+                        viewProjectionMatrix = viewProjectionMatrix,
+                        textureId = texId,
+                        maskId = maskId,
+                        opacity = effectiveOpacity,
+                        program = materials.programFaceTexture,
+                        tintColor = mat?.color,
+                        protectEyes = mat?.protectEyes ?: true,
+                        protectLips = mat?.protectLips ?: true,
+                        protectMouthInterior = mat?.protectMouthInterior ?: true,
+                        frontFacing = faceState.isFrontCamera,
+                        faceState = faceState,
+                        blendMode = mat?.blend ?: "alpha",
+                        cull = mat?.cull ?: false,
+                        partsMask = node.faceMeshPartsMask
+                    )
+                }
             }
             "eyeColor", "recolor" -> {
                 val rawMaskId = (node.faceMeshRegion ?: "iris").removePrefix("\$mask:").trim()

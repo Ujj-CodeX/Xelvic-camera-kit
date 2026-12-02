@@ -61,7 +61,7 @@ data class CompiledNode(
     val spriteHeightFW: Float = 0.5f,
     val spritePivot: FloatArray = floatArrayOf(0.5f, 0.5f),
     val modelAssetId: String? = null,
-    val occluderShape: String? = null, // "faceMesh", "ellipsoid", "box"
+    val occluderShape: String? = null, // "faceMesh", "ellipsoid", "box", "noseBridge", "customMesh"
     val pushBackFW: Float = 0.015f,
     val radiiFW: FloatArray? = null,
     val occluderSegments: IntArray? = null,
@@ -86,7 +86,33 @@ data class CompiledNode(
     val particleTwinkleSpeed: Float = 0f,
     val particleScaleMin: Float = 0.65f,
     val particleScaleMax: Float = 1.15f,
-    val particleSeed: Int = 0
+    val particleSeed: Int = 0,
+    // ---- Phase 1 (2D Face Image parity) sprite controls. All default to the historical
+    // behaviour so packages that do not set them compile and render identically. ----
+    /** Texture stretch mode: see [ALLOWED_STRETCH_MODES]. Default [STRETCH_STRETCH]. */
+    val spriteStretch: String = STRETCH_STRETCH,
+    /** Mirror the sprite's U axis (image left/right flip). */
+    val spriteFlipH: Boolean = false,
+    /** Mirror the sprite's V axis (image top/bottom flip). */
+    val spriteFlipV: Boolean = false,
+    /**
+     * Snap "Align to Camera" for the 2D Face Image: [ALIGN_OFF] (default, follows the head via
+     * [rotationFollow]), [ALIGN_FULL] (screen-facing spherical billboard) or [ALIGN_Y_AXIS]
+     * (cylindrical billboard: only the head's yaw about the camera Y axis is kept).
+     */
+    val alignToCamera: String = ALIGN_OFF,
+    // ---- Phase 4 faceMesh geometry controls. Defaults preserve the historical full 468 mesh;
+    // a package that opts into `parts` gets Snap's Face + Eye Corner default. ----
+    /** Bitmask of enabled geometry parts; see [FACE_MESH_PART_FACE] etc. */
+    val faceMeshPartsMask: Int = FACE_MESH_PARTS_ALL,
+    /** Optional external glTF mesh asset mapped 1:1 onto the 468 landmarks. */
+    val faceMeshExternalAssetId: String? = null,
+    /** Uniform scale applied to the external mesh around the face origin. */
+    val faceMeshExternalScale: Float = 1f,
+    /** Which external-mesh TEXCOORD set supplies the Face Mesh map UV (0..3). */
+    val faceMeshExternalUvSet: Int = 0,
+    /** Multiplier applied to expression-driven attenuation (jaw/eye) for the external mesh. */
+    val faceMeshExpressionMultiplier: Float = 1f
 ) {
     companion object {
         const val ROTATION_FOLLOW_FULL = "full"
@@ -104,6 +130,115 @@ data class CompiledNode(
          */
         val ALLOWED_ROTATION_FOLLOW_VALUES: Set<String> =
             linkedSetOf(ROTATION_FOLLOW_FULL, ROTATION_FOLLOW_ROLL, ROTATION_FOLLOW_NONE)
+
+        // ---- Phase 1 texture stretch modes ----
+        /** Fill the `widthFW × heightFW` box exactly, ignoring texture aspect (historical). */
+        const val STRETCH_STRETCH = "stretch"
+        /** Preserve aspect and fit entirely inside the box (letterbox/pillarbox). */
+        const val STRETCH_FIT = "fit"
+        /** Alias of [STRETCH_FIT], matching the overlay/`fit` vocabulary already in packages. */
+        const val STRETCH_CONTAIN = "contain"
+        /** Preserve aspect and fill the box, cropping the overflowing axis with a symmetric UV window. */
+        const val STRETCH_COVER = "cover"
+        /** Preserve aspect and repeat the texture across the box (one tile tall). */
+        const val STRETCH_TILE = "tile"
+
+        val ALLOWED_STRETCH_MODES: Set<String> =
+            linkedSetOf(STRETCH_STRETCH, STRETCH_FIT, STRETCH_CONTAIN, STRETCH_COVER, STRETCH_TILE)
+
+        // ---- Phase 1 Align to Camera (billboard) ----
+        /** Follow the head pose normally via [rotationFollow] (default; historical behaviour). */
+        const val ALIGN_OFF = "off"
+        /** Spherical billboard: the quad is screen-facing, position still tracks the head. */
+        const val ALIGN_FULL = "full"
+        /** Cylindrical billboard: only the head's yaw about the camera Y axis is applied. */
+        const val ALIGN_Y_AXIS = "yAxis"
+
+        val ALLOWED_ALIGN_TO_CAMERA_VALUES: Set<String> =
+            linkedSetOf(ALIGN_OFF, ALIGN_FULL, ALIGN_Y_AXIS)
+
+        // ---- Phase 3 occluder shapes ----
+        const val OCCLUDER_FACE_MESH = "faceMesh"
+        const val OCCLUDER_ELLIPSOID = "ellipsoid"
+        const val OCCLUDER_BOX = "box"
+        /** Dedicated nose-bridge box anchored to `nose_bridge` (Phase 3). */
+        const val OCCLUDER_NOSE_BRIDGE = "noseBridge"
+        /** Asset-backed glTF occluder mesh using the `occluder@1` material template (Phase 3). */
+        const val OCCLUDER_CUSTOM_MESH = "customMesh"
+
+        val ALLOWED_OCCLUDER_SHAPES: Set<String> = linkedSetOf(
+            OCCLUDER_FACE_MESH,
+            OCCLUDER_ELLIPSOID,
+            OCCLUDER_BOX,
+            OCCLUDER_NOSE_BRIDGE,
+            OCCLUDER_CUSTOM_MESH
+        )
+
+        // ---- Phase 4 faceMesh geometry parts ----
+        const val FACE_MESH_PART_FACE = 1
+        const val FACE_MESH_PART_EYE = 2
+        const val FACE_MESH_PART_EYE_CORNER = 4
+        const val FACE_MESH_PART_MOUTH = 8
+        /** All four canonical-mesh parts (historical full-mesh rendering). */
+        const val FACE_MESH_PARTS_ALL = 15
+        /** Snap's default when a `parts` object is present: Face + Eye Corner. */
+        const val FACE_MESH_PARTS_SNAP_DEFAULT = 5
+        /** Part keys accepted in a manifest's `parts` / `geometry` object. */
+        val FACE_MESH_PART_KEYS: Map<String, Int> = linkedMapOf(
+            "face" to FACE_MESH_PART_FACE,
+            "eye" to FACE_MESH_PART_EYE,
+            "eyecorner" to FACE_MESH_PART_EYE_CORNER,
+            "eye_corner" to FACE_MESH_PART_EYE_CORNER,
+            "mouth" to FACE_MESH_PART_MOUTH
+        )
+
+        /**
+         * Phase 4 data prerequisite: the pinned topology is the 468-vertex MediaPipe mesh only.
+         * Skull/Ear geometry and UV1 need an extended topology asset that is not bundled, so
+         * requesting those toggles fails closed with a named error rather than silently no-op.
+         */
+        const val FACE_MESH_EXTENDED_TOPOLOGY_AVAILABLE = false
+
+        /**
+         * Named pivot presets mapped onto the existing continuous `[0..1]²` `spritePivot` value.
+         *
+         * The engine's pivot convention is: the point of the quad given by `(p, q)` is placed at
+         * the anchor, where the sampled image coordinate at the anchor is `(u, v) = (p, 1 - q)`.
+         * The presets below are therefore the numeric values that land the *named* image corner on
+         * the anchor (proved empirically by `Phase1FaceImageParityUnitTest`).
+         */
+        val PIVOT_PRESETS: Map<String, FloatArray> = linkedMapOf(
+            "top_left" to floatArrayOf(0f, 1f),
+            "top_center" to floatArrayOf(0.5f, 1f),
+            "top_right" to floatArrayOf(1f, 1f),
+            "center_left" to floatArrayOf(0f, 0.5f),
+            "center" to floatArrayOf(0.5f, 0.5f),
+            "center_right" to floatArrayOf(1f, 0.5f),
+            "bottom_left" to floatArrayOf(0f, 0f),
+            "bottom_center" to floatArrayOf(0.5f, 0f),
+            "bottom_right" to floatArrayOf(1f, 0f)
+        )
+
+        /**
+         * Resolves a pivot preset name (case/`-`/`_`/space-insensitive) to a clone of its numeric
+         * pivot, or `null` when the name is unknown.
+         */
+        fun pivotForPreset(name: String): FloatArray? {
+            val key = name.trim().lowercase().replace('-', '_').replace(' ', '_')
+            val normalized = when (key) {
+                "middle" -> "center"
+                "topleft" -> "top_left"
+                "topcenter" -> "top_center"
+                "topright" -> "top_right"
+                "centerleft", "middle_left" -> "center_left"
+                "centerright", "middle_right" -> "center_right"
+                "bottomleft" -> "bottom_left"
+                "bottomcenter" -> "bottom_center"
+                "bottomright" -> "bottom_right"
+                else -> key
+            }
+            return PIVOT_PRESETS[normalized]?.clone()
+        }
     }
 }
 
@@ -143,8 +278,16 @@ data class CompiledAsset(
     val type: String, // "image", "model", "mask", "lut"
     val localPath: String,
     val sha256: String,
-    val bytes: Long
-)
+    val bytes: Long,
+    /** Intrinsic pixel width read from the image header at compile time (0 when unknown). */
+    val width: Int = 0,
+    /** Intrinsic pixel height read from the image header at compile time (0 when unknown). */
+    val height: Int = 0
+) {
+    /** Intrinsic texture aspect ratio (`width / height`), or 1 when either dimension is unknown. */
+    val aspectRatio: Float
+        get() = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 1f
+}
 
 data class CompiledLighting(
     val space: String = "camera",

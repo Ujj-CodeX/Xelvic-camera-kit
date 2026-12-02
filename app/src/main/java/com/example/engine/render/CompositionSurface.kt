@@ -830,7 +830,7 @@ class SingleSceneCompositionSurface(
             )
             if (sceneDepthRbo != 0) {
                 GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, sceneDepthRbo)
-                GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT24, w, h)
+                GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GlDepthFormat.INTERNAL_FORMAT, w, h)
                 GLES30.glFramebufferRenderbuffer(
                     GLES30.GL_FRAMEBUFFER,
                     GLES30.GL_DEPTH_ATTACHMENT,

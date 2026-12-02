@@ -31,6 +31,15 @@ object UvRegistry {
     const val UV_LAYOUT_ID = TOPOLOGY_ID
     const val SNAPSHOT_TOPOLOGY_478_ID = "canonical_478_v1"
 
+    /**
+     * Phase 4 topology versioning. The pinned/bundled topology is the 468-face-only layout above.
+     * A future 468+skull+ears extension gets a distinct id and its own pinned SHA so the two
+     * layouts can never be confused; the geometry asset for it is **not bundled** in this repo.
+     */
+    const val TOPOLOGY_ID_FACE_ONLY = TOPOLOGY_ID
+    const val TOPOLOGY_ID_FACE_SKULL_EARS = "mediapipe_canonical_468_skull_ears_v1"
+    const val EXTENDED_TOPOLOGY_AVAILABLE = false
+
     // Landmark counts are defined once in FaceLandmarkContract (Phase 0 contract lock) and
     // re-exported here for the mesh/topology consumers that already reference UvRegistry.
     const val VERTEX_COUNT = com.example.engine.perception.FaceLandmarkContract.FACE_MESH_LANDMARK_COUNT

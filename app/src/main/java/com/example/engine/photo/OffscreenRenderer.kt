@@ -26,7 +26,9 @@ import android.util.Log
 import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.GlbLoader
+import com.example.engine.render.GlDepthFormat
 import com.example.engine.render.RenderGraph
+import com.example.engine.render.SpriteRenderer
 import com.example.engine.scene.CompiledEffect
 import com.example.engine.scene.CompiledMaterial
 import com.example.engine.scene.CompiledNode
@@ -38,6 +40,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -49,7 +52,7 @@ import kotlin.math.roundToInt
  * - Defines and tests EGL context sharing (`sharedContext: EGLContext`), falling back cleanly to an
  *   isolated owned EGLContext if the driver rejects sharing or if no preview context is supplied.
  * - Preserves strict GL-thread/resource ownership rules via `renderGraph.resourceOwner.bindGlThread()`.
- * - Renders the evaluated `CompiledEffect` offscreen into a bound FBO (`GL_RGBA` + `GL_DEPTH_COMPONENT16`)
+ * - Renders the evaluated `CompiledEffect` offscreen into a bound FBO (`GL_RGBA` + `GL_DEPTH_COMPONENT24`)
  *   and composites the result over the full-resolution photograph.
  * - Provides a documented, deterministic CPU fallback (`renderCpuFallback`) for simple sprite effects
  *   or incompatible/headless devices that uses the exact same `SceneEvaluator` world matrices,
@@ -384,7 +387,7 @@ class OffscreenRenderer {
             )
 
             GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, fboDepthRboId)
-            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, width, height)
+            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GlDepthFormat.INTERNAL_FORMAT, width, height)
             GLES30.glFramebufferRenderbuffer(
                 GLES30.GL_FRAMEBUFFER,
                 GLES30.GL_DEPTH_ATTACHMENT,
@@ -941,16 +944,22 @@ class OffscreenRenderer {
         isFrontCamera: Boolean,
         maxTexSize: Int
     ): Long {
-        // Project local quad center (0, 0, 0, 1) and half-extents (-0.5..+0.5 in local quad space)
-        val centerScreen = projectLocalPointToScreen(nodeMvp, 0f, 0f, 0f, width, height) ?: return -1L
-        val rightEdge = projectLocalPointToScreen(nodeMvp, 0.5f, 0f, 0f, width, height) ?: centerScreen
-        val topEdge = projectLocalPointToScreen(nodeMvp, 0f, 0.5f, 0f, width, height) ?: centerScreen
+        // Project the four quad edges through the node MVP. SceneEvaluator folds the pivot offset
+        // into the local translation, so the projected local origin is the *quad centre*, not the
+        // anchor; deriving the rect from the projected edges keeps the drawn rect aligned with the
+        // GL quad for every pivot and is symmetric under perspective/rotation. With the default
+        // centre pivot these reduce to the old centre = origin, halfW = |right - origin| values.
+        val pivotScreen = projectLocalPointToScreen(nodeMvp, 0f, 0f, 0f, width, height) ?: return -1L
+        val leftEdge = projectLocalPointToScreen(nodeMvp, -0.5f, 0f, 0f, width, height) ?: pivotScreen
+        val rightEdge = projectLocalPointToScreen(nodeMvp, 0.5f, 0f, 0f, width, height) ?: pivotScreen
+        val topEdge = projectLocalPointToScreen(nodeMvp, 0f, 0.5f, 0f, width, height) ?: pivotScreen
+        val bottomEdge = projectLocalPointToScreen(nodeMvp, 0f, -0.5f, 0f, width, height) ?: pivotScreen
 
-        val halfW = max(12f, hypot(rightEdge[0] - centerScreen[0], rightEdge[1] - centerScreen[1]))
-        val halfH = max(12f, hypot(topEdge[0] - centerScreen[0], topEdge[1] - centerScreen[1]))
+        val centerScreenX = (leftEdge[0] + rightEdge[0]) * 0.5f
+        val centerScreenY = (topEdge[1] + bottomEdge[1]) * 0.5f
+        val halfW = max(12f, hypot(rightEdge[0] - leftEdge[0], rightEdge[1] - leftEdge[1]) * 0.5f)
+        val halfH = max(12f, hypot(topEdge[0] - bottomEdge[0], topEdge[1] - bottomEdge[1]) * 0.5f)
 
-        val dx = rightEdge[0] - centerScreen[0]
-        val dy = rightEdge[1] - centerScreen[1]
         val m00 = evaluator.worldMatrices[worldOffset + 0]
         val m01 = evaluator.worldMatrices[worldOffset + 1]
         val worldRollDeg = Math.toDegrees(atan2(m01.toDouble(), m00.toDouble())).toFloat()
@@ -982,6 +991,23 @@ class OffscreenRenderer {
         val instanceCount = node.particleCount.coerceIn(1, 32)
         val pState = FloatArray(5)
         val uvRect = FloatArray(4)
+        val uvWindow = FloatArray(4)
+        // Phase 1 layout uses the intrinsic asset dimensions (same source as SceneEvaluator) so the
+        // CPU and GL paths resolve identical fit/cover/tile geometry. Flip is applied at draw time
+        // (canvas mirror / mirrored sampling) so the UV window stays positive for srcRect math.
+        val spriteLayout = com.example.engine.render.SpriteRenderer.computeSpriteLayout(
+            stretchMode = node.spriteStretch,
+            boxWidthFW = node.spriteWidthFW,
+            boxHeightFW = node.spriteHeightFW,
+            texWidth = asset?.width?.takeIf { it > 0 } ?: (spriteBmp?.width ?: 0),
+            texHeight = asset?.height?.takeIf { it > 0 } ?: (spriteBmp?.height ?: 0),
+            flipH = false,
+            flipV = false
+        )
+        val tileMode = node.spriteStretch.trim()
+            .equals(com.example.engine.scene.CompiledNode.STRETCH_TILE, ignoreCase = true)
+        val forceRasterBlend = blendMode.equals("overlay", ignoreCase = true) ||
+            blendMode.equals("softlight", ignoreCase = true)
 
         for (pIdx in 0 until instanceCount) {
             com.example.engine.render.SpriteRenderer.evaluateParticleInstance(node, pIdx, renderTimeSec, pState)
@@ -1006,9 +1032,14 @@ class OffscreenRenderer {
                 texWidth = spriteBmp?.width ?: 0,
                 texHeight = spriteBmp?.height ?: 0
             )
+            com.example.engine.render.SpriteRenderer.composeSpriteUvWindow(uvRect, spriteLayout, uvWindow)
+            // A single tile wider than the box is centre-cropped by the GL UV window; only repeat
+            // when the window really spans more than one tile. Flip negates the scale, so compare
+            // magnitudes.
+            val tileRepeat = tileMode && abs(uvWindow[2]) > 1.0001f
 
-            val instCx = centerScreen[0] + pDx * halfW * 2f
-            val instCy = centerScreen[1] - pDy * halfH * 2f
+            val instCx = centerScreenX + pDx * halfW * 2f
+            val instCy = centerScreenY - pDy * halfH * 2f
             val instHalfW = (halfW * pScale).coerceAtLeast(4f)
             val instHalfH = (halfH * pScale).coerceAtLeast(4f)
             val dstRect = RectF(
@@ -1035,33 +1066,61 @@ class OffscreenRenderer {
             val beforePixel = outputBmp.getPixel(probeX, probeY)
 
             val srcRect = if (spriteBmp != null && spriteBmp.width > 0 && spriteBmp.height > 0) {
-                val sLeft = (uvRect[0] * spriteBmp.width).roundToInt().coerceIn(0, spriteBmp.width - 1)
-                val sTop = (uvRect[1] * spriteBmp.height).roundToInt().coerceIn(0, spriteBmp.height - 1)
-                val sRight = ((uvRect[0] + uvRect[2]) * spriteBmp.width).roundToInt().coerceIn(sLeft + 1, spriteBmp.width)
-                val sBottom = ((uvRect[1] + uvRect[3]) * spriteBmp.height).roundToInt().coerceIn(sTop + 1, spriteBmp.height)
+                val u0 = uvWindow[0]
+                val v0 = uvWindow[1]
+                val u1 = u0 + uvWindow[2]
+                val v1 = v0 + uvWindow[3]
+                val sLeft = (minOf(u0, u1) * spriteBmp.width).roundToInt().coerceIn(0, spriteBmp.width - 1)
+                val sTop = (minOf(v0, v1) * spriteBmp.height).roundToInt().coerceIn(0, spriteBmp.height - 1)
+                val sRight = (maxOf(u0, u1) * spriteBmp.width).roundToInt().coerceIn(sLeft + 1, spriteBmp.width)
+                val sBottom = (maxOf(v0, v1) * spriteBmp.height).roundToInt().coerceIn(sTop + 1, spriteBmp.height)
                 Rect(sLeft, sTop, sRight, sBottom)
             } else {
                 null
             }
 
             canvas.save()
-            if (abs(screenRollDeg) > 0.05f && dx.isFinite() && dy.isFinite()) {
+            if (abs(screenRollDeg) > 0.05f && screenRollDeg.isFinite()) {
                 canvas.rotate(screenRollDeg, instCx, instCy)
             }
-            if (spriteBmp != null) {
-                canvas.drawBitmap(spriteBmp, srcRect, dstRect, paint)
-            } else {
-                paint.style = Paint.Style.FILL
-                val fillR = if (!hasExplicitColor && tintR == 255) 245 else tintR
-                val fillG = if (!hasExplicitColor && tintG == 255) 205 else tintG
-                val fillB = if (!hasExplicitColor && tintB == 255) 65 else tintB
-                paint.color = Color.argb(effectiveAlpha, fillR, fillG, fillB)
-                canvas.drawOval(dstRect, paint)
+            if (node.spriteFlipH || node.spriteFlipV) {
+                // Mirror the drawn sprite about its centre (equivalent to the GL UV flip).
+                canvas.scale(
+                    if (node.spriteFlipH) -1f else 1f,
+                    if (node.spriteFlipV) -1f else 1f,
+                    instCx,
+                    instCy
+                )
+            }
+            if (!forceRasterBlend) {
+                if (spriteBmp != null) {
+                    if (tileRepeat) {
+                        // One tile tall, repeated horizontally at the texture's aspect.
+                        val shader = BitmapShader(spriteBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                        val tileHeightPx = (dstRect.bottom - dstRect.top).coerceAtLeast(1f)
+                        val k = tileHeightPx / spriteBmp.height.toFloat()
+                        shader.setLocalMatrix(AndroidMatrix().apply { setScale(k, k) })
+                        paint.shader = shader
+                        canvas.drawRect(dstRect, paint)
+                    } else {
+                        canvas.drawBitmap(spriteBmp, srcRect, dstRect, paint)
+                    }
+                } else {
+                    paint.style = Paint.Style.FILL
+                    val fillR = if (!hasExplicitColor && tintR == 255) 245 else tintR
+                    val fillG = if (!hasExplicitColor && tintG == 255) 205 else tintG
+                    val fillB = if (!hasExplicitColor && tintB == 255) 65 else tintB
+                    paint.color = Color.argb(effectiveAlpha, fillR, fillG, fillB)
+                    canvas.drawOval(dstRect, paint)
+                }
             }
             canvas.restore()
 
-            // If running on a headless JVM stub where Canvas is a no-op, rasterize into outputBmp directly
-            if (outputBmp.getPixel(probeX, probeY) == beforePixel && effectiveAlpha > 4) {
+            // Overlay/SoftLight are composited by the exact-equation rasterizer (matching the GL
+            // approximation) rather than Canvas PorterDuff, so both backends agree. Also used when
+            // the Canvas is a headless no-op stub.
+            val canvasWrote = outputBmp.getPixel(probeX, probeY) != beforePixel
+            if ((forceRasterBlend || !canvasWrote) && effectiveAlpha > 4) {
                 val fallbackColor = Color.argb(
                     effectiveAlpha,
                     if (!hasExplicitColor && tintR == 255 && tintG == 255 && tintB == 255) 245 else tintR,
@@ -1074,11 +1133,14 @@ class OffscreenRenderer {
                     spriteBmp = spriteBmp,
                     fallbackColor = fallbackColor,
                     effectiveAlpha = effectiveAlpha,
-                    uvRect4 = uvRect,
+                    uvRect4 = uvWindow,
                     tintR = tintR,
                     tintG = tintG,
                     tintB = tintB,
-                    blendMode = blendMode
+                    blendMode = blendMode,
+                    flipH = node.spriteFlipH,
+                    flipV = node.spriteFlipV,
+                    tileMode = tileRepeat
                 )
             }
         }
@@ -1170,7 +1232,17 @@ class OffscreenRenderer {
         val scratchBlendedRgb = FloatArray(3)
 
         val triCount = tris.size / 3
+        // Phase 4: honor the node's Face/Eye/EyeCorner/Mouth selection in the CPU still path.
+        val partsMask = node.faceMeshPartsMask
+        val partsPartition =
+            if (partsMask == com.example.engine.render.FaceMeshParts.ALL) null
+            else com.example.engine.render.FaceMeshParts.defaultPartition
         for (t in 0 until triCount) {
+            if (partsPartition != null &&
+                !com.example.engine.render.FaceMeshParts.triangleEnabled(t, partsMask, partsPartition)
+            ) {
+                continue
+            }
             val i0 = tris[t * 3].toInt() and 0xFFFF
             val i1 = tris[t * 3 + 1].toInt() and 0xFFFF
             val i2 = tris[t * 3 + 2].toInt() and 0xFFFF
@@ -1666,7 +1738,10 @@ class OffscreenRenderer {
         tintR: Int = 255,
         tintG: Int = 255,
         tintB: Int = 255,
-        blendMode: String = "alpha"
+        blendMode: String = "alpha",
+        flipH: Boolean = false,
+        flipV: Boolean = false,
+        tileMode: Boolean = false
     ) {
         val w = target.width
         val h = target.height
@@ -1682,11 +1757,16 @@ class OffscreenRenderer {
         val fbVScale = uvRect4?.getOrElse(3) { 1f } ?: 1f
 
         for (y in yStart..yEnd) {
-            val localV = (y - yStart).toFloat() / rh.toFloat()
-            val v = (fbV0 + localV * fbVScale).coerceIn(0f, 1f)
+            var localV = (y - yStart).toFloat() / rh.toFloat()
+            if (flipV) localV = 1f - localV
+            var v = fbV0 + localV * fbVScale
+            if (tileMode) v -= floor(v) else v = v.coerceIn(0f, 1f)
             for (x in xStart..xEnd) {
-                val localU = (x - xStart).toFloat() / rw.toFloat()
-                val u = (fbU0 + localU * fbUScale).coerceIn(0f, 1f)
+                var localU = (x - xStart).toFloat() / rw.toFloat()
+                if (flipH) localU = 1f - localU
+                var u = fbU0 + localU * fbUScale
+                // Tile repeats (GL_REPEAT); everything else clamps like the default wrap.
+                if (tileMode) u -= floor(u) else u = u.coerceIn(0f, 1f)
                 val srcColor: Int
                 if (spriteBmp != null && spriteBmp.width > 0 && spriteBmp.height > 0) {
                     val sx = (u * spriteBmp.width.toFloat()).toInt().coerceIn(0, spriteBmp.width - 1)
@@ -1731,6 +1811,43 @@ class OffscreenRenderer {
         val srcR = Color.red(srcColor)
         val srcG = Color.green(srcColor)
         val srcB = Color.blue(srcColor)
+
+        // Overlay/SoftLight use GL ES fixed-function approximations that the sprite GL path also
+        // uses (`SpriteRenderer.glBlendModeFor`). Evaluate the same equations here so the CPU
+        // fallback and the GPU agree; a bit-exact Overlay/SoftLight needs destination sampling and
+        // is out of Phase 1 scope.
+        when (blendMode.lowercase()) {
+            "overlay" -> {
+                val a = srcA / 255f
+                val outR = (SpriteRenderer.blendOverlay(srcR / 255f, dstR / 255f, a) * 255f).roundToInt()
+                val outG = (SpriteRenderer.blendOverlay(srcG / 255f, dstG / 255f, a) * 255f).roundToInt()
+                val outB = (SpriteRenderer.blendOverlay(srcB / 255f, dstB / 255f, a) * 255f).roundToInt()
+                val outA = (a * a + (Color.alpha(dstColor) / 255f) * (1f - a)) * 255f
+                target.setPixel(
+                    x, y,
+                    Color.argb(
+                        outA.roundToInt().coerceIn(0, 255),
+                        outR.coerceIn(0, 255), outG.coerceIn(0, 255), outB.coerceIn(0, 255)
+                    )
+                )
+                return
+            }
+            "softlight" -> {
+                val a = srcA / 255f
+                val outR = (SpriteRenderer.blendSoftLight(srcR / 255f, dstR / 255f, a) * 255f).roundToInt()
+                val outG = (SpriteRenderer.blendSoftLight(srcG / 255f, dstG / 255f, a) * 255f).roundToInt()
+                val outB = (SpriteRenderer.blendSoftLight(srcB / 255f, dstB / 255f, a) * 255f).roundToInt()
+                val outA = ((Color.alpha(dstColor) / 255f) * (1f + a)) * 255f
+                target.setPixel(
+                    x, y,
+                    Color.argb(
+                        outA.roundToInt().coerceIn(0, 255),
+                        outR.coerceIn(0, 255), outG.coerceIn(0, 255), outB.coerceIn(0, 255)
+                    )
+                )
+                return
+            }
+        }
 
         val (blendR, blendG, blendB) = when (blendMode.lowercase()) {
             "additive", "add" -> Triple(

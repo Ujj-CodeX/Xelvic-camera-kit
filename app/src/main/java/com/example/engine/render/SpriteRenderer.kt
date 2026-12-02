@@ -36,6 +36,57 @@ class SpriteRenderer {
         val isMirroredHorizontally: Boolean = false
     )
 
+    /**
+     * Resolved Phase 1 sprite layout for one node.
+     *
+     * - [sizeScaleX]/[sizeScaleY] multiply the node's `widthFW × heightFW` box in
+     *   [com.example.engine.scene.SceneEvaluator]; only `fit`/`contain` change the geometry
+     *   (they shrink one axis). `cover` and `tile` keep the declared box.
+     * - `u0/v0/uScale/vScale` is the UV window over the sprite's own `[0..1]` UV space:
+     *   cover crops symmetrically, tile repeats (`uScale > 1`), and a flip is a negative scale
+     *   with the offset shifted to the far edge.
+     *
+     * All other modes (notably the default `stretch`) return `1, 1` and an untransformed window,
+     * so packages that do not opt in are bit-identical to the Phase 0 baseline.
+     */
+    data class SpriteLayout(
+        val sizeScaleX: Float,
+        val sizeScaleY: Float,
+        val u0: Float,
+        val v0: Float,
+        val uScale: Float,
+        val vScale: Float
+    )
+
+    /**
+     * Allocation-free output for [computeSpriteLayoutInto] (frame-loop callers reuse one instance).
+     */
+    class SpriteLayoutOut {
+        var sizeScaleX: Float = 1f
+        var sizeScaleY: Float = 1f
+        var u0: Float = 0f
+        var v0: Float = 0f
+        var uScale: Float = 1f
+        var vScale: Float = 1f
+
+        fun toLayout(): SpriteLayout = SpriteLayout(sizeScaleX, sizeScaleY, u0, v0, uScale, vScale)
+    }
+
+    /**
+     * Fixed-function blend state for one named sprite blend mode. Exposed as a pure value so the
+     * mapping is unit-testable without a GL context.
+     *
+     * GL ES 3.0 fixed-function blending cannot express Overlay or SoftLight (both need per-channel
+     * destination reads). The two new modes therefore use the closest fixed-function equations,
+     * documented on [glBlendModeFor]; the offscreen CPU path mirrors those exact equations so the
+     * two backends agree. The `faceTexture@1` shader continues to implement the true W3C formulas.
+     */
+    data class GlBlendMode(
+        val enabled: Boolean,
+        val srcFactor: Int,
+        val dstFactor: Int
+    )
+
     companion object {
         const val SAFE_AREA_VERTICAL_INSET_FRACTION = 0.05f
         const val SAFE_AREA_HORIZONTAL_INSET_FRACTION = 0.03f
@@ -208,6 +259,202 @@ class SpriteRenderer {
         }
 
         /**
+         * Resolves the Phase 1 stretch/flip layout for a sprite node.
+         *
+         * [boxWidthFW]/[boxHeightFW] are the node's declared `widthFW × heightFW`; [texWidth]/
+         * [texHeight] are the intrinsic texture dimensions (`0` when unknown). Because
+         * [com.example.engine.scene.SceneEvaluator] and both draw paths call this one function, the
+         * geometry and the UV window can never disagree between live GL, still GL and the CPU
+         * fallback.
+         *
+         * Modes:
+         * - `stretch` (default) — exact box, texture aspect ignored (historical behaviour).
+         * - `fit` / `contain` — the box shrinks uniformly to fit entirely inside it.
+         * - `cover` — the box keeps its declared size and the overflowing axis of the texture is
+         *   cropped symmetrically through the UV window (scaling the geometry *and* cropping the
+         *   UVs would apply the correction twice and stretch the image).
+         * - `tile` — the box keeps its declared size; one tile tall, repeated horizontally at the
+         *   texture's aspect.
+         *
+         * A flip mirrors the resolved UV window (negative scale) rather than the geometry, so it is
+         * independent of the stretch mode and needs no texture dimensions.
+         */
+        @JvmOverloads
+        fun computeSpriteLayout(
+            stretchMode: String?,
+            boxWidthFW: Float,
+            boxHeightFW: Float,
+            texWidth: Int,
+            texHeight: Int,
+            flipH: Boolean = false,
+            flipV: Boolean = false
+        ): SpriteLayout {
+            val out = SpriteLayoutOut()
+            computeSpriteLayoutInto(out, stretchMode, boxWidthFW, boxHeightFW, texWidth, texHeight, flipH, flipV)
+            return out.toLayout()
+        }
+
+        /** Allocation-free form of [computeSpriteLayout] for the per-frame paths. */
+        @JvmOverloads
+        fun computeSpriteLayoutInto(
+            out: SpriteLayoutOut,
+            stretchMode: String?,
+            boxWidthFW: Float,
+            boxHeightFW: Float,
+            texWidth: Int,
+            texHeight: Int,
+            flipH: Boolean = false,
+            flipV: Boolean = false
+        ) {
+            var scaleX = 1f
+            var scaleY = 1f
+            var u0 = 0f
+            var v0 = 0f
+            var uScale = 1f
+            var vScale = 1f
+
+            val mode = stretchMode?.trim()?.lowercase() ?: CompiledNode.STRETCH_STRETCH
+            val hasTex = texWidth > 0 && texHeight > 0
+            val boxW = boxWidthFW.coerceAtLeast(1e-5f)
+            val boxH = boxHeightFW.coerceAtLeast(1e-5f)
+
+            if (hasTex) {
+                val texAspect = texWidth.toFloat() / texHeight.toFloat()
+                val boxAspect = boxW / boxH
+                when (mode) {
+                    CompiledNode.STRETCH_FIT, CompiledNode.STRETCH_CONTAIN -> {
+                        if (boxAspect > texAspect) {
+                            // Box wider than the image: height-limited.
+                            scaleX = texAspect / boxAspect
+                        } else {
+                            // Box taller than the image: width-limited.
+                            scaleY = boxAspect / texAspect
+                        }
+                    }
+                    CompiledNode.STRETCH_COVER -> {
+                        // Keep the declared box and crop the texture through the UV window. Scaling
+                        // the quad *and* narrowing the UV window would stretch the visible crop.
+                        if (texAspect > boxAspect) {
+                            // Image wider than the box: crop U symmetrically.
+                            uScale = (boxAspect / texAspect).coerceIn(1e-5f, 1f)
+                            u0 = (1f - uScale) * 0.5f
+                        } else {
+                            // Image taller than the box: crop V symmetrically.
+                            vScale = (texAspect / boxAspect).coerceIn(1e-5f, 1f)
+                            v0 = (1f - vScale) * 0.5f
+                        }
+                    }
+                    CompiledNode.STRETCH_TILE -> {
+                        // One tile tall: cell width = boxH * texAspect. Repeat horizontally to fill.
+                        val repeatU = boxAspect / texAspect
+                        if (repeatU < 1f) {
+                            // A single tile is wider than the box: show its centre, like cover.
+                            uScale = repeatU.coerceIn(1e-5f, 1f)
+                            u0 = (1f - uScale) * 0.5f
+                        } else {
+                            uScale = repeatU
+                            u0 = 0f
+                        }
+                    }
+                    else -> Unit // stretch / unknown: exact box, full UV window.
+                }
+            }
+
+            if (flipH) {
+                u0 += uScale
+                uScale = -uScale
+            }
+            if (flipV) {
+                v0 += vScale
+                vScale = -vScale
+            }
+            out.sizeScaleX = scaleX
+            out.sizeScaleY = scaleY
+            out.u0 = u0
+            out.v0 = v0
+            out.uScale = uScale
+            out.vScale = vScale
+        }
+
+        /**
+         * Composes a sprite [SpriteLayout] UV window with the active flipbook cell.
+         *
+         * `out[0..1]` is the cell-relative offset, `out[2..3]` the signed (flippable, tileable)
+         * scale. The unlit shader evaluates `uv = uUvRect.xy + aTexCoord * uUvRect.zw`, so a
+         * negative scale mirrors and a scale > 1 repeats (with `GL_REPEAT` set for tile).
+         */
+        @JvmOverloads
+        fun composeSpriteUvWindow(
+            flipbookRect4: FloatArray,
+            layout: SpriteLayout,
+            outRect4: FloatArray = FloatArray(4)
+        ): FloatArray {
+            outRect4[0] = flipbookRect4[0] + layout.u0 * flipbookRect4[2]
+            outRect4[1] = flipbookRect4[1] + layout.v0 * flipbookRect4[3]
+            outRect4[2] = layout.uScale * flipbookRect4[2]
+            outRect4[3] = layout.vScale * flipbookRect4[3]
+            return outRect4
+        }
+
+        /** Allocation-free [composeSpriteUvWindow] for the per-frame paths. */
+        fun composeSpriteUvWindow(
+            flipbookRect4: FloatArray,
+            layout: SpriteLayoutOut,
+            outRect4: FloatArray
+        ): FloatArray {
+            outRect4[0] = flipbookRect4[0] + layout.u0 * flipbookRect4[2]
+            outRect4[1] = flipbookRect4[1] + layout.v0 * flipbookRect4[3]
+            outRect4[2] = layout.uScale * flipbookRect4[2]
+            outRect4[3] = layout.vScale * flipbookRect4[3]
+            return outRect4
+        }
+
+        /**
+         * Pure mapping of a sprite blend-mode name to fixed-function GL state.
+         *
+         * Exactly expressible: alpha, opaque, additive, screen, multiply.
+         * Approximations (documented, mirrored by the CPU path):
+         * - `overlay`  -> `(GL_SRC_COLOR, GL_ONE_MINUS_SRC_ALPHA)`:
+         *   `out = src² + dst·(1−α)` (with premultiplied `src`), i.e. a squared-source overlay.
+         * - `softLight` -> `(GL_DST_COLOR, GL_ONE)`:
+         *   `out = dst·(1 + src)` (with premultiplied `src`), i.e. an additive-multiply soft light.
+         * A bit-exact Overlay/SoftLight needs a destination-sampling pass, which is out of Phase 1
+         * scope; see `docs/phase1_face_image_parity.md`.
+         */
+        fun glBlendModeFor(blendMode: String?): GlBlendMode {
+            return when (blendMode?.lowercase()) {
+                "opaque" -> GlBlendMode(enabled = false, srcFactor = GLES30.GL_ONE, dstFactor = GLES30.GL_ZERO)
+                "additive", "add" -> GlBlendMode(true, GLES30.GL_ONE, GLES30.GL_ONE)
+                "screen" -> GlBlendMode(true, GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_COLOR)
+                "multiply" -> GlBlendMode(true, GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                "overlay" -> GlBlendMode(true, GLES30.GL_SRC_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+                "softlight" -> GlBlendMode(true, GLES30.GL_DST_COLOR, GLES30.GL_ONE)
+                else -> GlBlendMode(true, GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            }
+        }
+
+        /**
+         * The `overlay` approximation in straight-alpha 0..1 channels, matching
+         * [glBlendModeFor]'s `(GL_SRC_COLOR, GL_ONE_MINUS_SRC_ALPHA)` equation exactly:
+         * `out = (src·α)² + dst·(1 − α)`.
+         * Returns the blended *base* colour; the caller composites alpha as usual.
+         */
+        fun blendOverlay(src: Float, dst: Float, alpha: Float): Float {
+            val premultiplied = src * alpha
+            return (premultiplied * premultiplied + dst * (1f - alpha)).coerceIn(0f, 1f)
+        }
+
+        /**
+         * The `softLight` approximation in straight-alpha 0..1 channels, matching
+         * [glBlendModeFor]'s `(GL_DST_COLOR, GL_ONE)` equation exactly:
+         * `out = dst·(1 + src·α)`.
+         */
+        fun blendSoftLight(src: Float, dst: Float, alpha: Float): Float {
+            val premultiplied = src * alpha
+            return (dst * (1f + premultiplied)).coerceIn(0f, 1f)
+        }
+
+        /**
          * Evaluates deterministic zero-allocation particle state `[offsetX, offsetY, scale, twinkleAlpha, frameOffset]`
          * for particle `particleIndex` in `[0, node.particleCount)`.
          */
@@ -290,29 +537,16 @@ class SpriteRenderer {
 
         /**
          * Configures GLES30 blend state for `FS_UNLIT` premultiplied-alpha output.
+         * The mode -> factor mapping is the pure, unit-tested [glBlendModeFor].
          */
         fun applyGlBlendMode(blendMode: String?) {
-            when (blendMode?.lowercase()) {
-                "opaque" -> {
-                    GLES30.glDisable(GLES30.GL_BLEND)
-                }
-                "additive", "add" -> {
-                    GLES30.glEnable(GLES30.GL_BLEND)
-                    GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE)
-                }
-                "screen" -> {
-                    GLES30.glEnable(GLES30.GL_BLEND)
-                    GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_COLOR)
-                }
-                "multiply" -> {
-                    GLES30.glEnable(GLES30.GL_BLEND)
-                    GLES30.glBlendFunc(GLES30.GL_DST_COLOR, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-                }
-                else -> {
-                    GLES30.glEnable(GLES30.GL_BLEND)
-                    GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-                }
+            val mode = glBlendModeFor(blendMode)
+            if (!mode.enabled) {
+                GLES30.glDisable(GLES30.GL_BLEND)
+                return
             }
+            GLES30.glEnable(GLES30.GL_BLEND)
+            GLES30.glBlendFunc(mode.srcFactor, mode.dstFactor)
         }
 
         /**
@@ -433,6 +667,37 @@ class SpriteRenderer {
                     val dstG = ((dstPx ushr 8) and 0xFF) / 255f
                     val dstB = (dstPx and 0xFF) / 255f
 
+                    if (mode == "overlay" || mode == "softlight") {
+                        val outR = if (mode == "overlay") {
+                            blendOverlay(srcR, dstR, srcA)
+                        } else {
+                            blendSoftLight(srcR, dstR, srcA)
+                        }
+                        val outG = if (mode == "overlay") {
+                            blendOverlay(srcG, dstG, srcA)
+                        } else {
+                            blendSoftLight(srcG, dstG, srcA)
+                        }
+                        val outB = if (mode == "overlay") {
+                            blendOverlay(srcB, dstB, srcA)
+                        } else {
+                            blendSoftLight(srcB, dstB, srcA)
+                        }
+                        val dstAF = dstA / 255f
+                        val outA = if (mode == "overlay") {
+                            srcA * srcA + dstAF * (1f - srcA)
+                        } else {
+                            dstAF * (1f + srcA)
+                        }
+                        targetPixels[dstRow + dx] = (outA.coerceIn(0f, 1f) * 255f).roundToInt().let { a ->
+                            ((a.coerceIn(0, 255)) shl 24) or
+                                ((outR * 255f).roundToInt().coerceIn(0, 255) shl 16) or
+                                ((outG * 255f).roundToInt().coerceIn(0, 255) shl 8) or
+                                ((outB * 255f).roundToInt().coerceIn(0, 255))
+                        }
+                        continue
+                    }
+
                     val (blendR, blendG, blendB) = when (mode) {
                         "screen" -> Triple(
                             1f - (1f - dstR) * (1f - srcR),
@@ -468,6 +733,8 @@ class SpriteRenderer {
     private val particleStateScratch = FloatArray(5)
     private val flipbookUvScratch = floatArrayOf(0f, 0f, 1f, 1f)
     private val composedOverlayUvScratch = floatArrayOf(0f, 0f, 1f, 1f)
+    private val spriteLayoutScratch = SpriteLayoutOut()
+    private val spriteUvWindowScratch = floatArrayOf(0f, 0f, 1f, 1f)
     private val lastColorUniformScratch = floatArrayOf(1f, 1f, 1f, 1f)
 
     var lastFrontFaceMode: Int = GLES30.GL_CCW
@@ -481,6 +748,10 @@ class SpriteRenderer {
 
     val lastComposedOverlayUvRect: FloatArray
         get() = composedOverlayUvScratch
+
+    /** Composed sprite UV window after stretch (cover/tile) and flip, for the last [render] call. */
+    val lastSpriteUvWindow: FloatArray
+        get() = spriteUvWindowScratch
 
     val lastColorUniform: FloatArray
         get() = lastColorUniformScratch
@@ -555,7 +826,13 @@ class SpriteRenderer {
         colorTint: FloatArray? = null,
         explicitFrameIndex: Int = node.spriteFrameIndex,
         texWidth: Int = 0,
-        texHeight: Int = 0
+        texHeight: Int = 0,
+        // Intrinsic (compile-time, full-resolution) dimensions used for stretch-mode geometry and
+        // UV cropping. The uploaded texture may be tier-capped/downsampled, so its dimensions are
+        // only used for the flipbook half-texel inset. Kept separate so SceneEvaluator (which reads
+        // the compiled asset) and the GL draw agree on the aspect ratio.
+        layoutTexWidth: Int = texWidth,
+        layoutTexHeight: Int = texHeight
     ) {
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
@@ -579,6 +856,17 @@ class SpriteRenderer {
             texWidth = texWidth,
             texHeight = texHeight
         )
+        computeSpriteLayoutInto(
+            spriteLayoutScratch,
+            node.spriteStretch,
+            node.spriteWidthFW,
+            node.spriteHeightFW,
+            layoutTexWidth,
+            layoutTexHeight,
+            node.spriteFlipH,
+            node.spriteFlipV
+        )
+        composeSpriteUvWindow(flipbookUvScratch, spriteLayoutScratch, spriteUvWindowScratch)
         lastColorUniformScratch[0] = tintR
         lastColorUniformScratch[1] = tintG
         lastColorUniformScratch[2] = tintB
@@ -595,9 +883,16 @@ class SpriteRenderer {
         val uUvRectLoc = GLES30.glGetUniformLocation(program, "uUvRect")
 
         GLES30.glUniform1i(uHasTexLoc, if (textureId != 0) 1 else 0)
+        val tileWrap = textureId != 0 &&
+            node.spriteStretch.trim().equals(CompiledNode.STRETCH_TILE, ignoreCase = true)
         if (textureId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+            if (tileWrap) {
+                // Tile repeats the sprite's UV window; the cache uploads CLAMP_TO_EDGE by default.
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT)
+            }
             val uTexLoc = GLES30.glGetUniformLocation(program, "uTexture")
             GLES30.glUniform1i(uTexLoc, 0)
         }
@@ -627,6 +922,7 @@ class SpriteRenderer {
                     texWidth = texWidth,
                     texHeight = texHeight
                 )
+                composeSpriteUvWindow(flipbookUvScratch, spriteLayoutScratch, spriteUvWindowScratch)
             }
             if (pDx != 0f || pDy != 0f || pScale != 1f) {
                 System.arraycopy(mvpMatrix, 0, particleMvpScratch, 0, 16)
@@ -641,10 +937,10 @@ class SpriteRenderer {
             if (uUvRectLoc >= 0) {
                 GLES30.glUniform4f(
                     uUvRectLoc,
-                    flipbookUvScratch[0],
-                    flipbookUvScratch[1],
-                    flipbookUvScratch[2],
-                    flipbookUvScratch[3]
+                    spriteUvWindowScratch[0],
+                    spriteUvWindowScratch[1],
+                    spriteUvWindowScratch[2],
+                    spriteUvWindowScratch[3]
                 )
             }
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, 6, GLES30.GL_UNSIGNED_SHORT, 0)
@@ -652,6 +948,11 @@ class SpriteRenderer {
         GLES30.glBindVertexArray(0)
         if (textureId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            if (tileWrap) {
+                // Restore the cache's default wrap so other draws of this texture are unaffected.
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            }
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         }
     }

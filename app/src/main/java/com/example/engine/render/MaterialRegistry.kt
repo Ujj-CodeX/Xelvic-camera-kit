@@ -20,7 +20,7 @@ class MaterialRegistry {
             uniform vec4 uUvRect;
             out vec2 vTexCoord;
             void main() {
-                vec2 uvScale = (uUvRect.z > 0.0001 && uUvRect.w > 0.0001) ? uUvRect.zw : vec2(1.0, 1.0);
+                vec2 uvScale = (abs(uUvRect.z) > 0.0001 && abs(uUvRect.w) > 0.0001) ? uUvRect.zw : vec2(1.0, 1.0);
                 vTexCoord = uUvRect.xy + aTexCoord * uvScale;
                 gl_Position = uMVP * vec4(aPosition, 1.0);
             }
@@ -484,6 +484,7 @@ class MaterialRegistry {
                 template == "lambert@1" ||
                 template == "pbr@1" ||
                 template == "faceTexture@1" ||
+                template == "occluder@1" ||
                 template == "recolor@1" ||
                 template == "pixel.recolor@1"
         }

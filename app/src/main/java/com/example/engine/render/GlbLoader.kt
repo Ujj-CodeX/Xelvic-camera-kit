@@ -98,6 +98,8 @@ class GlbLoader {
         val cpuIndices: ShortArray? = null,
         val cpuNormals: FloatArray = FloatArray(0),
         val cpuTexCoords: FloatArray = FloatArray(0),
+        /** Phase 4: TEXCOORD_0..3 CPU arrays (empty array when a set is absent). */
+        val cpuTexCoordSets: List<FloatArray> = emptyList(),
         val gltfMeshIndex: Int = -1,
         val primitiveIndex: Int = 0
     ) {
@@ -318,8 +320,13 @@ class GlbLoader {
                     val normAccIdx = attrs.optInt("NORMAL", -1)
                     val normData = if (normAccIdx >= 0) extractAccessorFloats(normAccIdx, accessors, bufferViews, binBuffer) else null
 
-                    val uvAccIdx = attrs.optInt("TEXCOORD_0", -1)
-                    val uvData = if (uvAccIdx >= 0) extractAccessorFloats(uvAccIdx, accessors, bufferViews, binBuffer) else null
+                    // Phase 4: keep all four Texcoord sets for external face meshes (Mesh Map UV).
+                    val uvSets = ArrayList<FloatArray?>(4)
+                    for (setIdx in 0..3) {
+                        val acc = attrs.optInt("TEXCOORD_$setIdx", -1)
+                        uvSets.add(if (acc >= 0) extractAccessorFloats(acc, accessors, bufferViews, binBuffer) else null)
+                    }
+                    val uvData = uvSets[0]
 
                     val idxAccIdx = prim.optInt("indices", -1)
                     val indicesData = if (idxAccIdx >= 0) extractAccessorIndices(idxAccIdx, accessors, bufferViews, binBuffer) else null
@@ -328,6 +335,7 @@ class GlbLoader {
                         positions = posData,
                         normals = normData,
                         uvs = uvData,
+                        uvSets = uvSets,
                         indices = indicesData,
                         matIdx = prim.optInt("material", 0),
                         gltfMeshIdx = m,
@@ -517,6 +525,7 @@ class GlbLoader {
         positions: FloatArray,
         normals: FloatArray?,
         uvs: FloatArray?,
+        uvSets: List<FloatArray?> = emptyList(),
         indices: ShortArray?,
         matIdx: Int,
         gltfMeshIdx: Int = -1,
@@ -608,6 +617,7 @@ class GlbLoader {
             cpuIndices = indices,
             cpuNormals = normals ?: FloatArray(0),
             cpuTexCoords = uvs ?: FloatArray(0),
+            cpuTexCoordSets = List(4) { i -> uvSets.getOrNull(i) ?: FloatArray(0) },
             gltfMeshIndex = gltfMeshIdx,
             primitiveIndex = primIdx
         )

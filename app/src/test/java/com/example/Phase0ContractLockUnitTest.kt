@@ -284,13 +284,24 @@ class Phase0ContractLockUnitTest {
     fun testCapabilityRegistryAdvertisesOnlyImplementedFeatures() {
         val supported = CapabilityRegistry.getAllSupportedFeatures()
 
-        // Over-advertised before Phase 0: softLight exists only in the faceTexture@1 shader, not on
-        // the sprite path, so a generic blend capability would over-claim. Phase 1 re-adds it.
-        assertFalse(
-            "blend.softLight@1 must not be advertised while the sprite path lacks it",
+        // Phase 0 withheld softLight while only the faceTexture@1 shader implemented it. Phase 1
+        // added overlay + softLight to the sprite blend path (and the CPU fallback), so both are
+        // now advertised. See docs/phase1_face_image_parity.md.
+        assertTrue(
+            "blend.softLight@1 is implemented by the sprite path after Phase 1 and must be advertised",
             "blend.softLight@1" in supported
         )
-        for (mode in listOf("blend.opaque@1", "blend.alpha@1", "blend.additive@1", "blend.multiply@1", "blend.screen@1")) {
+        assertTrue(
+            "blend.overlay@1 is implemented by the sprite path after Phase 1 and must be advertised",
+            "blend.overlay@1" in supported
+        )
+        for (mode in listOf(
+            "blend.opaque@1",
+            "blend.alpha@1",
+            "blend.additive@1",
+            "blend.multiply@1",
+            "blend.screen@1"
+        )) {
             assertTrue("$mode is implemented by SpriteRenderer and must stay advertised", mode in supported)
         }
 

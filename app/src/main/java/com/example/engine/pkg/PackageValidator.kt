@@ -143,6 +143,25 @@ object PackageValidator {
                         }
                     }
                 }
+                // Phase 2: optional per-anchor Z offset and orientation. Fail closed on bad shapes
+                // rather than silently ignoring them.
+                val zRaw = if (a.isNull("zOffsetFW")) null else a.opt("zOffsetFW")
+                if (zRaw != null) {
+                    val z = (zRaw as? Number)?.toFloat()
+                        ?: return ValidationResult.fail("Anchor '$aKey' zOffsetFW must be a number (FW units)")
+                    if (!z.isFinite()) {
+                        return ValidationResult.fail("Anchor '$aKey' zOffsetFW must be finite")
+                    }
+                }
+                val orientationRaw = when {
+                    !a.isNull("orientation") -> a.opt("orientation")
+                    !a.isNull("rotation") -> a.opt("rotation")
+                    else -> null
+                }
+                if (orientationRaw != null) {
+                    val err = orientationValidationError(aKey, orientationRaw)
+                    if (err != null) return ValidationResult.fail(err)
+                }
             }
         }
 
@@ -159,6 +178,7 @@ object PackageValidator {
 
         // Collect declared asset IDs for cross-reference validation in xfilter/3
         val declaredAssetIds = HashSet<String>()
+        val declaredAssetTypes = HashMap<String, String>()
         val assetsArr = manifestJson.optJSONArray("assets")
         if (assetsArr != null) {
             for (i in 0 until assetsArr.length()) {
@@ -166,6 +186,7 @@ object PackageValidator {
                 val aId = aObj.optString("id", "")
                 if (aId.isNotEmpty()) {
                     declaredAssetIds.add(aId)
+                    declaredAssetTypes[aId] = aObj.optString("type", "image")
                 }
             }
         }
@@ -173,7 +194,9 @@ object PackageValidator {
         // Validate materials
         val materialsObj = manifestJson.optJSONObject("materials")
         if (materialsObj != null && schema == "xfilter/3") {
-            val supportedTemplates = setOf("unlit@1", "lambert@1", "pbr@1", "faceTexture@1")
+            val supportedTemplates = setOf(
+                "unlit@1", "lambert@1", "pbr@1", "faceTexture@1", "occluder@1"
+            )
             for (mKey in materialsObj.keys()) {
                 val m = materialsObj.optJSONObject(mKey)
                     ?: return ValidationResult.fail("Material '$mKey' must be an object")
@@ -251,6 +274,104 @@ object PackageValidator {
                             "(allowed: ${CompiledNode.ALLOWED_ROTATION_FOLLOW_VALUES.joinToString(", ")})"
                     )
                 }
+                // Phase 1 Face Image controls: fail closed on unknown enum names.
+                val nodeSize = n.optJSONObject("size")
+                val stretchRaw = n.optString(
+                    "stretchMode",
+                    nodeSize?.optString("stretchMode", "") ?: ""
+                ).ifBlank { n.optString("stretch", "") }.trim().lowercase()
+                if (stretchRaw.isNotEmpty() &&
+                    stretchRaw != "fill" &&
+                    stretchRaw !in CompiledNode.ALLOWED_STRETCH_MODES
+                ) {
+                    return ValidationResult.fail(
+                        "Node '$nId' has unsupported stretchMode '$stretchRaw' " +
+                            "(allowed: ${CompiledNode.ALLOWED_STRETCH_MODES.joinToString(", ")})"
+                    )
+                }
+                val pivotPreset = n.optString(
+                    "pivotPreset",
+                    nodeSize?.optString("pivotPreset", "") ?: ""
+                ).trim()
+                if (pivotPreset.isNotEmpty() && CompiledNode.pivotForPreset(pivotPreset) == null) {
+                    return ValidationResult.fail(
+                        "Node '$nId' has unknown pivotPreset '$pivotPreset' " +
+                            "(known: ${CompiledNode.PIVOT_PRESETS.keys.joinToString(", ")})"
+                    )
+                }
+                val alignRaw = if (n.isNull("alignToCamera")) null else n.opt("alignToCamera")
+                if (alignRaw != null && alignRaw !is Boolean) {
+                    val align = alignRaw.toString().trim().lowercase()
+                    val valid = align in setOf(
+                        "", "off", "none", "false", "full", "true", "billboard", "spherical",
+                        "yaxis", "y_axis", "y-axis", "y", "cylinder", "cylindrical"
+                    )
+                    if (!valid) {
+                        return ValidationResult.fail(
+                            "Node '$nId' has unsupported alignToCamera '$alignRaw' " +
+                                "(allowed: off, full, yAxis, or boolean)"
+                        )
+                    }
+                }
+                // Phase 3: occluder shapes and their contracts. A missing shape keeps the
+                // historical ellipsoid default; a present but unknown shape fails closed.
+                if (nType == "occluder") {
+                    val shape = n.optString("shape", "")
+                    if (shape.isNotEmpty()) {
+                        if (shape !in CompiledNode.ALLOWED_OCCLUDER_SHAPES) {
+                            return ValidationResult.fail(
+                                "Occluder node '$nId' has unsupported shape '$shape' " +
+                                    "(allowed: ${CompiledNode.ALLOWED_OCCLUDER_SHAPES.joinToString(", ")})"
+                            )
+                        }
+                        when (shape) {
+                        CompiledNode.OCCLUDER_NOSE_BRIDGE -> {
+                            if (nAnchor != "nose_bridge") {
+                                return ValidationResult.fail(
+                                    "Occluder node '$nId' shape 'noseBridge' requires anchor 'nose_bridge' " +
+                                        "(was '$nAnchor')"
+                                )
+                            }
+                        }
+                        CompiledNode.OCCLUDER_CUSTOM_MESH -> {
+                            val assetId = n.optString("asset", "")
+                            if (assetId.isEmpty()) {
+                                return ValidationResult.fail(
+                                    "Occluder node '$nId' shape 'customMesh' requires an 'asset' glTF reference"
+                                )
+                            }
+                            if (assetId !in declaredAssetIds) {
+                                return ValidationResult.fail(
+                                    "Occluder node '$nId' references unknown asset '$assetId'"
+                                )
+                            }
+                            val assetType = declaredAssetTypes[assetId] ?: "image"
+                            if (!assetType.equals("model", ignoreCase = true)) {
+                                return ValidationResult.fail(
+                                    "Occluder node '$nId' asset '$assetId' must be a model/glTF asset " +
+                                        "(was '$assetType')"
+                                )
+                            }
+                            val matId = n.optString("material", "")
+                            if (matId.isEmpty()) {
+                                return ValidationResult.fail(
+                                    "Occluder node '$nId' shape 'customMesh' requires an occluder@1 material"
+                                )
+                            }
+                            val matDef = materialsObj?.optJSONObject(matId)
+                                ?: return ValidationResult.fail(
+                                    "Occluder node '$nId' references unknown material '$matId'"
+                                )
+                            val template = matDef.optString("template", "")
+                            if (template != "occluder@1") {
+                                return ValidationResult.fail(
+                                    "Occluder node '$nId' requires an 'occluder@1' material, got '$template'"
+                                )
+                            }
+                        }
+                    }
+                }
+                }
                 if (nType == "faceMesh" && schema == "xfilter/3") {
                     val matId = n.optString("material", "")
                     if (matId.isEmpty()) {
@@ -265,6 +386,76 @@ object PackageValidator {
                     val region = n.optString("region", "")
                     if (region.isNotEmpty() && region !in supportedRegions && region !in declaredAssetIds) {
                         return ValidationResult.fail("faceMesh node '$nId' specifies unsupported region '$region'")
+                    }
+
+                    // Phase 4: geometry part toggles and external mesh contract.
+                    if (n.has("parts") && n.optJSONObject("parts") == null) {
+                        return ValidationResult.fail("faceMesh node '$nId' 'parts' must be an object")
+                    }
+                    if (n.has("geometry") && n.optJSONObject("geometry") == null) {
+                        return ValidationResult.fail("faceMesh node '$nId' 'geometry' must be an object")
+                    }
+                    val partsObj = n.optJSONObject("parts") ?: n.optJSONObject("geometry")
+                    if (partsObj != null) {
+                        for (key in partsObj.keys()) {
+                            val norm = key.trim().lowercase().replace('-', '_')
+                            when (norm) {
+                                "face", "eye", "eyecorner", "eye_corner", "mouth" -> Unit
+                                "skull", "ear" -> if (partsObj.optBoolean(key, false)) {
+                                    return ValidationResult.fail(
+                                        "faceMesh node '$nId' enables the '$norm' part, which requires the " +
+                                            "extended 468+skull+ears topology. That geometry asset is not bundled " +
+                                            "(Phase 4 data prerequisite)."
+                                    )
+                                }
+                                else -> return ValidationResult.fail(
+                                    "faceMesh node '$nId' has unknown geometry part '$key' " +
+                                        "(allowed: ${CompiledNode.FACE_MESH_PART_KEYS.keys.joinToString(", ")}, skull, ear)"
+                                )
+                            }
+                        }
+                    }
+
+                    if (n.has("externalMesh") && n.optJSONObject("externalMesh") == null) {
+                        return ValidationResult.fail("faceMesh node '$nId' 'externalMesh' must be an object")
+                    }
+                    val extObj = n.optJSONObject("externalMesh")
+                    if (extObj != null) {
+                        val extAssetId = extObj.optString("asset", "")
+                        if (extAssetId.isEmpty()) {
+                            return ValidationResult.fail(
+                                "faceMesh node '$nId' externalMesh requires an 'asset' glTF reference"
+                            )
+                        }
+                        if (extAssetId !in declaredAssetIds) {
+                            return ValidationResult.fail(
+                                "faceMesh node '$nId' externalMesh references unknown asset '$extAssetId'"
+                            )
+                        }
+                        val extType = declaredAssetTypes[extAssetId] ?: "image"
+                        if (!extType.equals("model", ignoreCase = true)) {
+                            return ValidationResult.fail(
+                                "faceMesh node '$nId' externalMesh asset '$extAssetId' must be a model/glTF asset"
+                            )
+                        }
+                        val scale = extObj.optDouble("scale", 1.0)
+                        if (!scale.isFinite() || scale <= 0.0) {
+                            return ValidationResult.fail(
+                                "faceMesh node '$nId' externalMesh scale must be finite and > 0"
+                            )
+                        }
+                        val uvSet = extObj.optInt("uvSet", 0)
+                        if (uvSet !in 0..3) {
+                            return ValidationResult.fail(
+                                "faceMesh node '$nId' externalMesh uvSet must be in 0..3 (Texcoord0-3)"
+                            )
+                        }
+                        val exprMul = extObj.optDouble("expressionMultiplier", 1.0)
+                        if (!exprMul.isFinite() || exprMul < 0.0) {
+                            return ValidationResult.fail(
+                                "faceMesh node '$nId' externalMesh expressionMultiplier must be finite and >= 0"
+                            )
+                        }
                     }
                 }
                 if (nType == "post") {
@@ -359,6 +550,50 @@ object PackageValidator {
      */
     private fun isResolvableAnchor(anchorName: String, declaredAnchorNames: Set<String>): Boolean {
         return anchorName in AnchorResolver.BUILT_IN_ANCHOR_NAMES || anchorName in declaredAnchorNames
+    }
+
+    /**
+     * Phase 2 per-anchor `orientation` validation. Mirrors the forms accepted by
+     * `Compiler.parseRotationValue`: number (Z degrees), `[x,y,z]` Euler degrees,
+     * `[x,y,z,w]` quaternion, or an `{x,y,z}` object. Returns a named error or `null`.
+     */
+    private fun orientationValidationError(anchorKey: String, value: Any): String? {
+        when (value) {
+            is Number -> {
+                if (!value.toDouble().isFinite()) {
+                    return "Anchor '$anchorKey' orientation must be finite"
+                }
+            }
+            is JSONArray -> {
+                if (value.length() != 3 && value.length() != 4) {
+                    return "Anchor '$anchorKey' orientation array must have 3 (Euler degrees) or 4 (quaternion) elements"
+                }
+                var norm = 0.0
+                for (i in 0 until value.length()) {
+                    val v = value.optDouble(i, Double.NaN)
+                    if (!v.isFinite()) {
+                        return "Anchor '$anchorKey' orientation element $i must be finite"
+                    }
+                    norm += v * v
+                }
+                if (value.length() == 4 && norm < 1e-12) {
+                    return "Anchor '$anchorKey' orientation quaternion is degenerate"
+                }
+            }
+            is JSONObject -> {
+                if (!value.has("x") && !value.has("y") && !value.has("z")) {
+                    return "Anchor '$anchorKey' orientation object must contain x/y/z degrees"
+                }
+                for (axis in listOf("x", "y", "z")) {
+                    val v = value.optDouble(axis, 0.0)
+                    if (!v.isFinite()) {
+                        return "Anchor '$anchorKey' orientation $axis must be finite"
+                    }
+                }
+            }
+            else -> return "Anchor '$anchorKey' orientation has unsupported type ${value::class.simpleName}"
+        }
+        return null
     }
 
     fun validateAssetFile(file: File, declaredSha256: String?, declaredBytes: Long?): ValidationResult {

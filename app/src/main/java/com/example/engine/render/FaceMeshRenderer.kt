@@ -327,6 +327,42 @@ class FaceMeshRenderer {
     var indexCount = 0
         private set
 
+    // Phase 4: disjoint Face/Eye/EyeCorner/Mouth partition of the pinned triangle buffer.
+    val partsPartition: FaceMeshParts.Partition
+        get() = FaceMeshParts.defaultPartition
+
+    var lastRenderedPartsMask: Int = FaceMeshParts.ALL
+        private set
+    var lastDrawCallCount: Int = 0
+        private set
+    var lastDrawnIndexCount: Int = 0
+        private set
+
+    // ---- Phase 4: external glTF face mesh (468 vertices mapped 1:1 to landmarks) ----
+    private var externalVao = 0
+    private var externalPositionVbo = 0
+    private var externalUvVbo = 0
+    private var externalIbo = 0
+    private var externalIndexCount = 0
+    private var externalConfigured = false
+    private var externalAssetKey: String? = null
+    private var externalUvSetConfigured = -1
+    private val externalPositionBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(UvRegistry.VERTEX_COUNT * 3 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+    val externalLivePositions = FloatArray(UvRegistry.VERTEX_COUNT * 3)
+    var lastExternalMeshVertexCount: Int = 0
+        private set
+    var lastExternalUvSet: Int = -1
+        private set
+    var lastExternalScale: Float = 1f
+        private set
+    var lastExternalExpressionMultiplier: Float = 1f
+        private set
+    var lastExternalDrawCount: Int = 0
+        private set
+
     // Deterministic telemetry counters verifying static topology/UV reuse vs live vertex updates
     var topologyUploadCount = 0
         private set
@@ -355,6 +391,8 @@ class FaceMeshRenderer {
 
     @JvmOverloads
     fun init(resourceOwner: GlResourceOwner? = null) {
+        // A re-init may be on a new GL context; drop stale external handles without deleting them.
+        releaseExternalMesh(null, delete = false)
         val uvs = UvRegistry.CANONICAL_UVS
         val tris = UvRegistry.CANONICAL_TRIANGLES
         val protectionWeights = UvRegistry.VERTEX_PROTECTION_WEIGHTS
@@ -367,6 +405,8 @@ class FaceMeshRenderer {
         }
 
         indexCount = tris.size
+        // Phase 4: original-order copy first, followed by the disjoint part ranges.
+        val orderedIndices = FaceMeshParts.defaultPartition.orderedIndices
         val vertCount = UvRegistry.VERTEX_COUNT
 
         // Static UV + region-protection buffer: 3 floats per vertex [u, v, protectionWeight]
@@ -442,14 +482,14 @@ class FaceMeshRenderer {
                 // 3. Static Triangle Index Buffer (uint16)
                 GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
                 val sb = ByteBuffer
-                    .allocateDirect(tris.size * 2)
+                    .allocateDirect(orderedIndices.size * 2)
                     .order(ByteOrder.nativeOrder())
                     .asShortBuffer()
-                sb.put(tris)
+                sb.put(orderedIndices)
                 (sb as java.nio.Buffer).position(0)
                 GLES30.glBufferData(
                     GLES30.GL_ELEMENT_ARRAY_BUFFER,
-                    tris.size * 2,
+                    orderedIndices.size * 2,
                     sb,
                     GLES30.GL_STATIC_DRAW
                 )
@@ -698,6 +738,358 @@ class FaceMeshRenderer {
         return floatArrayOf(outR, outG, outB, outA)
     }
 
+    /**
+     * Phase 4: configures an external glTF mesh as the Face Mesh surface. The mesh must have
+     * exactly 468 vertices (landmark i -> vertex i) and a usable TEXCOORD set (`uvSet`, 0..3).
+     * UV0 falls back to the legacy TEXCOORD_0 slice. Returns false for unsupported meshes.
+     */
+    @JvmOverloads
+    fun configureExternalMesh(
+        assetKey: String,
+        mesh: GlbLoader.GlbMesh,
+        uvSet: Int,
+        resourceOwner: GlResourceOwner? = null
+    ): Boolean {
+        val vertexCount = mesh.cpuPositions.size / 3
+        lastExternalMeshVertexCount = vertexCount
+        if (vertexCount != UvRegistry.VERTEX_COUNT) {
+            externalConfigured = false
+            return false
+        }
+        if (externalConfigured && externalAssetKey == assetKey && externalUvSetConfigured == uvSet) {
+            return true
+        }
+
+        val uvSetData = mesh.cpuTexCoordSets.getOrNull(uvSet)
+            ?.takeIf { it.size >= vertexCount * 2 }
+            ?: (if (uvSet == 0) mesh.cpuTexCoords.takeIf { it.size >= vertexCount * 2 } else null)
+            ?: return false
+
+        val indices = mesh.cpuIndices?.takeIf { it.size >= 3 }
+            ?: ShortArray(vertexCount) { it.toShort() }
+        for (idx in indices) {
+            if ((idx.toInt() and 0xFFFF) >= vertexCount) return false
+        }
+
+        // Replace any previous external configuration.
+        releaseExternalMesh(resourceOwner, delete = true)
+
+        val protection = UvRegistry.VERTEX_PROTECTION_WEIGHTS
+        val uvMask = FloatArray(vertexCount * 3)
+        for (i in 0 until vertexCount) {
+            uvMask[i * 3] = uvSetData[i * 2]
+            uvMask[i * 3 + 1] = uvSetData[i * 2 + 1]
+            uvMask[i * 3 + 2] = if (i < protection.size) protection[i] else 1f
+        }
+        externalLivePositions.fill(0f)
+
+        val vaos = IntArray(1)
+        val vbos = IntArray(2)
+        val ibos = IntArray(1)
+        try {
+            GLES30.glGenVertexArrays(1, vaos, 0)
+            GLES30.glGenBuffers(2, vbos, 0)
+            GLES30.glGenBuffers(1, ibos, 0)
+            externalVao = vaos[0]
+            externalPositionVbo = vbos[0]
+            externalUvVbo = vbos[1]
+            externalIbo = ibos[0]
+
+            resourceOwner?.trackVao(externalVao)
+            resourceOwner?.trackBuffer(externalPositionVbo)
+            resourceOwner?.trackBuffer(externalUvVbo)
+            resourceOwner?.trackBuffer(externalIbo)
+
+            if (externalVao != 0) {
+                GLES30.glBindVertexArray(externalVao)
+
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, externalPositionVbo)
+                externalPositionBuffer.clear()
+                externalPositionBuffer.put(externalLivePositions)
+                (externalPositionBuffer as java.nio.Buffer).position(0)
+                GLES30.glBufferData(
+                    GLES30.GL_ARRAY_BUFFER,
+                    externalLivePositions.size * 4,
+                    externalPositionBuffer,
+                    GLES30.GL_DYNAMIC_DRAW
+                )
+                GLES30.glEnableVertexAttribArray(0)
+                GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 3 * 4, 0)
+
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, externalUvVbo)
+                val uvBuf = ByteBuffer.allocateDirect(uvMask.size * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer()
+                uvBuf.put(uvMask)
+                (uvBuf as java.nio.Buffer).position(0)
+                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, uvMask.size * 4, uvBuf, GLES30.GL_STATIC_DRAW)
+                val uvStride = 3 * 4
+                GLES30.glEnableVertexAttribArray(1)
+                GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, uvStride, 0)
+                GLES30.glEnableVertexAttribArray(2)
+                GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, uvStride, 2 * 4)
+
+                GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, externalIbo)
+                val sb = ByteBuffer.allocateDirect(indices.size * 2)
+                    .order(ByteOrder.nativeOrder()).asShortBuffer()
+                sb.put(indices)
+                (sb as java.nio.Buffer).position(0)
+                GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 2, sb, GLES30.GL_STATIC_DRAW)
+
+                GLES30.glBindVertexArray(0)
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+            }
+        } catch (_: Throwable) {
+            // Headless JVM test environment
+        }
+
+        externalIndexCount = indices.size
+        externalConfigured = true
+        externalAssetKey = assetKey
+        externalUvSetConfigured = uvSet
+        lastExternalUvSet = uvSet
+        lastExternalDrawCount = 0
+        return true
+    }
+
+    /**
+     * Updates the external mesh positions from the 468 landmarks and applies the uniform external
+     * scale about the face pose origin, preserving the historical zero-allocation path.
+     */
+    @JvmOverloads
+    fun updateExternalVertices(
+        faceState: FaceState,
+        viewportAspect: Float = 9f / 16f,
+        scale: Float = 1f
+    ): Boolean {
+        if (!externalConfigured) return false
+        if (!unprojectLandmarksToCameraSpace(
+                faceState = faceState,
+                viewportAspect = viewportAspect,
+                pushBackFW = 0f,
+                outPositions = externalLivePositions,
+                outBuffer = externalPositionBuffer
+            )
+        ) {
+            return false
+        }
+
+        val safeScale = if (scale.isFinite() && scale > 0f) scale else 1f
+        if (safeScale != 1f) {
+            val pose = faceState.poseMatrix
+            val cx = pose[12]; val cy = pose[13]; val cz = pose[14]
+            for (i in 0 until UvRegistry.VERTEX_COUNT) {
+                val o = i * 3
+                externalLivePositions[o] = cx + (externalLivePositions[o] - cx) * safeScale
+                externalLivePositions[o + 1] = cy + (externalLivePositions[o + 1] - cy) * safeScale
+                externalLivePositions[o + 2] = cz + (externalLivePositions[o + 2] - cz) * safeScale
+            }
+        }
+        lastExternalScale = safeScale
+        externalPositionBuffer.clear()
+        externalPositionBuffer.put(externalLivePositions)
+        (externalPositionBuffer as java.nio.Buffer).position(0)
+
+        if (externalPositionVbo != 0) {
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, externalPositionVbo)
+            GLES30.glBufferSubData(
+                GLES30.GL_ARRAY_BUFFER,
+                0,
+                externalLivePositions.size * 4,
+                externalPositionBuffer
+            )
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        }
+        return true
+    }
+
+    /**
+     * Renders the configured external mesh with the same `faceTexture@1` shader and protection
+     * uniforms as the canonical mesh. [expressionMultiplier] scales the jaw/eye attenuation.
+     */
+    @JvmOverloads
+    fun renderExternal(
+        viewProjectionMatrix: FloatArray,
+        textureId: Int,
+        maskId: Int?,
+        opacity: Float,
+        program: Int,
+        tintColor: FloatArray? = null,
+        protectEyes: Boolean = true,
+        protectLips: Boolean = true,
+        protectMouthInterior: Boolean = true,
+        texturePremultiplied: Boolean = true,
+        frontFacing: Boolean = false,
+        faceState: FaceState? = null,
+        blendMode: String = "alpha",
+        cull: Boolean = false,
+        cameraTextureId: Int = 0,
+        scale: Float = 1f,
+        expressionMultiplier: Float = 1f,
+        viewportAspect: Float = 9f / 16f
+    ) {
+        val clampedOpacity = opacity.coerceIn(0f, 1f)
+        val parsedBlend = BlendMode.fromString(blendMode)
+        lastRenderedOpacity = clampedOpacity
+        lastRenderedTextureId = textureId
+        lastRenderedMaskId = maskId ?: 0
+        lastRenderedBlendMode = parsedBlend
+        lastRenderedCullEnabled = cull
+        lastExternalScale = if (scale.isFinite() && scale > 0f) scale else 1f
+        val exprMul = if (expressionMultiplier.isFinite() && expressionMultiplier >= 0f) expressionMultiplier else 1f
+        lastExternalExpressionMultiplier = exprMul
+        lastExternalDrawCount = 0
+        val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
+        lastFrontFaceMode = frontFaceMode
+        renderCallCount++
+
+        val mouthBase = if (faceState != null) {
+            maxOf(
+                (faceState.blendshapes["jawOpen"] ?: 0f).coerceIn(0f, 1f),
+                (com.example.engine.pkg.FaceRegions.computeMouthOpeningRatio(faceState.landmarks) * 2.5f)
+                    .coerceIn(0f, 1f)
+            )
+        } else {
+            0f
+        }
+        val eyeBase = if (faceState != null) {
+            val bL = (faceState.blendshapes["eyeBlinkLeft"] ?: 0f).coerceIn(0f, 1f)
+            val bR = (faceState.blendshapes["eyeBlinkRight"] ?: 0f).coerceIn(0f, 1f)
+            ((bL + bR) * 0.5f).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val mouthOpen = (mouthBase * exprMul).coerceIn(0f, 1f)
+        val eyeBlink = (eyeBase * exprMul).coerceIn(0f, 1f)
+        lastRenderedMouthOpen = mouthOpen
+        lastRenderedEyeBlink = eyeBlink
+
+        if (faceState != null) {
+            computePoseCorrectedMvp(
+                viewProjectionMatrix = viewProjectionMatrix,
+                faceState = faceState,
+                outMvp = lastEffectiveMvp,
+                scratchInvLandmark = scratchInvLandmark,
+                scratchRigidDelta = lastRigidCorrectionMatrix
+            )
+            updateExternalVertices(faceState, viewportAspect, lastExternalScale)
+        } else {
+            System.arraycopy(viewProjectionMatrix, 0, lastEffectiveMvp, 0, 16)
+        }
+
+        if (!externalConfigured || externalVao == 0 || externalIndexCount == 0 ||
+            program == 0 || clampedOpacity <= 0.0001f
+        ) {
+            return
+        }
+
+        GLES30.glFrontFace(frontFaceMode)
+        if (cull) {
+            GLES30.glEnable(GLES30.GL_CULL_FACE)
+            GLES30.glCullFace(GLES30.GL_BACK)
+        } else {
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
+        }
+
+        GLES30.glUseProgram(program)
+        val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
+        val uOpacityLoc = GLES30.glGetUniformLocation(program, "uOpacity")
+        val uHasMaskLoc = GLES30.glGetUniformLocation(program, "uHasMask")
+        val uHasCamLoc = GLES30.glGetUniformLocation(program, "uHasCameraTexture")
+        val uBlendLoc = GLES30.glGetUniformLocation(program, "uBlendMode")
+        val uTintLoc = GLES30.glGetUniformLocation(program, "uTintColor")
+        val uProtectEyesLoc = GLES30.glGetUniformLocation(program, "uProtectEyes")
+        val uProtectLipsLoc = GLES30.glGetUniformLocation(program, "uProtectLips")
+        val uProtectMouthLoc = GLES30.glGetUniformLocation(program, "uProtectMouthInterior")
+        val uTexPremultLoc = GLES30.glGetUniformLocation(program, "uTexturePremultiplied")
+        val uMouthOpenLoc = GLES30.glGetUniformLocation(program, "uMouthOpen")
+        val uEyeBlinkLoc = GLES30.glGetUniformLocation(program, "uEyeBlink")
+
+        GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, lastEffectiveMvp, 0)
+        GLES30.glUniform1f(uOpacityLoc, clampedOpacity)
+        GLES30.glUniform1i(uHasMaskLoc, if (maskId != null && maskId != 0) 1 else 0)
+        if (uBlendLoc >= 0) GLES30.glUniform1i(uBlendLoc, parsedBlend.shaderCode)
+        if (uMouthOpenLoc >= 0) GLES30.glUniform1f(uMouthOpenLoc, mouthOpen)
+        if (uEyeBlinkLoc >= 0) GLES30.glUniform1f(uEyeBlinkLoc, eyeBlink)
+
+        val r = tintColor?.getOrNull(0) ?: 1f
+        val g = tintColor?.getOrNull(1) ?: 1f
+        val b = tintColor?.getOrNull(2) ?: 1f
+        val a = tintColor?.getOrNull(3) ?: 1f
+        if (uTintLoc >= 0) GLES30.glUniform4f(uTintLoc, r, g, b, a)
+        if (uProtectEyesLoc >= 0) GLES30.glUniform1i(uProtectEyesLoc, if (protectEyes) 1 else 0)
+        if (uProtectLipsLoc >= 0) GLES30.glUniform1i(uProtectLipsLoc, if (protectLips) 1 else 0)
+        if (uProtectMouthLoc >= 0) GLES30.glUniform1i(uProtectMouthLoc, if (protectMouthInterior) 1 else 0)
+        if (uTexPremultLoc >= 0) GLES30.glUniform1i(uTexPremultLoc, if (texturePremultiplied) 1 else 0)
+
+        if (textureId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+            val uTexLoc = GLES30.glGetUniformLocation(program, "uTexture")
+            GLES30.glUniform1i(uTexLoc, 0)
+        }
+        if (maskId != null && maskId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, maskId)
+            val uMaskLoc = GLES30.glGetUniformLocation(program, "uMask")
+            GLES30.glUniform1i(uMaskLoc, 1)
+        }
+        if (cameraTextureId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraTextureId)
+            val uCamLoc = GLES30.glGetUniformLocation(program, "uCameraTexture")
+            if (uCamLoc >= 0) GLES30.glUniform1i(uCamLoc, 2)
+            if (uHasCamLoc >= 0) GLES30.glUniform1i(uHasCamLoc, 1)
+        } else {
+            if (uHasCamLoc >= 0) GLES30.glUniform1i(uHasCamLoc, 0)
+        }
+
+        GLES30.glBindVertexArray(externalVao)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, externalIndexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        GLES30.glBindVertexArray(0)
+        lastExternalDrawCount = 1
+
+        if (cameraTextureId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
+        if (maskId != null && maskId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
+        if (textureId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
+    }
+
+    private fun releaseExternalMesh(resourceOwner: GlResourceOwner?, delete: Boolean) {
+        if (delete) {
+            if (resourceOwner != null) {
+                if (externalVao != 0) resourceOwner.queueDeleteVao(externalVao)
+                if (externalPositionVbo != 0) resourceOwner.queueDeleteBuffer(externalPositionVbo)
+                if (externalUvVbo != 0) resourceOwner.queueDeleteBuffer(externalUvVbo)
+                if (externalIbo != 0) resourceOwner.queueDeleteBuffer(externalIbo)
+            } else {
+                try {
+                    if (externalVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(externalVao), 0)
+                    if (externalPositionVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(externalPositionVbo), 0)
+                    if (externalUvVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(externalUvVbo), 0)
+                    if (externalIbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(externalIbo), 0)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        externalVao = 0
+        externalPositionVbo = 0
+        externalUvVbo = 0
+        externalIbo = 0
+        externalIndexCount = 0
+        externalConfigured = false
+        externalAssetKey = null
+        externalUvSetConfigured = -1
+        lastExternalDrawCount = 0
+    }
+
     @JvmOverloads
     fun render(
         viewProjectionMatrix: FloatArray,
@@ -714,7 +1106,8 @@ class FaceMeshRenderer {
         faceState: FaceState? = null,
         blendMode: String = "alpha",
         cull: Boolean = false,
-        cameraTextureId: Int = 0
+        cameraTextureId: Int = 0,
+        partsMask: Int = FaceMeshParts.ALL
     ) {
         val clampedOpacity = opacity.coerceIn(0f, 1f)
         val parsedBlend = BlendMode.fromString(blendMode)
@@ -723,6 +1116,9 @@ class FaceMeshRenderer {
         lastRenderedMaskId = maskId ?: 0
         lastRenderedBlendMode = parsedBlend
         lastRenderedCullEnabled = cull
+        lastRenderedPartsMask = partsMask
+        lastDrawCallCount = FaceMeshParts.countDrawCalls(partsMask)
+        lastDrawnIndexCount = FaceMeshParts.drawnIndexCount(partsMask)
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
         renderCallCount++
@@ -757,7 +1153,7 @@ class FaceMeshRenderer {
             System.arraycopy(viewProjectionMatrix, 0, lastEffectiveMvp, 0, 16)
         }
 
-        if (vao == 0 || indexCount == 0 || program == 0 || clampedOpacity <= 0.0001f) return
+        if (vao == 0 || indexCount == 0 || program == 0 || clampedOpacity <= 0.0001f || lastDrawCallCount == 0) return
 
         GLES30.glFrontFace(frontFaceMode)
         if (cull) {
@@ -824,7 +1220,22 @@ class FaceMeshRenderer {
         }
 
         GLES30.glBindVertexArray(vao)
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        if (partsMask == FaceMeshParts.ALL) {
+            // Historical full-mesh draw (original triangle order).
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        } else {
+            val partition = FaceMeshParts.defaultPartition
+            for (p in 0 until 4) {
+                val count = partition.partCounts[p]
+                if ((partsMask and FaceMeshParts.bitForOrdinal(p)) == 0 || count <= 0) continue
+                GLES30.glDrawElements(
+                    GLES30.GL_TRIANGLES,
+                    count,
+                    GLES30.GL_UNSIGNED_SHORT,
+                    partition.partOffsets[p] * 2
+                )
+            }
+        }
         GLES30.glBindVertexArray(0)
         if (cameraTextureId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
@@ -842,6 +1253,7 @@ class FaceMeshRenderer {
 
     @JvmOverloads
     fun release(resourceOwner: GlResourceOwner? = null) {
+        releaseExternalMesh(resourceOwner, delete = true)
         if (resourceOwner != null) {
             if (vao != 0) resourceOwner.queueDeleteVao(vao)
             if (positionVbo != 0) resourceOwner.queueDeleteBuffer(positionVbo)

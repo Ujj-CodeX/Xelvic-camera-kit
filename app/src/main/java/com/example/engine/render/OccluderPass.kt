@@ -4,6 +4,7 @@ import android.opengl.GLES30
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -21,6 +22,10 @@ import kotlin.math.sin
  *   pushes vertices radially along view rays from the camera origin, and ignores node offset/scale.
  * - Disables face culling (`glDisable(GL_CULL_FACE)`) during the face-mesh depth-only occluder draw.
  * - Supports multi-LOD ellipsoid segment counts (16x24, 12x18, 8x12) controlled by PerformanceGovernor.
+ * - Phase 3: `beginPass` captures the incoming GL state, forces a deterministic depth-only state
+ *   (`GL_LEQUAL`, blend off, cull off, colour writes off) and `endPass` restores every field.
+ * - Phase 3: `renderCustomMesh` draws an asset-backed glTF occluder through [GlbLoader] (depth-only,
+ *   cached per asset path); `noseBridge` reuses the box mesh with compiler-provided default radii.
  */
 class OccluderPass {
 
@@ -70,10 +75,72 @@ class OccluderPass {
     var lastFaceMeshCullFaceEnabled: Boolean = true
         private set
 
+    // ---- Phase 3: explicit, restorable GL state ----
+    // The pass records the incoming state, forces a deterministic depth-only state
+    // (GL_LEQUAL, no blend, no cull, color writes off), and restores everything on endPass().
+    var lastDepthTestBefore: Boolean = false
+        private set
+    var lastDepthTestDuring: Boolean = true
+        private set
+    var lastDepthTestAfter: Boolean = false
+        private set
+    var lastDepthFuncBefore: Int = GLES30.GL_LESS
+        private set
+    var lastDepthFuncDuring: Int = GLES30.GL_LEQUAL
+        private set
+    var lastDepthFuncAfter: Int = GLES30.GL_LESS
+        private set
+    var lastBlendEnabledBefore: Boolean = false
+        private set
+    var lastBlendEnabledDuring: Boolean = false
+        private set
+    var lastBlendEnabledAfter: Boolean = false
+        private set
+    var lastCullFaceEnabledBefore: Boolean = true
+        private set
+    var lastCullFaceEnabledDuring: Boolean = false
+        private set
+    var lastCullFaceEnabledAfter: Boolean = true
+        private set
+    var lastCullFaceModeBefore: Int = GLES30.GL_BACK
+        private set
+    var lastCullFaceModeAfter: Int = GLES30.GL_BACK
+        private set
+    var lastDepthMaskBefore: Boolean = true
+        private set
+    var lastDepthMaskDuring: Boolean = true
+        private set
+    var lastDepthMaskAfter: Boolean = true
+        private set
+    var lastFrontFaceBefore: Int = GLES30.GL_CCW
+        private set
+    var lastFrontFaceDuring: Int = GLES30.GL_CCW
+        private set
+    var lastFrontFaceAfter: Int = GLES30.GL_CCW
+        private set
+    val lastColorMaskBefore: BooleanArray = BooleanArray(4) { true }
+    val lastColorMaskDuring: BooleanArray = BooleanArray(4) { false }
+    val lastColorMaskAfter: BooleanArray = BooleanArray(4) { true }
+
+    private val intScratch1 = IntArray(1)
+    private val boolScratch1 = BooleanArray(1)
+    private val colorMaskScratch = BooleanArray(4)
+
+    // ---- Phase 3: custom glTF occluder meshes (reuses GlbLoader) ----
+    private val glbLoader = GlbLoader()
+    private val customOccluderModels = HashMap<String, GlbLoader.GlbModel?>()
+    var lastCustomOccluderMeshCount: Int = 0
+        private set
+    var lastCustomOccluderDrawCount: Int = 0
+        private set
+
     var faceMeshVertexUpdateCount: Int = 0
         private set
 
     fun init(resourceOwner: GlResourceOwner? = null) {
+        // A re-init means the GL context may have changed; drop stale handles without deleting
+        // them (they belong to the old context).
+        releaseCustomOccluderModels(delete = false)
         buildEllipsoidMesh(16, 24, ellipsoidHigh, resourceOwner)
         buildEllipsoidMesh(12, 18, ellipsoidMed, resourceOwner)
         buildEllipsoidMesh(8, 12, ellipsoidLow, resourceOwner)
@@ -255,12 +322,43 @@ class OccluderPass {
     fun beginPass(frontFacing: Boolean = false) {
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
+        lastFrontFaceDuring = frontFaceMode
+        try {
+            // Capture the incoming state so endPass() can restore it exactly.
+            GLES30.glGetIntegerv(GLES30.GL_DEPTH_FUNC, intScratch1, 0)
+            lastDepthFuncBefore = intScratch1[0]
+            GLES30.glGetIntegerv(GLES30.GL_FRONT_FACE, intScratch1, 0)
+            lastFrontFaceBefore = intScratch1[0]
+            GLES30.glGetIntegerv(GLES30.GL_CULL_FACE_MODE, intScratch1, 0)
+            lastCullFaceModeBefore = intScratch1[0]
+            lastDepthTestBefore = GLES30.glIsEnabled(GLES30.GL_DEPTH_TEST)
+            lastBlendEnabledBefore = GLES30.glIsEnabled(GLES30.GL_BLEND)
+            lastCullFaceEnabledBefore = GLES30.glIsEnabled(GLES30.GL_CULL_FACE)
+            GLES30.glGetBooleanv(GLES30.GL_DEPTH_WRITEMASK, boolScratch1, 0)
+            lastDepthMaskBefore = boolScratch1[0]
+            GLES30.glGetBooleanv(GLES30.GL_COLOR_WRITEMASK, colorMaskScratch, 0)
+            System.arraycopy(colorMaskScratch, 0, lastColorMaskBefore, 0, 4)
+        } catch (_: Throwable) {
+        }
         try {
             GLES30.glFrontFace(frontFaceMode)
             GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+            GLES30.glDepthFunc(GLES30.GL_LEQUAL)
             GLES30.glDepthMask(true)
-            // Disable color writing: depth writes only!
+            // Depth-only state is deterministic: no blending, no culling (both sides of the
+            // occluder geometry write depth), and no colour writes.
+            GLES30.glDisable(GLES30.GL_BLEND)
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
             GLES30.glColorMask(false, false, false, false)
+            lastDepthFuncDuring = GLES30.GL_LEQUAL
+            lastBlendEnabledDuring = false
+            lastCullFaceEnabledDuring = false
+            lastDepthMaskDuring = true
+            lastDepthTestDuring = true
+            lastColorMaskDuring[0] = false
+            lastColorMaskDuring[1] = false
+            lastColorMaskDuring[2] = false
+            lastColorMaskDuring[3] = false
         } catch (_: Throwable) {
         }
     }
@@ -372,10 +470,89 @@ class OccluderPass {
 
     fun endPass() {
         try {
-            // Re-enable color writing
-            GLES30.glColorMask(true, true, true, true)
+            // Restore every state beginPass() changed, in a deterministic order.
+            GLES30.glColorMask(
+                lastColorMaskBefore[0],
+                lastColorMaskBefore[1],
+                lastColorMaskBefore[2],
+                lastColorMaskBefore[3]
+            )
+            GLES30.glDepthMask(lastDepthMaskBefore)
+            GLES30.glDepthFunc(lastDepthFuncBefore)
+            GLES30.glFrontFace(lastFrontFaceBefore)
+            GLES30.glCullFace(lastCullFaceModeBefore)
+            if (lastBlendEnabledBefore) GLES30.glEnable(GLES30.GL_BLEND) else GLES30.glDisable(GLES30.GL_BLEND)
+            if (lastCullFaceEnabledBefore) GLES30.glEnable(GLES30.GL_CULL_FACE) else GLES30.glDisable(GLES30.GL_CULL_FACE)
+            if (lastDepthTestBefore) GLES30.glEnable(GLES30.GL_DEPTH_TEST) else GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         } catch (_: Throwable) {
         }
+        lastDepthTestAfter = lastDepthTestBefore
+        lastDepthFuncAfter = lastDepthFuncBefore
+        lastBlendEnabledAfter = lastBlendEnabledBefore
+        lastCullFaceEnabledAfter = lastCullFaceEnabledBefore
+        lastCullFaceModeAfter = lastCullFaceModeBefore
+        lastDepthMaskAfter = lastDepthMaskBefore
+        lastFrontFaceAfter = lastFrontFaceBefore
+        System.arraycopy(lastColorMaskBefore, 0, lastColorMaskAfter, 0, 4)
+    }
+
+    /**
+     * Phase 3: draws a custom glTF occluder mesh depth-only. The model is loaded once per asset
+     * path via [GlbLoader] and cached; the node MVP places it. Mesh-local glTF node transforms are
+     * intentionally not applied (an occluder asset is authored in its own local frame), matching
+     * the other procedural occluders.
+     */
+    @JvmOverloads
+    fun renderCustomMesh(
+        assetPath: String,
+        mvpMatrix: FloatArray,
+        program: Int,
+        resourceOwner: GlResourceOwner? = null
+    ) {
+        lastCustomOccluderMeshCount = 0
+        lastCustomOccluderDrawCount = 0
+        if (!customOccluderModels.containsKey(assetPath)) {
+            val loaded = glbLoader.load(File(assetPath))
+            if (loaded != null) {
+                for (m in loaded.meshes) {
+                    resourceOwner?.trackVao(m.vao)
+                    resourceOwner?.trackBuffer(m.vbo)
+                    resourceOwner?.trackBuffer(m.ibo)
+                }
+                for (t in loaded.textures) {
+                    resourceOwner?.trackTexture(t)
+                }
+            }
+            customOccluderModels[assetPath] = loaded
+        }
+        val model = customOccluderModels[assetPath] ?: return
+        lastCustomOccluderMeshCount = model.meshes.size
+        if (program == 0) return
+
+        GLES30.glUseProgram(program)
+        val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
+        for (mesh in model.meshes) {
+            if (mesh.vao == 0 || mesh.indexCount <= 0) continue
+            GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, mvpMatrix, 0)
+            GLES30.glBindVertexArray(mesh.vao)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            GLES30.glBindVertexArray(0)
+            lastCustomOccluderDrawCount++
+        }
+    }
+
+    private fun releaseCustomOccluderModels(delete: Boolean) {
+        if (delete) {
+            for (model in customOccluderModels.values) {
+                try {
+                    model?.release()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        customOccluderModels.clear()
+        lastCustomOccluderMeshCount = 0
+        lastCustomOccluderDrawCount = 0
     }
 
     private fun releaseEllipsoid(mesh: EllipsoidMesh) {
@@ -387,6 +564,7 @@ class OccluderPass {
 
     fun release() {
         try {
+            releaseCustomOccluderModels(delete = true)
             releaseEllipsoid(ellipsoidHigh)
             releaseEllipsoid(ellipsoidMed)
             releaseEllipsoid(ellipsoidLow)
