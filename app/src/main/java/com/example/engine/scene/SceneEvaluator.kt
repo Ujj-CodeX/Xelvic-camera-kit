@@ -125,13 +125,16 @@ class SceneEvaluator(val maxNodes: Int = 64) {
                 val parentOffset = node.parentIndex * 16
                 Matrix.multiplyMM(worldMatrices, offset, worldMatrices, parentOffset, localMatrix, 0)
             } else {
-                // Root node: apply rotationFollow and camera pose M
+                // Root node: apply rotationFollow and camera pose M.
+                // Values are validated against CompiledNode.ALLOWED_ROTATION_FOLLOW_VALUES by
+                // PackageValidator/Compiler; the `else` arm is a defensive default for
+                // programmatically constructed nodes and behaves exactly like "full".
                 when (node.rotationFollow) {
-                    "full" -> {
+                    CompiledNode.ROTATION_FOLLOW_FULL -> {
                         // Apply full head pose matrix M
                         Matrix.multiplyMM(worldMatrices, offset, pose, 0, localMatrix, 0)
                     }
-                    "roll" -> {
+                    CompiledNode.ROTATION_FOLLOW_ROLL -> {
                         // Only in-plane roll: create Z rotation matrix
                         val rollRad = Math.toRadians(faceState.rollDeg.toDouble()).toFloat()
                         val s = sin(rollRad); val c = cos(rollRad)
@@ -141,7 +144,7 @@ class SceneEvaluator(val maxNodes: Int = 64) {
                         tempMat[12] = pose[12]; tempMat[13] = pose[13]; tempMat[14] = pose[14]
                         Matrix.multiplyMM(worldMatrices, offset, tempMat, 0, localMatrix, 0)
                     }
-                    "none" -> {
+                    CompiledNode.ROTATION_FOLLOW_NONE -> {
                         // Fixed screen orientation at face position
                         Matrix.setIdentityM(tempMat, 0)
                         tempMat[12] = pose[12]; tempMat[13] = pose[13]; tempMat[14] = pose[14]

@@ -1,0 +1,918 @@
+<title>Geometry &amp; Head Binding Audit</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  /* Design plan: cool-paper engineering dossier. Teal accent, status-coded tables,
+     single reading column, mono for evidence paths. */
+  :root{
+    --bg:#f2f5f7; --surface:#ffffff; --surface-2:#e9eef3; --surface-3:#dde5ec;
+    --fg:#131b24; --muted:#586878; --muted-2:#77879a;
+    --line:#cfd8e1; --line-strong:#aab7c4;
+    --accent:#0c6b65; --accent-ink:#084f4a; --accent-soft:#d6ecea;
+    --ok:#176a45; --ok-bg:#ddf0e6;
+    --partial:#875600; --partial-bg:#f6ead0;
+    --missing:#a12d27; --missing-bg:#f7e2e0;
+    --verify:#3e4a9c; --verify-bg:#e4e6f7;
+    --code-bg:#ecf1f5; --code-fg:#33475c;
+    --shadow:0 1px 2px rgba(16,24,40,.05), 0 10px 28px rgba(16,24,40,.05);
+    --radius:10px;
+    --sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+    --display:"Space Grotesk","Inter",system-ui,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,"Cascadia Code",Consolas,monospace;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#0e141a; --surface:#151d25; --surface-2:#1a242e; --surface-3:#22303c;
+      --fg:#e7edf3; --muted:#9aabbb; --muted-2:#7c8d9e;
+      --line:#293745; --line-strong:#3a4a5a;
+      --accent:#54d1c6; --accent-ink:#8ce6de; --accent-soft:#173430;
+      --ok:#63d6a0; --ok-bg:#14301f;
+      --partial:#e8ae4d; --partial-bg:#33260f;
+      --missing:#f0817a; --missing-bg:#351917;
+      --verify:#9aa2f0; --verify-bg:#1d2140;
+      --code-bg:#1b2631; --code-fg:#b9cbdd;
+      --shadow:0 1px 2px rgba(0,0,0,.3), 0 12px 30px rgba(0,0,0,.25);
+      color-scheme:dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#0e141a; --surface:#151d25; --surface-2:#1a242e; --surface-3:#22303c;
+    --fg:#e7edf3; --muted:#9aabbb; --muted-2:#7c8d9e;
+    --line:#293745; --line-strong:#3a4a5a;
+    --accent:#54d1c6; --accent-ink:#8ce6de; --accent-soft:#173430;
+    --ok:#63d6a0; --ok-bg:#14301f;
+    --partial:#e8ae4d; --partial-bg:#33260f;
+    --missing:#f0817a; --missing-bg:#351917;
+    --verify:#9aa2f0; --verify-bg:#1d2140;
+    --code-bg:#1b2631; --code-fg:#b9cbdd;
+    --shadow:0 1px 2px rgba(0,0,0,.3), 0 12px 30px rgba(0,0,0,.25);
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:var(--sans); font-size:16px; line-height:1.62;
+    -webkit-font-smoothing:antialiased;
+    padding-left:max(16px,env(safe-area-inset-left,0px));
+    padding-right:max(16px,env(safe-area-inset-right,0px));
+  }
+  .page{max-width:1120px;margin:0 auto;padding-block:40px 80px}
+  a{color:var(--accent);text-underline-offset:3px}
+  a:hover{color:var(--accent-ink)}
+  h1,h2,h3,h4{font-family:var(--display);text-wrap:balance;line-height:1.15;margin:0}
+  h1{font-size:clamp(2.05rem,5vw,3.15rem);letter-spacing:-.02em}
+  h2{font-size:clamp(1.4rem,2.6vw,1.85rem);letter-spacing:-.01em}
+  h3{font-size:1.13rem;letter-spacing:-.005em}
+  h4{font-size:.95rem;letter-spacing:.01em}
+  p{margin:0}
+  code,.p{font-family:var(--mono);font-size:.8em;color:var(--code-fg)}
+  code{background:var(--code-bg);padding:.1em .35em;border-radius:4px;word-break:break-word}
+  .p{color:var(--muted);word-break:break-word}
+  .masthead{border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:34px}
+  .eyebrow{
+    display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;
+    font-size:.72rem;font-weight:600;letter-spacing:.13em;text-transform:uppercase;
+    color:var(--accent);margin-bottom:14px;
+  }
+  .eyebrow span{color:var(--muted-2);font-weight:500;letter-spacing:.06em;text-transform:none}
+  .dek{max-width:74ch;color:var(--muted);font-size:1.06rem;margin-top:16px}
+  .meta{
+    display:flex;flex-wrap:wrap;gap:.4rem 1.4rem;margin-top:22px;
+    font-size:.78rem;color:var(--muted-2);
+  }
+  .meta b{color:var(--fg);font-weight:600}
+  .verdict{
+    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:26px 26px 22px;margin-bottom:38px;
+  }
+  .verdict h2{font-size:1.25rem;margin-bottom:12px}
+  .verdict p{max-width:88ch;color:var(--fg)}
+  .verdict p+p{margin-top:10px}
+  .stats{
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:22px;
+  }
+  .stat{background:var(--surface-2);border-radius:8px;padding:13px 14px;min-width:0}
+  .stat .n{font-family:var(--display);font-size:1.85rem;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+  .stat .l{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-top:6px}
+  .stat.ok .n{color:var(--ok)} .stat.partial .n{color:var(--partial)}
+  .stat.missing .n{color:var(--missing)} .stat.verify .n{color:var(--verify)}
+  .toc{
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 26px;
+    margin:0 0 46px;padding:20px 22px;border:1px solid var(--line);border-radius:var(--radius);
+    background:var(--surface-2);
+  }
+  .toc a{font-size:.9rem;text-decoration:none;display:flex;gap:.55rem;padding:3px 0}
+  .toc a:hover{text-decoration:underline}
+  .toc .n{font-family:var(--mono);font-size:.78rem;color:var(--muted-2);padding-top:.12rem}
+  section{margin-bottom:52px;scroll-margin-top:20px}
+  .sechead{display:flex;flex-wrap:wrap;align-items:baseline;gap:.7rem;margin-bottom:8px}
+  .sechead .tag{
+    font-family:var(--mono);font-size:.72rem;font-weight:500;color:var(--accent);
+    background:var(--accent-soft);padding:.16em .5em;border-radius:4px;letter-spacing:.02em;
+  }
+  .lede{max-width:86ch;color:var(--muted);margin-bottom:20px}
+  .callout{
+    border-left:3px solid var(--accent);background:var(--surface-2);
+    padding:14px 18px;border-radius:0 8px 8px 0;margin:18px 0;
+  }
+  .callout.warn{border-left-color:var(--partial)}
+  .callout.bad{border-left-color:var(--missing)}
+  .callout p{font-size:.94rem}
+  .callout b{font-weight:600}
+  .tw{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);margin:14px 0 8px}
+  table{width:100%;border-collapse:collapse;font-size:.88rem;min-width:680px}
+  thead th{
+    text-align:left;font-family:var(--display);font-size:.74rem;font-weight:600;
+    text-transform:uppercase;letter-spacing:.07em;color:var(--muted);
+    padding:11px 13px;border-bottom:1px solid var(--line-strong);background:var(--surface-2);
+    vertical-align:bottom;
+  }
+  tbody td{padding:10px 13px;border-bottom:1px solid var(--line);vertical-align:top}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:hover{background:var(--surface-2)}
+  td.cap{font-weight:500;color:var(--fg)}
+  td.ev{font-size:.8rem;color:var(--muted)}
+  .s{
+    display:inline-flex;align-items:center;gap:.42em;font-size:.69rem;font-weight:700;
+    letter-spacing:.055em;text-transform:uppercase;padding:.24em .55em;border-radius:999px;
+    white-space:nowrap;
+  }
+  .s::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .s.ok{color:var(--ok);background:var(--ok-bg)}
+  .s.partial{color:var(--partial);background:var(--partial-bg)}
+  .s.missing{color:var(--missing);background:var(--missing-bg)}
+  .s.verify{color:var(--verify);background:var(--verify-bg)}
+  .note{font-size:.78rem;color:var(--muted-2);margin-top:4px}
+  .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+  .card{
+    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px 20px;min-width:0;
+  }
+  .card h4{margin-bottom:7px}
+  .card p{font-size:.88rem;color:var(--muted)}
+  .card ul{margin:8px 0 0;padding-left:1.15rem;font-size:.88rem;color:var(--muted)}
+  .card li{margin:3px 0}
+  .phase{
+    border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);
+    margin:18px 0;overflow:hidden;
+  }
+  .phase-h{
+    display:flex;flex-wrap:wrap;align-items:center;gap:12px;
+    padding:16px 20px;background:var(--surface-2);border-bottom:1px solid var(--line);
+  }
+  .phase-n{
+    font-family:var(--display);font-size:.78rem;font-weight:700;letter-spacing:.06em;
+    color:var(--accent);background:var(--accent-soft);padding:.28em .6em;border-radius:6px;
+  }
+  .phase-h h3{flex:1 1 260px;min-width:0;font-size:1.06rem}
+  .phase-h .risk{font-size:.72rem;color:var(--muted-2);text-transform:uppercase;letter-spacing:.07em}
+  .phase-b{padding:18px 20px}
+  .phase-b .goal{font-size:.92rem;color:var(--fg);margin-bottom:12px}
+  .phase-b h5{
+    margin:14px 0 5px;font-family:var(--display);font-size:.74rem;font-weight:600;
+    text-transform:uppercase;letter-spacing:.07em;color:var(--muted);
+  }
+  .phase-b ul{margin:0;padding-left:1.15rem;font-size:.88rem}
+  .phase-b li{margin:3px 0}
+  .deps{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .dep{font-family:var(--mono);font-size:.72rem;background:var(--code-bg);color:var(--code-fg);padding:.2em .5em;border-radius:4px}
+  .accept{background:var(--ok-bg);border-radius:8px;padding:12px 14px;margin-top:14px}
+  .accept h5{color:var(--ok);margin-top:0}
+  .accept ul{color:var(--fg)}
+  .dont{background:var(--surface-2);border-radius:8px;padding:12px 14px;margin-top:12px}
+  .dont h5{margin-top:0}
+  .dont ul{margin:0;padding-left:1.15rem;font-size:.86rem;color:var(--muted)}
+  .pill-row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  .pill{
+    font-size:.76rem;font-weight:600;padding:.3em .7em;border-radius:999px;
+    background:var(--surface-3);color:var(--fg);white-space:nowrap;
+  }
+  .layer{
+    display:grid;grid-template-columns:120px 1fr;gap:10px;align-items:center;
+    padding:9px 12px;border-radius:7px;background:var(--surface-2);margin:6px 0;
+    font-size:.86rem;
+  }
+  .layer b{font-family:var(--mono);font-size:.76rem;color:var(--accent)}
+  .layer span{color:var(--muted)}
+  footer{border-top:1px solid var(--line);padding-top:22px;color:var(--muted-2);font-size:.8rem}
+  @media (max-width:720px){
+    .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .toc{grid-template-columns:1fr}
+    .grid2{grid-template-columns:1fr}
+    .layer{grid-template-columns:1fr}
+    body{font-size:15px}
+  }
+  @media (prefers-reduced-motion: reduce){*{scroll-behavior:auto!important;transition:none!important}}
+</style>
+
+<div class="page">
+
+  <header class="masthead">
+    <div class="eyebrow">Xelvic Camera Kit <span>·</span> Xelvic Category 7 <span>×</span> Snap Category 5</div>
+    <h1>Geometry &amp; Head Binding</h1>
+    <p class="dek">A code-backed gap audit of Xelvic's scene and render layers against Snap Lens Studio's documented Head Binding, Face Occluder, Face Mesh, 2D Face Image and Face Image Picker capabilities, followed by a phased roadmap with dependencies and acceptance criteria.</p>
+    <div class="meta">
+      <div><b>Scope</b> Xelvic Cat 7 (engine/scene) plus the Cat 8 render components that implement Cat 5 behaviour</div>
+      <div><b>Method</b> Primary-doc review + full source inspection</div>
+      <div><b>Code changes</b> None</div>
+    </div>
+  </header>
+
+  <section class="verdict" style="scroll-margin-top:20px">
+    <h2>Verdict</h2>
+    <p>Xelvic has a real head-binding runtime, not a prototype. Its 468-vertex deforming face mesh, depth-only occluder, nine-stage pass graph, manifest-defined custom anchors, behaviour runtime and static-PBR glTF path are all implemented and covered by existing tests. The genuine lag is concentrated in <b>semantic completeness</b>, not basic capability: the anchor set covers 5 of Snap's 12 attachment points exactly, the 2D Face Image is missing four of its seven documented controls, the Face Mesh has no per-part geometry toggles or skull/ear UV1, and the glTF path has neither morph targets nor skinning.</p>
+    <p>Two findings need a decision before any implementation. First, <code>head_center</code> is documented as a cranium-style pivot but implemented as a forehead/temple surface point with hard-coded offsets; changing it is a global alignment change, not an additive fix. Second, the tracker delivers 478 landmarks while the mesh consumes 468, and the strictest validation guard requires 478 — a latent contract split that should be pinned before new geometry work lands.</p>
+    <div class="stats">
+      <div class="stat ok"><div class="n">24</div><div class="l">Implemented</div></div>
+      <div class="stat partial"><div class="n">10</div><div class="l">Partial</div></div>
+      <div class="stat missing"><div class="n">22</div><div class="l">Missing</div></div>
+      <div class="stat verify"><div class="n">3</div><div class="l">Requires validation</div></div>
+    </div>
+    <p class="note">59 audited capabilities across seven areas. Counts reflect the capability tables in Section 3; a capability is counted once, under its primary status.</p>
+  </section>
+
+  <nav class="toc" aria-label="Contents">
+    <a href="#method"><span class="n">01</span><span>Method, sources and limits</span></a>
+    <a href="#baseline"><span class="n">02</span><span>The documented Snap baseline</span></a>
+    <a href="#findings"><span class="n">03</span><span>Capability-by-capability findings</span></a>
+    <a href="#deps"><span class="n">04</span><span>Cross-category dependencies</span></a>
+    <a href="#gaps"><span class="n">05</span><span>The genuine gaps, ranked</span></a>
+    <a href="#roadmap"><span class="n">06</span><span>Phase roadmap</span></a>
+    <a href="#validation"><span class="n">07</span><span>Validation and test plan</span></a>
+    <a href="#risks"><span class="n">08</span><span>Risks and open decisions</span></a>
+    <a href="#appendix"><span class="n">09</span><span>Evidence index</span></a>
+  </nav>
+
+<section id="method">
+    <div class="sechead"><span class="tag">01</span><h2>Method, sources and limits</h2></div>
+    <p class="lede">The audit compares Snap's public documentation to the shipped Kotlin source, not to the project's own categorisation PDF. Where the two disagree, the primary document wins and the divergence is recorded.</p>
+
+    <h3>Documents read</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Source</th><th>What it establishes</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Snap Cat 5 #18 — Head Attached 3D Objects</td><td>Head Binding component, Face Index, Tracking Scope, the 12 Attachment Point Types, the default Face Occluder child</td><td class="ev">Primary, read</td></tr>
+          <tr><td class="cap">Snap Cat 5 #19 — ARCore Augmented Faces</td><td>Center pose behind the nose, three region poses, 468-point mesh, per-region skeletal bones</td><td class="ev">Primary, read</td></tr>
+          <tr><td class="cap">Snap Cat 5 #20 — Face Mesh</td><td>Face Index, six geometry toggles, External Mesh / External Scale / Expression Multiplier / Mesh Map UV, UV0 vs UV1, opacity texture</td><td class="ev">Primary, read</td></tr>
+          <tr><td class="cap">Snap Cat 5 #21 — Face Image (2D)</td><td>Texture plane, five blend modes, Alpha, Depth Test/Write, Stretch Mode, Align to Camera, Pivot Presets/Position, Flip</td><td class="ev">Primary, read</td></tr>
+          <tr><td class="cap">Snap Cat 5 #22 — Face Image Picker</td><td>Camera-roll face crop; explicitly deprecated in favour of Media Picker</td><td class="ev">Primary, read</td></tr>
+          <tr><td class="cap">Xelvic Category 7 &amp; 8 taxonomy</td><td>Project's own file map and claimed responsibilities</td><td class="ev">Cross-checked</td></tr>
+          <tr><td class="cap">Prior audits</td><td><span class="p">docs/categories/Xelvic SDK — Engineering Audit.txt</span>, <span class="p">xelvic_rendering_path_audit.md</span>, <span class="p">xelvic_tier_audit.md</span></td><td class="ev">Cross-checked</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Source inspected</h3>
+    <p>Full reads: <span class="p">engine/scene/*.kt</span> (10 files), <span class="p">engine/render/{OccluderPass, FaceMeshRenderer, ModelRenderer, GlbLoader, MaterialRegistry, SpriteRenderer, PassGraph, RenderGraph, RtPool, NodeRendererRegistry}.kt</span>, <span class="p">engine/pkg/{UvRegistry, FaceRegions, Compiler, PackageValidator, LegacyAdapters, CapabilityRegistry}.kt</span>, <span class="p">engine/perception/{FaceGeometryProvider, FaceGeometrySnapshot, MediaPipeFaceGeometryProvider}.kt</span>, <span class="p">engine/signal/{FaceState, FacePoseAdapter, PoseDecomposer, ProjectionParams}.kt</span>, all 11 filter manifests, and the geometry/binding test suite.</p>
+
+    <h3>Classification</h3>
+    <div class="grid2">
+      <div class="card"><h4><span class="s ok">Implemented</span></h4><p>A working production path exists, is consumed by the renderer, and has regression coverage. No further work is required for parity.</p></div>
+      <div class="card"><h4><span class="s partial">Partial</span></h4><p>A path exists but its semantics, scope or quality differs materially from the documented Snap behaviour. Extend, do not rebuild.</p></div>
+      <div class="card"><h4><span class="s missing">Missing</span></h4><p>No working path exists. Some items are declared in types or capability strings but have no consumer.</p></div>
+      <div class="card"><h4><span class="s verify">Requires validation</span></h4><p>Implemented or partly implemented, but the contract is ambiguous or unproven on device. Resolve before building on it.</p></div>
+    </div>
+
+    <div class="callout warn">
+      <p><b>Documentation drift found.</b> The categorisation PDF's “Xelvic SDK Target File(s)” column names <span class="p">AnchorTransformSolver.kt</span>, <span class="p">HeadOccluderMesh.kt</span>, <span class="p">CanonicalFaceModel.kt</span>, <span class="p">MakeupLayerRenderer.kt</span>, <span class="p">FaceWarpRenderer.kt</span> and <span class="p">FilterCatalog.kt</span>. None of those files exist. The actual implementations are <span class="p">AnchorResolver.kt</span>, <span class="p">OccluderPass.kt</span>, <span class="p">FaceMeshRenderer.kt</span>, <span class="p">SpriteRenderer.kt</span> and <span class="p">RecolorPass.kt</span>. Treat the PDF as a capability map, not a file map.</p>
+    </div>
+    <div class="callout">
+      <p><b>Count correction.</b> The taxonomy summary says “13 Attachment Points”; the primary Snap document lists <b>12</b>. This audit uses the primary document's twelve.</p>
+    </div>
+
+    <h3>Limits of this audit</h3>
+    <ul style="font-size:.9rem;color:var(--muted);max-width:88ch;padding-left:1.2rem">
+      <li>Evidence is static source inspection plus the JVM/Robolectric test suite. No on-device capture, thermal run or frame-time trace was performed.</li>
+      <li>The Snap PDFs are scanned pages; they were read through the project's existing OCR extracts, cross-checked against the page images where wording mattered.</li>
+      <li>“Documented Snap capability” means public Lens Studio documentation. It is not evidence of Snap's private engine internals.</li>
+      <li>This audit does not cover Snap Cat 6 (render targets, MSAA/TAA) or Cat 7 (performance budgets) except where an occluder control depends on them.</li>
+    </ul>
+  </section>
+
+  <section id="baseline">
+    <div class="sechead"><span class="tag">02</span><h2>The documented Snap baseline</h2></div>
+    <p class="lede">Snap Category 5 is six capabilities in five documents. The list below is the yardstick; every row in Section 3 maps back to one of these.</p>
+
+    <h3>Head Binding — twelve attachment point types</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>#</th><th>Attachment Point Type</th><th>Documented meaning</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td class="cap">Head Center</td><td>The head-level origin for headwear and hats</td></tr>
+          <tr><td>2</td><td class="cap">Candide Center</td><td>Centre of the Candide parametric face</td></tr>
+          <tr><td>3</td><td class="cap">Face Mesh Center</td><td>Centre of the deforming face mesh</td></tr>
+          <tr><td>4</td><td class="cap">Left Eyeball</td><td>Subject-left eyeball centre</td></tr>
+          <tr><td>5</td><td class="cap">Right Eyeball</td><td>Subject-right eyeball centre</td></tr>
+          <tr><td>6</td><td class="cap">Mouth Center</td><td>Centre of the mouth</td></tr>
+          <tr><td>7</td><td class="cap">Chin</td><td>Chin point</td></tr>
+          <tr><td>8</td><td class="cap">Forehead</td><td>Centre forehead</td></tr>
+          <tr><td>9</td><td class="cap">Left Forehead</td><td>Subject-left forehead region</td></tr>
+          <tr><td>10</td><td class="cap">Right Forehead</td><td>Subject-right forehead region</td></tr>
+          <tr><td>11</td><td class="cap">Left Cheek</td><td>Subject-left cheek</td></tr>
+          <tr><td>12</td><td class="cap">Right Cheek</td><td>Subject-right cheek</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Also documented: Face Index (0, 1, 2 … selects which tracked face), Tracking Scope (source other than the camera), and a Face Occluder child that hides parts of 3D models as the head turns. A custom occluder is made by assigning an Occluder material to a custom mesh.</p>
+
+    <h3>Face Occluder</h3>
+    <ul style="font-size:.92rem;color:var(--muted);max-width:88ch;padding-left:1.2rem">
+      <li>Ships as a child of Head Binding; represents the user's head in the scene.</li>
+      <li>Hides geometry behind the face and cranium, e.g. glasses arms disappearing behind the head during yaw.</li>
+      <li>Reusable with a custom mesh plus an Occluder material.</li>
+      <li>Snap Cat 6 adds the TAA-specific control: <i>Discard Velocity But Write Depth</i>, so an occluder does not drag the face in the background.</li>
+    </ul>
+
+    <h3>Face Mesh</h3>
+    <ul style="font-size:.92rem;color:var(--muted);max-width:88ch;padding-left:1.2rem">
+      <li>Face Index and Tracking Scope.</li>
+      <li>Six geometry toggles: Face, Eye, Eye Corner, Mouth, Skull, Ear. Defaults: Face and Eye Corner.</li>
+      <li>External Mesh with External Scale, Expression Multiplier, and Mesh Map UV (Texcoord0–3); extra blend shapes may be added to the external mesh.</li>
+      <li>UV0 maps the face without the skull; UV1 is required when Skull or Ear geometry is enabled.</li>
+      <li>Opacity texture on a PBR material hides parts of the mesh; material blend mode Normal enables transparency.</li>
+      <li>Material controls include Depth Test, Depth Write, Depth Function, Two Sided, Cull Mode, Blend Mode, Polygon Offset.</li>
+    </ul>
+
+    <h3>2D Face Image</h3>
+    <ul style="font-size:.92rem;color:var(--muted);max-width:88ch;padding-left:1.2rem">
+      <li>A 2D textured plane attached to the head.</li>
+      <li>Blend Mode: Normal, Multiply, Overlay, Screen, Soft Light.</li>
+      <li>Alpha; Depth Test; Depth Write.</li>
+      <li>Stretch Mode (fit to bounding box).</li>
+      <li>Align to Camera: the image faces the camera and does not rotate with the head. Off by default.</li>
+      <li>Pivot Presets and Pivot Position; Flip horizontally or vertically.</li>
+    </ul>
+
+    <h3>Face Image Picker</h3>
+    <ul style="font-size:.92rem;color:var(--muted);max-width:88ch;padding-left:1.2rem">
+      <li>Takes a camera-roll image centred on a face and applies it to 3D objects.</li>
+      <li>Settings: Show On Start, Crop to Face, Scale (UV), Face Region.</li>
+      <li>Optional FaceMesh object displays the picked face on a 3D object.</li>
+      <li>Marked deprecated by Snap in favour of Media Picker Texture.</li>
+    </ul>
+  </section>
+
+  <section id="findings">
+    <div class="sechead"><span class="tag">03</span><h2>Capability-by-capability findings</h2></div>
+    <p class="lede">Each table lists the audited capability, its status, and the exact source evidence. “— none” means a repo-wide search found no implementation.</p>
+
+    <h3>A. Head Binding and attachment points</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability</th><th>Status</th><th>Evidence and finding</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Head Binding component: anchor a node to the head</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">CompiledEffect.kt:49</span> carries <span class="p">anchor: String?</span>; <span class="p">SceneEvaluator.kt:54-67</span> resolves it and folds the offset into the node matrix. Root nodes are multiplied by the head pose.</td></tr>
+          <tr><td class="cap">Head Center</td><td><span class="s partial">Partial</span></td><td class="ev"><span class="p">AnchorResolver.kt:79-108</span> derives it from forehead <b>#10</b> and temple <b>#333</b> minus hard-coded <span class="p">0.40</span> and <span class="p">0.44</span> FW. The class doc at <span class="p">:10-11</span> claims a <span class="p">cheek_mid + R*FW*[0, 0.2, −0.12]</span> construction the code does not perform. The pose origin itself is the cheek midpoint, not a cranium pivot: <span class="p">MediaPipeFaceGeometryProvider.kt:408-413</span>.</td></tr>
+          <tr><td class="cap">Candide Center</td><td><span class="s missing">Missing</span></td><td class="ev">— none. Zero occurrences of <span class="p">candide</span> in the source tree.</td></tr>
+          <tr><td class="cap">Face Mesh Center</td><td><span class="s missing">Missing</span></td><td class="ev">— none. No <span class="p">face_mesh_center</span> anchor and no mesh-centroid resolver.</td></tr>
+          <tr><td class="cap">Left Eyeball / Right Eyeball</td><td><span class="s missing">Missing</span></td><td class="ev"><span class="p">AnchorResolver.kt:275-283</span> maps <span class="p">eye_left</span>/<span class="p">eye_right</span> to outer eye corners <b>#263</b>/<b>#33</b>, not eyeball centres. Iris centres <b>#468</b>/<b>#473</b> exist (<span class="p">FaceRegions.kt:86-96</span>) but are never used by the resolver.</td></tr>
+          <tr><td class="cap">Mouth Center / Chin / Forehead / Left &amp; Right Cheek</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">AnchorResolver.kt:263-273</span> (#152, #13), <span class="p">:245-249</span> (#10), <span class="p">:298-308</span> (#280, #50), each with a uniform <span class="p">+0.02</span> FW Z nudge.</td></tr>
+          <tr><td class="cap">Left Forehead / Right Forehead</td><td><span class="s missing">Missing</span></td><td class="ev">No built-in anchors. “Left forehead” is approximated only by a package-level custom anchor, <span class="p">forehead_left_hairline</span> (#297/#338/#332), in the periwinkle and sunflower manifests; there is no right counterpart.</td></tr>
+          <tr><td class="cap">Face Index (multi-face)</td><td><span class="s missing">Missing</span></td><td class="ev"><span class="p">FaceGeometryProvider.kt:20</span> defaults <span class="p">maxFaces = 1</span>; <span class="p">MediaPipeFaceGeometryProvider.kt:1806</span> sets it; only <span class="p">landmarksList[0]</span> is ever read (<span class="p">:3389</span>). No <span class="p">faceIndex</span> on the snapshot, state or provider.</td></tr>
+          <tr><td class="cap">Tracking Scope</td><td><span class="s missing">Missing</span></td><td class="ev">Only the camera path exists. <span class="p">ProviderRegistry</span> selects a provider, not a tracking source; no texture/alternate-scope abstraction.</td></tr>
+          <tr><td class="cap">Custom attachment points</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">Compiler.kt:169-213</span> parses manifest <span class="p">anchors</span> as weighted landmark IDs plus <span class="p">offsetFW</span>; <span class="p">PackageValidator.kt:130-146</span> checks IDs 0–477; <span class="p">AnchorResolver.kt:167-221</span> resolves them.</td></tr>
+          <tr><td class="cap">Per-anchor orientation and Z offset</td><td><span class="s partial">Partial</span></td><td class="ev">An anchor produces only a 3-float FW offset. Orientation lives on the node via <span class="p">rotationFollow</span> (<span class="p">SceneEvaluator.kt:123-153</span>) and applies to root nodes only. Snap's per-attachment-point rotation and offset object is not modelled.</td></tr>
+          <tr><td class="cap">Unknown-anchor validation</td><td><span class="s verify">Requires validation</span></td><td class="ev"><span class="p">AnchorResolver.kt:359-361</span> silently returns <span class="p">[0,0,0]</span> for an unknown name. Neither <span class="p">PackageValidator</span> nor <span class="p">Compiler</span> checks that <span class="p">node.anchor</span> is resolvable. A typo degrades silently to the pose origin.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Net: 5 of 12 Snap attachment points are exact (Mouth Center, Chin, Forehead, both Cheeks), 1 is semantically partial (Head Center), and 6 are absent as built-ins (Candide, Face Mesh Center, both Eyeballs, both Foreheads).</p>
+
+    <h3>B. Face Occluder</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability</th><th>Status</th><th>Evidence and finding</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Depth-only, colour-masked occluder</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">OccluderPass.kt:254-266</span> sets <span class="p">glDepthMask(true)</span> and <span class="p">glColorMask(false,false,false,false)</span>; <span class="p">:373-379</span> restores colour writes. The occluder really is depth-only.</td></tr>
+          <tr><td class="cap">Occluder runs before props and sprites</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">PassGraph.kt:309-391</span> fixes the nine-stage order; <span class="p">occluders</span> is stage 4, <span class="p">opaque_nodes</span> 5, <span class="p">transparent_nodes</span> 6, <span class="p">overlay_nodes</span> 8. <span class="p">RenderGraph.kt:655-723</span> executes it in order.</td></tr>
+          <tr><td class="cap">Default face-mesh occluder</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">OccluderPass.kt:214-252</span> builds the 468-vertex canonical mesh from <span class="p">UvRegistry</span> topology; <span class="p">:307-323</span> updates vertices per frame with <span class="p">pushBackFW</span>.</td></tr>
+          <tr><td class="cap">Cranium / head proxy</td><td><span class="s partial">Partial</span></td><td class="ev"><span class="p">OccluderPass.kt:84-159</span> generates a procedural ellipsoid at three LODs (425/247/117 vertices). <span class="p">:106-109</span> flattens the front hemisphere to 0.25 and shifts it to −0.45, so it is a dome behind the face by construction, not a modelled head. <span class="p">LegacyAdapters.kt:291-321</span> maps manifest <span class="p">headProxy</span> onto it.</td></tr>
+          <tr><td class="cap">Nose-bridge occlusion</td><td><span class="s partial">Partial</span></td><td class="ev">No dedicated nose occluder. The nose is covered only implicitly by the generic 468 mesh. <span class="p">FaceRegions.kt:99-102</span> defines a <span class="p">NOSE_BRIDGE</span> loop, but it feeds 2D masks and warp anchors, not the occluder.</td></tr>
+          <tr><td class="cap">Custom occluder mesh + Occluder material</td><td><span class="s missing">Missing</span></td><td class="ev">Occluder shapes are limited to <span class="p">ellipsoid</span>, <span class="p">faceMesh</span> and <span class="p">box</span> (<span class="p">RenderGraph.kt:670-681</span>; <span class="p">LegacyAdapters.kt:713-776</span> emits boxes for ear/temple proxies). No asset-backed occluder mesh and no Occluder material template.</td></tr>
+          <tr><td class="cap">Discard Velocity But Write Depth / velocity buffer</td><td><span class="s missing">Missing</span></td><td class="ev">No velocity buffer, motion-vector texture or discard-velocity flag anywhere. The only “velocity” code is head-pose velocity in the signal layer. Relevant only once TAA exists (Cat 6), but the per-occluder flag is absent.</td></tr>
+          <tr><td class="cap">Depth format and GL state isolation</td><td><span class="s verify">Requires validation</span></td><td class="ev"><span class="p">CompositionSurface.kt:831-839</span> uses <span class="p">DEPTH_COMPONENT24</span> for the live scene; <span class="p">RtPool.kt:404-416</span> and <span class="p">OffscreenRenderer.kt:387</span> use <span class="p">DEPTH_COMPONENT16</span>. No <span class="p">DEPTH24_STENCIL8</span>. <span class="p">OccluderPass.beginPass</span> never sets <span class="p">glDepthFunc</span>, <span class="p">glBlendFunc</span> or <span class="p">glCullFace</span>, so state leaks in from the previous node.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>C. 3D Face Mesh</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability</th><th>Status</th><th>Evidence and finding</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Deforming 468-vertex mesh</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">UvRegistry.kt:33-37</span> pins 468 vertices / 898 triangles / 2694 indices; <span class="p">FaceMeshRenderer.kt:91-112</span> maps landmark <i>i</i> directly to vertex <i>i</i> each frame. Topology is Base64-baked (<span class="p">UvRegistry.kt:114, 167</span>) and SHA-verified.</td></tr>
+          <tr><td class="cap">Face / Eye / Eye-corner / Mouth geometry toggles</td><td><span class="s missing">Missing</span></td><td class="ev">One monolithic 898-triangle draw (<span class="p">FaceMeshRenderer.kt:827</span>) with no sub-range. The only “region” concept is a texture mask (<span class="p">Compiler.kt:303-319</span>), not geometry selection.</td></tr>
+          <tr><td class="cap">Skull geometry</td><td><span class="s missing">Missing</span></td><td class="ev">— none. The topology has no skull polygons; the occluder ellipsoid is a stand-in, not mesh geometry.</td></tr>
+          <tr><td class="cap">Ear geometry</td><td><span class="s missing">Missing</span></td><td class="ev">— none. <span class="p">ear_left</span>/<span class="p">ear_right</span> anchors exist only as static canonical fallback offsets (<span class="p">AnchorResolver.kt:347-352</span>), not mesh vertices.</td></tr>
+          <tr><td class="cap">UV1 for skull and ears</td><td><span class="s missing">Missing</span></td><td class="ev">Exactly one UV set exists: attribute 1 is a vec2 UV0, attribute 2 is a scalar region weight (<span class="p">FaceMeshRenderer.kt:411-440</span>). No <span class="p">TEXCOORD_1</span> path.</td></tr>
+          <tr><td class="cap">External Mesh, External Scale, Mesh Map UV</td><td><span class="s missing">Missing</span></td><td class="ev">— none. The renderer always sources <span class="p">UvRegistry.CANONICAL_UVS</span>/<span class="p">CANONICAL_TRIANGLES</span> (<span class="p">FaceMeshRenderer.kt:358-360</span>).</td></tr>
+          <tr><td class="cap">Expression Multiplier</td><td><span class="s missing">Missing</span></td><td class="ev">— none. Expressions never displace vertices; only <span class="p">jawOpen</span>, <span class="p">eyeBlinkLeft</span>/<span class="p">Right</span> attenuate a texture mask (<span class="p">FaceMeshRenderer.kt:270-278</span>).</td></tr>
+          <tr><td class="cap">Opacity texture / mask</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">FaceMeshRenderer.kt:704-705, 787, 809-814</span> bind <span class="p">uMask</span>; <span class="p">MaterialRegistry.kt:421-447</span> multiplies mask × region × opacity × tint. Region masks are rasterised by <span class="p">RegionMaskPass</span>.</td></tr>
+          <tr><td class="cap">Topology and UV verification</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">UvRegistry.kt:401-644</span> verifies model SHA, UV layout and triangles against the pinned <span class="p">.task</span> bundle; <span class="p">FaceMeshTextureStep8UnitTest.kt</span> covers identity, correspondence and rejection of legacy layouts.</td></tr>
+          <tr><td class="cap">468 vs 478 landmark contract</td><td><span class="s verify">Requires validation</span></td><td class="ev"><span class="p">FaceGeometrySnapshot.kt:65-72</span> rejects any face with fewer than <b>478×3</b> floats; the mesh consumes <b>468</b> (<span class="p">FaceMeshRenderer.kt:67</span>). The tracker appends 10 iris landmarks (<span class="p">FaceRegions.kt:86-96</span>). No explicit adapter states “mesh = first 468, tracker = 478 + 10 optional”.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+<h3>D. 2D Face Image</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability</th><th>Status</th><th>Evidence and finding</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Textured quad anchored to an attachment point</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">SpriteRenderer.kt:496-504</span> defines a unit quad; <span class="p">Compiler.kt:271-273</span> reads <span class="p">size.widthFW/heightFW</span>; <span class="p">SceneEvaluator.kt:54-83</span> applies anchor + size + face width.</td></tr>
+          <tr><td class="cap">Blend modes: Normal / Multiply / Overlay / Screen / Soft Light</td><td><span class="s partial">Partial</span></td><td class="ev"><span class="p">SpriteRenderer.kt:294-316</span> implements alpha, opaque, additive, screen and multiply. <b>Overlay is absent</b> (falls through to alpha); <b>Soft Light is absent</b> for sprites even though <span class="p">CapabilityRegistry.kt:44</span> advertises <span class="p">blend.softLight@1</span>. SoftLight exists only in the face-texture shader (<span class="p">MaterialRegistry.kt:401-416</span>).</td></tr>
+          <tr><td class="cap">Alpha</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">RenderGraph.kt:849</span> multiplies node opacity × visibility × material opacity; <span class="p">SpriteRenderer.kt:582-585, 640</span> uploads it as <span class="p">uColor</span>. Behaviors can animate it (<span class="p">Compiler.kt:691, 801</span>).</td></tr>
+          <tr><td class="cap">Depth Test</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">Compiler.kt:162</span> parses <span class="p">depthTest</span> from the material; <span class="p">RenderGraph.kt:870-875</span> enables/disables <span class="p">GL_DEPTH_TEST</span>. It is a <i>material</i> flag, not a node flag.</td></tr>
+          <tr><td class="cap">Depth Write</td><td><span class="s ok">Implemented</span></td><td class="ev">Same path: <span class="p">Compiler.kt:163</span>, <span class="p">RenderGraph.kt:875</span> <span class="p">glDepthMask(…)</span>. Overlay nodes hard-code depth off (<span class="p">RenderGraph.kt:899-900</span>).</td></tr>
+          <tr><td class="cap">Stretch Mode</td><td><span class="s missing">Missing</span></td><td class="ev">The quad is always stretched to <span class="p">widthFW × heightFW</span>; texture aspect is never consulted for sizing (<span class="p">SpriteRenderer.kt:176-177</span> uses it only for a flipbook half-texel inset). A <span class="p">fit</span> field exists but is overlay-only and offers only cover/contain (<span class="p">Compiler.kt:463-465</span>).</td></tr>
+          <tr><td class="cap">Align to Camera (billboard)</td><td><span class="s missing">Missing</span></td><td class="ev">No billboard path. <span class="p">rotationFollow</span> selects how the <i>head</i> pose is applied: <span class="p">full</span>, <span class="p">roll</span>, <span class="p">none</span> (<span class="p">SceneEvaluator.kt:128-153</span>). Nothing reads the camera/view rotation to face the quad at the viewer.</td></tr>
+          <tr><td class="cap">Pivot Presets and Pivot Position</td><td><span class="s partial">Partial</span></td><td class="ev">A continuous normalized pivot <span class="p">[0..1]²</span> is parsed (<span class="p">Compiler.kt:274-282</span>) and applied (<span class="p">SceneEvaluator.kt:107-118</span>). No named presets, and it applies to <span class="p">sprite</span> nodes only.</td></tr>
+          <tr><td class="cap">Flip horizontally / vertically</td><td><span class="s missing">Missing</span></td><td class="ev">— none. UVs are fixed at the quad definition; no flip flag is parsed.</td></tr>
+          <tr><td class="cap">Arbitrary local rotation</td><td><span class="s partial">Partial</span></td><td class="ev"><span class="p">Compiler.kt:238-269</span> parses position, scale and <span class="p">rotationFollow</span>, but <b>never <span class="p">transform.rotation</span></b>; <span class="p">baseRotation</span> stays identity. Rotation comes only from the head pose or animated slots.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Net: 4 of 7 documented control groups are complete. Stretch Mode, Align to Camera and Flip have no path; blend modes and pivot are partial; arbitrary rotation is silently dropped.</p>
+
+    <h3>E. glTF head-attached props — the vehicle for Head Binding</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability</th><th>Status</th><th>Evidence and finding</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Static PBR glTF mesh</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">GlbLoader.kt</span> parses POSITION/NORMAL/TEXCOORD_0, PBR factors, base-color / metallic-roughness / normal / occlusion / emissive textures, alpha mode and double-sided. <span class="p">MaterialRegistry.kt:176-232</span> implements GGX, Smith, Fresnel, normal mapping and ACES.</td></tr>
+          <tr><td class="cap">Node hierarchy and TRS</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">GlbLoader.kt:345-399</span> parses TRS and parent links; <span class="p">ModelRenderer.kt</span> composes the hierarchy and applies tier visibility.</td></tr>
+          <tr><td class="cap">TRS animation clips</td><td><span class="s partial">Partial</span></td><td class="ev"><span class="p">GlbLoader.kt:403-438</span> parses animation samplers; <span class="p">ModelRenderer.kt:542-636</span> plays translation/scale (lerp) and rotation (slerp). Interpolation mode is never read: STEP and CUBICSPLINE are silently treated as LINEAR/SLERp.</td></tr>
+          <tr><td class="cap">Morph targets / shape keys</td><td><span class="s missing">Missing</span></td><td class="ev">— none. <span class="p">GlbLoader</span> never reads <span class="p">primitive.targets</span>, <span class="p">mesh.weights</span> or <span class="p">targetNames</span>; the vertex interleave is fixed at 8 floats. No morph-weight driver is wired to <span class="p">face.blend.*</span>.</td></tr>
+          <tr><td class="cap">Skinning / bones / joints</td><td><span class="s missing">Missing</span></td><td class="ev">— none. No <span class="p">skins</span>, <span class="p">JOINTS_0</span>, <span class="p">WEIGHTS_0</span> or <span class="p">inverseBindMatrices</span>; shaders have no joint palette. ARCore's per-region bone binding has no equivalent.</td></tr>
+          <tr><td class="cap">glTF conformance beyond the happy path</td><td><span class="s partial">Partial</span></td><td class="ev">Not handled: sparse accessors, <span class="p">KHR_*</span> extensions, samplers (hard-coded LINEAR/REPEAT at <span class="p">GlbLoader.kt:624-627</span>), <span class="p">TEXCOORD_1</span>, TANGENT, COLOR_0, primitive modes other than triangles, matrix-authored nodes, URI images. uint indices are parsed but truncated into <span class="p">ShortArray</span>.</td></tr>
+          <tr><td class="cap">LOD</td><td><span class="s ok">Implemented</span></td><td class="ev">Manifest/LegacyAdapter creates one model node per tier (<span class="p">LegacyAdapters.kt:778-816</span>); <span class="p">TierPolicy.isNodeVisibleInTier</span> gates them; glb-internal nodes are filtered by <span class="p">lod_a/b/c</span> name (<span class="p">ModelRenderer.kt:532-540</span>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>F. Face Image Picker</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability</th><th>Status</th><th>Evidence and finding</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Camera-roll face crop to texture</td><td><span class="s missing">Missing</span></td><td class="ev">— none. No camera-roll picker, face crop, <span class="p">Crop to Face</span>, UV <span class="p">Scale</span> or <span class="p">Face Region</span> concept. Snap marks this capability deprecated.</td></tr>
+          <tr><td class="cap">FaceMesh object for a picked face</td><td><span class="s missing">Missing</span></td><td class="ev">— none. No photo-driven face texture mapping onto the deforming mesh.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout">
+      <p><b>Recommendation:</b> do not build Face Image Picker. Snap has deprecated it in favour of Media Picker Texture, and the capability is an Android media-picker problem rather than a render-graph problem. If face-swap is a product requirement, scope it as an app-layer feature that feeds a texture into the existing <span class="p">faceTexture@1</span> material.</p>
+    </div>
+
+    <h3>G. Scene and binding runtime (the Cat 7 substrate)</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability</th><th>Status</th><th>Evidence and finding</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Compiled lens IR</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">CompiledEffect.kt</span> holds nodes, materials, pass graph, anchors and behaviour descriptors; <span class="p">Compiler.kt</span> produces it; <span class="p">LegacyAdapters.kt</span> normalises <span class="p">xfilter/3</span> and <span class="p">xfilter-face-3d/1</span>.</td></tr>
+          <tr><td class="cap">Signals: 52 blendshapes, pose, time, tap</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">SignalBus.kt:25-49</span>; <span class="p">SignalSourceRegistry.kt:20-34</span> lists the 52 ARKit/MediaPipe names; yaw/pitch/roll are produced in <span class="p">SignalPipeline.kt:169-172</span>.</td></tr>
+          <tr><td class="cap">Behaviour runtime: clip, map, trigger, spring</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">BehaviorRegistry.kt:9-14</span>; ordered pass in <span class="p">BehaviorRunner.kt:160-234</span> (Base → Clips → Maps → Springs → Fade); persistent per-frame state.</td></tr>
+          <tr><td class="cap">OnAwake / Update / LateUpdate lifecycle hooks</td><td><span class="s partial">Partial</span></td><td class="ev">There is one ordered per-frame pass, not per-behaviour lifecycle hooks. Behaviours start on <span class="p">startOn</span>/face-acquired (<span class="p">BehaviorRunner.kt:193-209</span>); no Awake/Start distinction, no LateUpdate phase.</td></tr>
+          <tr><td class="cap">Expression VM</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">ExpressionVM.kt</span> plus <span class="p">ExpressionFunctionRegistry.kt</span>; zero-allocation evaluation is asserted in <span class="p">AnchorCorrectnessG1UnitTest.kt:607</span>.</td></tr>
+          <tr><td class="cap">Property slots</td><td><span class="s ok">Implemented</span></td><td class="ev"><span class="p">PropertySlots.kt:12-99</span> stores position/rotation/scale/opacity/visibility and dynamic params. Note: no matrix slot; world matrices are composed downstream in <span class="p">SceneEvaluator.worldMatrices</span>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="deps">
+    <div class="sechead"><span class="tag">04</span><h2>Cross-category dependencies</h2></div>
+    <p class="lede">No Cat 5 gap is confined to one category. The table below is the dependency spine a reviewer should check before approving any phase.</p>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Capability area</th><th>Depends on</th><th>What breaks if it changes</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Attachment points</td><td class="ev">Cat 4 perception (478 landmarks, iris), Cat 5 signal (pose, face width, roll), Cat 6 package (Compiler, PackageValidator), Cat 8 render (DebugOverlay)</td><td class="ev">Every anchored node in all 11 packages; calibration offsets; the side-convention tests.</td></tr>
+          <tr><td class="cap">Head origin / cranium pivot</td><td class="ev">Cat 5 <span class="p">FacePoseAdapter</span>, <span class="p">MediaPipeFaceGeometryProvider.calibratePoseMatrix</span></td><td class="ev">Global: every anchor, occluder, face mesh vertex and prop placement is expressed relative to the pose origin.</td></tr>
+          <tr><td class="cap">Occlusion</td><td class="ev">Cat 8 <span class="p">OccluderPass</span>, <span class="p">PassGraph</span>, <span class="p">RenderGraph</span>, <span class="p">RtPool</span>, <span class="p">CompositionSurface</span>; Cat 6 <span class="p">GlbLoader</span> / <span class="p">MaterialRegistry</span> for a custom mesh</td><td class="ev">Depth buffer format, pass ordering, all 3D prop visibility, still-photo parity.</td></tr>
+          <tr><td class="cap">Face Mesh geometry</td><td class="ev">Cat 6 <span class="p">UvRegistry</span> topology, Cat 8 <span class="p">FaceMeshRenderer</span> attribute layout, <span class="p">RegionMaskPass</span>, <span class="p">MaterialRegistry</span> shaders; Cat 6 <span class="p">Compiler</span> node schema</td><td class="ev">Topology SHA pinning; mask UV correspondence; every face-texture and face-paint package.</td></tr>
+          <tr><td class="cap">2D Face Image</td><td class="ev">Cat 7 <span class="p">SceneEvaluator</span> (needs a camera/view matrix for billboard), <span class="p">AnchorResolver</span>; Cat 8 <span class="p">SpriteRenderer</span>, <span class="p">RenderGraph</span>, <span class="p">TextureCache</span>; Cat 6 <span class="p">Compiler</span> / validator</td><td class="ev">Sprite placement, offscreen CPU path parity, all sticker packages.</td></tr>
+          <tr><td class="cap">glTF morph / skinning</td><td class="ev">Cat 8 <span class="p">GlbLoader</span>, <span class="p">ModelRenderer</span>, <span class="p">MaterialRegistry</span>; Cat 7 <span class="p">PropertySlots</span>, <span class="p">SceneEvaluator</span>; Cat 6 <span class="p">Compiler</span> behaviour binding</td><td class="ev">PBR oracle tests, animation clips, LOD tier selection, GPU budget.</td></tr>
+          <tr><td class="cap">Multi-face / Face Index</td><td class="ev">Cat 4 provider + snapshot, Cat 5 <span class="p">FaceState</span> / <span class="p">SignalPipeline</span>, Cat 7 <span class="p">SignalBus</span> / <span class="p">AnchorResolver</span> / <span class="p">SceneEvaluator</span>, Cat 8 <span class="p">RenderGraph</span> / <span class="p">OccluderPass</span></td><td class="ev">The single-face assumption is pervasive; this is the highest-blast-radius item in the list.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Execution layers</h3>
+    <div class="layer"><b>L1 · perception</b><span>478 landmarks, 52 blendshapes, facial transformation matrix, iris 468–477</span></div>
+    <div class="layer"><b>L2 · signal</b><span>pose calibration, one-euro filtering, prediction, <span class="p">FaceState</span> with yaw/pitch/roll and face width</span></div>
+    <div class="layer"><b>L3 · scene</b><span><span class="p">AnchorResolver</span> → <span class="p">SignalBus</span> → <span class="p">ExpressionVM</span> → <span class="p">BehaviorRunner</span> → <span class="p">SceneEvaluator</span> → <span class="p">PropertySlots</span></span></div>
+    <div class="layer"><b>L4 · render</b><span>nine-stage <span class="p">PassGraph</span> → <span class="p">RenderGraph</span> → occluders → opaque/transparent nodes → post → overlay</span></div>
+    <div class="layer"><b>L5 · output</b><span><span class="p">CompositionSurface</span> (live), <span class="p">OffscreenRenderer</span> (photo), <span class="p">VideoRecorderPipeline</span> (capture)</span></div>
+  </section>
+
+<section id="gaps">
+    <div class="sechead"><span class="tag">05</span><h2>The genuine gaps, ranked</h2></div>
+    <p class="lede">Ranking is by documented-parity value per unit of implementation risk. Tier 0 is a gate; Tiers 1–2 are additive and reversible; Tier 3 changes data or shader contracts; Tier 4 should be deferred or declined.</p>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Tier</th><th>Gap</th><th>Why it ranks here</th><th>Effort</th></tr></thead>
+        <tbody>
+          <tr><td><span class="pill">T0 · gate</span></td><td class="cap">468/478 contract; unknown-anchor validation; <span class="p">eyeLine</span> dead branch; <span class="p">blend.softLight@1</span> over-advertised</td><td class="ev">Ambiguity that would contaminate every later phase. Cheap to resolve, expensive to discover late.</td><td class="ev">Low</td></tr>
+          <tr><td><span class="pill">T1 · parity</span></td><td class="cap">2D Face Image: Align to Camera, Stretch Mode, Pivot Presets, Flip, Overlay/SoftLight, local rotation</td><td class="ev">Seven documented controls, six of them absent or partial, all confined to the sprite path. Highest visible parity per line of code.</td><td class="ev">Low–medium</td></tr>
+          <tr><td><span class="pill">T1 · parity</span></td><td class="cap">Attachment points: both Foreheads, both Eyeballs; per-anchor orientation and Z offset</td><td class="ev">Completes the Head Binding surface that packages already author against. Additive to the existing resolver.</td><td class="ev">Medium</td></tr>
+          <tr><td><span class="pill">T2 · structure</span></td><td class="cap">Custom occluder mesh; nose-bridge occluder; occluder GL-state isolation; depth-format unification</td><td class="ev">Closes the most visible occlusion artefacts and removes a latent state-leak class. Touches the render graph but not the pose contract.</td><td class="ev">Medium</td></tr>
+          <tr><td><span class="pill">T2 · structure</span></td><td class="cap">Face Mesh part toggles (Face/Eye/Eye-corner/Mouth)</td><td class="ev">A data change to the pinned index buffer, not new topology. Enables the asset-style Face Mesh workflow.</td><td class="ev">Medium</td></tr>
+          <tr><td><span class="pill">T3 · data</span></td><td class="cap">Skull/Ear geometry + UV1; External Mesh + External Scale + Mesh Map UV + Expression Multiplier</td><td class="ev">Requires new topology data, a second UV channel and a mapping contract. This is where “Face Mesh as an asset” actually begins.</td><td class="ev">High</td></tr>
+          <tr><td><span class="pill">T3 · data</span></td><td class="cap">glTF morph targets and skinning / bones</td><td class="ev">Unlocks ARCore-style per-region bone binding and blendshape-driven props. Largest shader and loader change in the list.</td><td class="ev">High</td></tr>
+          <tr><td><span class="pill">T4 · defer</span></td><td class="cap">Face Index / multi-face; Tracking Scope; Face Image Picker</td><td class="ev">Product decisions, not parity blockers. Multi-face has the widest blast radius; Face Image Picker is deprecated by Snap.</td><td class="ev">Very high / decline</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <p><b>The one item that must not be bundled.</b> Re-basing <span class="p">head_center</span> onto a cranium pivot changes the head origin that every calibrated package, occluder and anchor already assumes. It should be an opt-in new anchor (<span class="p">cranium_center</span>), never a silent replacement of <span class="p">head_center</span>.</p>
+    </div>
+  </section>
+
+  <section id="roadmap">
+    <div class="sechead"><span class="tag">06</span><h2>Phase roadmap</h2></div>
+    <p class="lede">Seven phases. Each is independently reviewable and leaves the engine runnable. Phase 0 is a gate; Phases 1–2 are additive; Phases 3–5 change data or shader contracts; Phase 6 is a product decision. Every phase lists what must <i>not</i> be rebuilt.</p>
+
+    <div class="phase">
+      <div class="phase-h">
+        <span class="phase-n">PHASE 0</span>
+        <h3>Contract lock and baseline</h3>
+        <span class="risk">Risk · low</span>
+      </div>
+      <div class="phase-b">
+        <p class="goal">Freeze the contracts that later phases depend on, and capture the current behaviour so improvements are provable rather than asserted.</p>
+        <h5>Scope</h5>
+        <ul>
+          <li>Write down the landmark contract: tracker = 478 (468 face + 10 iris), mesh = first 468. Either add an explicit adapter or relax <span class="p">hasFiniteLandmarks()</span> with an iris-optional path; do not leave the 478 guard and the 468 mesh implicit.</li>
+          <li>Resolve the <span class="p">head_center</span> documentation/code mismatch (<span class="p">AnchorResolver.kt:10-11</span> vs <span class="p">:79-108</span>). Document the actual construction.</li>
+          <li>Fail closed on unknown anchor names: validate <span class="p">node.anchor</span> in <span class="p">PackageValidator</span>/<span class="p">Compiler</span>, and make the resolver's <span class="p">else</span> branch observable.</li>
+          <li>Decide <span class="p">rotationFollow = "eyeLine"</span>: implement it or delete it from <span class="p">CompiledEffect.kt:53</span> and the comments.</li>
+          <li>Align <span class="p">CapabilityRegistry</span> with reality for <span class="p">blend.softLight@1</span> and the anchor/occlusion strings.</li>
+          <li>Record a per-package baseline for all 11 reference filters: resolved anchors, occlusion shapes, sprite depth/blend, pass order.</li>
+        </ul>
+        <h5>Dependencies</h5>
+        <div class="deps"><span class="dep">none</span></div>
+        <div class="accept">
+          <h5>Acceptance criteria</h5>
+          <ul>
+            <li>Existing JVM suite is green before and after: <span class="p">AnchorCorrectnessG1</span>, <span class="p">ForeheadHairlinePlacementP1</span>, <span class="p">FaceMeshOccluderParity</span>, <span class="p">FaceMeshTextureStep8</span>, <span class="p">SceneRuntimeStep4</span>, <span class="p">ChunkG0PassGraphRtPoolAndBinding</span>, <span class="p">GeneralityStep5</span>, <span class="p">SnapParityAuditFixes</span>.</li>
+            <li>The landmark contract is stated once in code and mirrored in the audit docs.</li>
+            <li>An unknown anchor fails validation with a named error rather than resolving to the origin.</li>
+            <li>No reference package changes behaviour; the baseline table is committed.</li>
+          </ul>
+        </div>
+        <div class="dont">
+          <h5>Do not rebuild</h5>
+          <ul>
+            <li><span class="p">AnchorResolver</span> custom-anchor resolution, <span class="p">UvRegistry</span> SHA pinning, or the existing side-convention tests.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-h">
+        <span class="phase-n">PHASE 1</span>
+        <h3>2D Face Image parity</h3>
+        <span class="risk">Risk · low–medium</span>
+      </div>
+      <div class="phase-b">
+        <p class="goal">Make the 2D Face Image behave like the documented Snap object on every control a creator can set.</p>
+        <h5>Scope</h5>
+        <ul>
+          <li><b>Align to Camera</b>: add a per-node billboard mode (full and Y-axis-only). Thread the current view/camera rotation into <span class="p">SceneEvaluator</span>; it currently receives only the head pose.</li>
+          <li><b>Stretch Mode</b>: implement fit / contain / cover / tile using texture dimensions. Make <span class="p">texWidth</span>/<span class="p">texHeight</span> available at evaluation time, not only at draw time.</li>
+          <li><b>Pivot Presets</b>: map named presets (top-left, top-center, center, bottom-center, …) onto the existing continuous <span class="p">[0..1]²</span> pivot; keep the numeric pivot as the escape hatch.</li>
+          <li><b>Flip H/V</b>: flip U and/or V in the quad UVs, per node.</li>
+          <li><b>Blend modes</b>: add <span class="p">overlay</span> and <span class="p">softLight</span> to <span class="p">SpriteRenderer.applyGlBlendMode</span> and to the offscreen CPU fallback. Document the GL approximations.</li>
+          <li><b>Local rotation</b>: parse <span class="p">transform.rotation</span> (currently ignored) and compose it into the sprite's local matrix.</li>
+        </ul>
+        <h5>Dependencies</h5>
+        <div class="deps"><span class="dep">Phase 0</span><span class="dep">Cat 8 SpriteRenderer/RenderGraph</span><span class="dep">Cat 6 Compiler/validator</span><span class="dep">Cat 7 SceneEvaluator</span></div>
+        <div class="accept">
+          <h5>Acceptance criteria</h5>
+          <ul>
+            <li>A reference package exercises every new control; each is visible on device and in the still-photo path.</li>
+            <li>GL and <span class="p">OffscreenRenderer</span> CPU paths agree on size, pivot, flip and blend within one pixel / one blend step.</li>
+            <li>Packages that do not set the new fields render bit-identically to the Phase 0 baseline.</li>
+            <li>Billboard is stable under ±40° yaw and full roll; no gimbal lock at pitch extremes.</li>
+          </ul>
+        </div>
+        <div class="dont">
+          <h5>Do not rebuild</h5>
+          <ul>
+            <li>The unit quad, the existing anchor offset path, the opacity/visibility pipeline, or the flipbook/particle path.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-h">
+        <span class="phase-n">PHASE 2</span>
+        <h3>Attachment-point parity</h3>
+        <span class="risk">Risk · medium</span>
+      </div>
+      <div class="phase-b">
+        <p class="goal">Complete the 12-point Head Binding surface and give each attachment point the transform semantics Snap documents.</p>
+        <h5>Scope</h5>
+        <ul>
+          <li>Add built-ins: <b>left/right forehead</b> (#297/#332 and mirrored right indices), <b>left/right eyeball</b> using iris centres #468/#473, and <b>Face Mesh Center</b> as the centroid of the canonical mesh.</li>
+          <li>Define <b>Candide Center</b> explicitly. Because Xelvic has no Candide mesh, implement it as a documented anatomical offset from the nose bridge / cheek frame and label it an approximation.</li>
+          <li>Promote <span class="p">forehead_left_hairline</span> to a built-in and add the mirrored right counterpart.</li>
+          <li>Add optional per-anchor orientation and Z offset to the anchor definition, consumed by <span class="p">SceneEvaluator</span>. Keep <span class="p">offsetFW</span> backward-compatible.</li>
+          <li>Add <span class="p">cranium_center</span> as a <b>new</b> anchor: a rigid offset behind the nose, additive to the existing origin. Do not change the pose origin or <span class="p">head_center</span> here.</li>
+          <li>Update <span class="p">CapabilityRegistry</span> and <span class="p">DebugOverlay</span> to expose the new anchors.</li>
+        </ul>
+        <h5>Dependencies</h5>
+        <div class="deps"><span class="dep">Phase 0</span><span class="dep">Cat 4 iris landmarks (already present)</span><span class="dep">Cat 5 FacePoseAdapter constants</span><span class="dep">Cat 6 validator</span></div>
+        <div class="accept">
+          <h5>Acceptance criteria</h5>
+          <ul>
+            <li>All 12 Snap attachment points resolve to a named anchor, with a written definition per anchor.</li>
+            <li>Eyeball anchors land within a defined tolerance of iris centres across ±40° yaw; forehead anchors clear the brow line.</li>
+            <li>Zero per-frame allocation is preserved (the existing <span class="p">AnchorCorrectnessG1</span> allocation test stays green).</li>
+            <li>Existing packages resolve to the same world position within tolerance; no calibration offset is needed.</li>
+            <li>An unknown anchor still fails closed.</li>
+          </ul>
+        </div>
+        <div class="dont">
+          <h5>Do not rebuild</h5>
+          <ul>
+            <li>Custom weighted anchors, the canonical fallback table, the side-convention tests, or the cheek-midpoint pose origin. Cranium re-basing is a separate, opt-in contract change.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+<div class="phase">
+      <div class="phase-h">
+        <span class="phase-n">PHASE 3</span>
+        <h3>Occlusion completeness</h3>
+        <span class="risk">Risk · medium</span>
+      </div>
+      <div class="phase-b">
+        <p class="goal">Close the visible occlusion gaps and make occluder GL state deterministic, without changing the nine-stage order that already works.</p>
+        <h5>Scope</h5>
+        <ul>
+          <li><b>Nose-bridge occluder</b>: add a dedicated nose region, either from the canonical mesh's nose triangles or a small box anchored to the nose bridge. Validate with high-yaw glasses and crown packages.</li>
+          <li><b>Custom occluder mesh</b>: allow an <span class="p">occluder</span> node to reference a glTF asset and an Occluder material template. Reuse <span class="p">GlbLoader</span>; validate the asset reference in <span class="p">PackageValidator</span>.</li>
+          <li><b>State isolation</b>: set <span class="p">glDepthFunc(GL_LEQUAL)</span>, disable <span class="p">GL_BLEND</span>, and set cull face explicitly in <span class="p">beginPass</span>/<span class="p">endPass</span>; restore all state on exit.</li>
+          <li><b>Depth format</b>: unify live, pool and photo on one format (D24, or D24S8 if stencil is needed). Remove or wire the dead <span class="p">RtPool.resolveTargetRef</span> <span class="p">$scene</span> depth lease.</li>
+          <li><b>Velocity flag</b>: only if TAA enters scope. Add a per-occluder <span class="p">writeVelocity</span> / <span class="p">discardVelocity</span> flag that is inert until a velocity buffer exists; otherwise state explicitly that it is out of scope.</li>
+        </ul>
+        <h5>Dependencies</h5>
+        <div class="deps"><span class="dep">Phase 0</span><span class="dep">Cat 8 OccluderPass/RenderGraph/RtPool/CompositionSurface</span><span class="dep">Cat 6 GlbLoader/MaterialRegistry</span><span class="dep">Cat 10 package schemas</span></div>
+        <div class="accept">
+          <h5>Acceptance criteria</h5>
+          <ul>
+            <li>Optical parity: glasses temples and crown backs disappear behind the head at ±40° yaw with no forehead clipping.</li>
+            <li>Nose-bridge test: a prop placed on the nose is correctly occluded across pitch extremes.</li>
+            <li>A custom-mesh occluder package validates, renders, and is covered by a regression test.</li>
+            <li>Depth state is identical before and after every occluder draw; a GL-state assertion test passes.</li>
+            <li>Live, photo and video paths share one depth format; <span class="p">FaceMeshOccluderParityUnitTest</span> stays green.</li>
+          </ul>
+        </div>
+        <div class="dont">
+          <h5>Do not rebuild</h5>
+          <ul>
+            <li>The depth-only colour mask, the occluder pass position, the procedural ellipsoid LODs, or the ear/temple box adapter.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-h">
+        <span class="phase-n">PHASE 4</span>
+        <h3>Face Mesh geometry parity</h3>
+        <span class="risk">Risk · high</span>
+      </div>
+      <div class="phase-b">
+        <p class="goal">Turn the monolithic face mesh into a part-selectable asset with a second UV channel, the way Snap's Face Mesh behaves.</p>
+        <h5>Scope</h5>
+        <ul>
+          <li><b>Part toggles</b>: partition the 898-triangle index buffer into face / eye / eye-corner / mouth sub-ranges derived from <span class="p">FaceRegions</span>, and add manifest flags. Default Face + Eye Corner on, matching Snap.</li>
+          <li><b>Skull and ear geometry</b>: author or source a compatible topology extension. This is new geometry data, not only a flag.</li>
+          <li><b>UV1</b>: add a second UV attribute and shader sampling for skull/ear textures; keep UV0 for the face.</li>
+          <li><b>External Mesh</b>: add a faceMesh mode that maps an external glTF mesh onto the landmarks, with External Scale, Mesh Map UV (Texcoord0–3) and an Expression Multiplier.</li>
+          <li>Version the topology id so SHA pinning can distinguish 468-face-only from 468+skull+ears.</li>
+        </ul>
+        <h5>Dependencies</h5>
+        <div class="deps"><span class="dep">Phase 0</span><span class="dep">Cat 6 UvRegistry</span><span class="dep">Cat 8 FaceMeshRenderer/MaterialRegistry</span><span class="dep">Cat 6 GlbLoader</span><span class="dep">Cat 8 RegionMaskPass</span><span class="dep">Cat 6 Compiler/validator</span></div>
+        <div class="accept">
+          <h5>Acceptance criteria</h5>
+          <ul>
+            <li>Each geometry toggle independently hides and shows its part; defaults match Snap.</li>
+            <li>Skull/ear geometry renders with UV1 textures and does not disturb UV0 face textures.</li>
+            <li>An external mesh maps to the face with a working Expression Multiplier; scale and UV-set selection are honoured.</li>
+            <li>Topology hashes are versioned and verified; legacy 468-only packages still compile and render.</li>
+            <li><span class="p">FaceMeshTextureStep8UnitTest</span> and <span class="p">FaceMeshOccluderParityUnitTest</span> remain green.</li>
+          </ul>
+        </div>
+        <div class="dont">
+          <h5>Do not rebuild</h5>
+          <ul>
+            <li>The existing 468 topology, the opacity-mask path, the protection weights, or the Base64/SHA verification machinery. Extend the registry; do not replace it.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-h">
+        <span class="phase-n">PHASE 5</span>
+        <h3>glTF morph targets and skinning</h3>
+        <span class="risk">Risk · high</span>
+      </div>
+      <div class="phase-b">
+        <p class="goal">Give head-attached props the two glTF capabilities Snap's ARCore-derived workflow assumes: blendshape morphing and per-region skeletal binding.</p>
+        <h5>Scope</h5>
+        <ul>
+          <li><b>Morph targets</b>: parse <span class="p">primitive.targets</span>, <span class="p">mesh.weights</span> and <span class="p">targetNames</span>; apply weighted deltas in the vertex shader or on upload; expose weights as animatable properties driven by <span class="p">face.blend.*</span>.</li>
+          <li><b>Skinning</b>: parse <span class="p">skins</span>, <span class="p">inverseBindMatrices</span>, <span class="p">JOINTS_0</span>/<span class="p">WEIGHTS_0</span>; add a joint palette uniform and joint transform update per frame.</li>
+          <li><b>glTF conformance pass</b>: sparse accessors, samplers, <span class="p">TEXCOORD_1</span>, TANGENT/COLOR_0 where used, uint32 indices, matrix-authored nodes, URI images.</li>
+          <li><b>Budget guard</b>: enforce Snap's <span class="p">&lt;100 joints</span> guidance and keep the feature optional per package.</li>
+        </ul>
+        <h5>Dependencies</h5>
+        <div class="deps"><span class="dep">Phase 0</span><span class="dep">Cat 8 GlbLoader/ModelRenderer</span><span class="dep">Cat 8 MaterialRegistry shaders</span><span class="dep">Cat 7 PropertySlots/SceneEvaluator</span><span class="dep">Cat 6 Compiler behaviour binding</span></div>
+        <div class="accept">
+          <h5>Acceptance criteria</h5>
+          <ul>
+            <li>A two-bone prop (e.g. fox ears) tracks left/right forehead regions independently.</li>
+            <li>A morph-target prop follows <span class="p">jawOpen</span> or <span class="p">mouthSmile*</span> with no per-frame allocation.</li>
+            <li>Conformance fixtures for sparse accessors, samplers and uint32 indices load correctly.</li>
+            <li>Static PBR oracle tests and TRS animation tests remain green.</li>
+            <li>Joint and morph counts are validated against the package budget.</li>
+          </ul>
+        </div>
+        <div class="dont">
+          <h5>Do not rebuild</h5>
+          <ul>
+            <li>The GGX/Smith/Fresnel BRDF, the ACES tonemap, the analytic IBL approximation, the TRS animation player, or the manifest LOD tiers. Add attributes and uniforms; do not replace the material system.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-h">
+        <span class="phase-n">PHASE 6</span>
+        <h3>Multi-face, tracking scope and picker</h3>
+        <span class="risk">Risk · very high / product gate</span>
+      </div>
+      <div class="phase-b">
+        <p class="goal">Decide and, only if the product requires it, implement Snap's Face Index and Tracking Scope. Decline Face Image Picker.</p>
+        <h5>Scope</h5>
+        <ul>
+          <li><b>Face Index</b>: raise <span class="p">maxFaces</span>, make <span class="p">FaceState</span> per-face (or an array), and thread a face index through the snapshot, signal bus, anchor resolver, property slots and render graph.</li>
+          <li><b>Tracking Scope</b>: abstract the provider source beyond the camera. This is likely out of scope for an Android camera SDK and should be documented as such.</li>
+          <li><b>Face Image Picker</b>: decline. Snap deprecates it; if face-swap is needed, build an app-layer picker that feeds the existing <span class="p">faceTexture@1</span> material.</li>
+        </ul>
+        <h5>Dependencies</h5>
+        <div class="deps"><span class="dep">Phases 0–1</span><span class="dep">Cat 4 provider/snapshot</span><span class="dep">Cat 5 FaceState/SignalPipeline</span><span class="dep">Cat 7 SignalBus/AnchorResolver/SceneEvaluator</span><span class="dep">Cat 8 RenderGraph/OccluderPass</span></div>
+        <div class="accept">
+          <h5>Acceptance criteria</h5>
+          <ul>
+            <li>Two faces are tracked concurrently; face 0 and face 1 can carry different anchors and effects.</li>
+            <li>Single-face packages behave identically to today; default <span class="p">maxFaces</span> remains 1.</li>
+            <li>Frame time on the reference device stays within the existing governor budget with two faces.</li>
+            <li>A written decision records whether Tracking Scope and Face Image Picker are in or out of product scope.</li>
+          </ul>
+        </div>
+        <div class="dont">
+          <h5>Do not rebuild</h5>
+          <ul>
+            <li>The provider abstraction, the one-euro / prediction signal chain, or the existing single-face fast path. Multi-face must be additive and default-off.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <p><b>Sequencing rationale.</b> Phase 0 removes ambiguity. Phase 1 delivers visible Snap parity with the smallest blast radius. Phase 2 completes the Head Binding vocabulary that Phases 3–5 consume. Phase 3 and Phase 4 are independent after Phase 2. Phase 5 depends on the signal bindings proven in Phases 1–2. Phase 6 is deferred because it multiplies the cost of every earlier phase.</p>
+    </div>
+  </section>
+
+  <section id="validation">
+    <div class="sechead"><span class="tag">07</span><h2>Validation and test plan</h2></div>
+    <p class="lede">The project already has strong JVM/Robolectric coverage of geometry and binding. The plan below reuses it and adds only what the new phases require.</p>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Existing suite</th><th>Covers</th><th>Phases that must keep it green</th></tr></thead>
+        <tbody>
+          <tr><td class="cap"><span class="p">AnchorCorrectnessG1UnitTest</span></td><td class="ev">Head-centre override, landmark anchors across yaw, side convention, gizmo, zero per-frame allocation</td><td class="ev">0, 2, 6</td></tr>
+          <tr><td class="cap"><span class="p">ForeheadHairlinePlacementP1UnitTest</span></td><td class="ev">Manifest/engine offset sync, forehead placement, eyebrow clearance, scale under profile</td><td class="ev">0, 2</td></tr>
+          <tr><td class="cap"><span class="p">FaceMeshOccluderParityUnitTest</span></td><td class="ev">Renderer/occluder clip-space parity, view-ray pushback, near-plane and depth telemetry</td><td class="ev">0, 3, 4</td></tr>
+          <tr><td class="cap"><span class="p">FaceMeshTextureStep8UnitTest</span></td><td class="ev">UV identity, landmark↔UV correspondence, topology rejection, mask, premultiplied alpha</td><td class="ev">0, 4</td></tr>
+          <tr><td class="cap"><span class="p">SceneRuntimeStep4UnitTest</span></td><td class="ev">Behaviour composition, triggers, clips, springs, custom anchors, parent hierarchy</td><td class="ev">0, 1, 2, 5</td></tr>
+          <tr><td class="cap"><span class="p">ChunkG0PassGraphRtPoolAndBindingUnitTest</span></td><td class="ev">Nine-stage order, RT pool reuse, declarative passes, signal→uniform binding</td><td class="ev">0, 3</td></tr>
+          <tr><td class="cap"><span class="p">GeneralityStep5ConformanceTest</span></td><td class="ev">Glasses/multi-prop validation, custom anchors, triggers, periwinkle/heart/furry packages</td><td class="ev">0, 1, 2, 3</td></tr>
+          <tr><td class="cap"><span class="p">SnapParityAuditFixesUnitTest</span></td><td class="ev">PBR oracle, post primitives, masks, fast motion, flipbook, video pipeline, multi-subnode props</td><td class="ev">0, 1, 3, 5</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>New coverage per phase</h3>
+    <div class="grid2">
+      <div class="card"><h4>Phase 1 — 2D parity</h4><ul><li>Billboard at ±40° yaw / ±30° pitch / roll.</li><li>Stretch modes against known texture aspect.</li><li>Pivot preset ↔ numeric pivot equivalence.</li><li>Flip and blend parity between GL and CPU paths.</li></ul></div>
+      <div class="card"><h4>Phase 2 — anchors</h4><ul><li>12-point resolution table.</li><li>Eyeball centres vs iris landmarks.</li><li>Per-anchor orientation/offset.</li><li>Unknown-anchor rejection.</li></ul></div>
+      <div class="card"><h4>Phase 3 — occlusion</h4><ul><li>Nose-bridge and temple occlusion at high yaw.</li><li>GL state before/after occluder.</li><li>Custom-mesh occluder load and render.</li><li>Depth-format consistency across targets.</li></ul></div>
+      <div class="card"><h4>Phase 4 — face mesh</h4><ul><li>Per-part toggle visibility.</li><li>UV1 sampling for skull/ear.</li><li>External mesh mapping and multiplier.</li><li>Versioned topology hashes.</li></ul></div>
+      <div class="card"><h4>Phase 5 — glTF</h4><ul><li>Morph weight driven by signal.</li><li>Two-bone skinning.</li><li>Sparse / sampler / uint32 fixtures.</li><li>Joint budget enforcement.</li></ul></div>
+      <div class="card"><h4>Phase 6 — multi-face</h4><ul><li>Two-face tracking and per-face anchoring.</li><li>Single-face regression.</li><li>Governor headroom with two faces.</li></ul></div>
+    </div>
+
+    <div class="callout warn">
+      <p><b>Test-environment limit.</b> The suite runs on the JVM/Robolectric; GL calls are wrapped in headless guards. Passing unit tests prove contracts and math, not on-device rendering. Every phase's acceptance should include one device capture at the listed angles before it is marked done.</p>
+    </div>
+  </section>
+
+  <section id="risks">
+    <div class="sechead"><span class="tag">08</span><h2>Risks and open decisions</h2></div>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>Risk</th><th>Impact</th><th>Mitigation</th></tr></thead>
+        <tbody>
+          <tr><td class="cap">Cranium re-basing leaks into <span class="p">head_center</span></td><td class="ev">Every calibrated package shifts; occluders and props misalign globally.</td><td class="ev">Add <span class="p">cranium_center</span> as a new anchor. Keep the cheek-midpoint origin. Any origin change is a versioned contract revision with a package migration.</td></tr>
+          <tr><td class="cap">468/478 guard rejects providers without iris</td><td class="ev">A 468-point provider fails <span class="p">hasFiniteLandmarks()</span>; pose and snapshot acceptance fail.</td><td class="ev">Phase 0: make iris optional or add an explicit adapter. State the contract in one place.</td></tr>
+          <tr><td class="cap">Billboard needs a camera matrix the scene layer does not receive</td><td class="ev">Phase 1 stalls or hacks a second projection path, breaking still-photo parity.</td><td class="ev">Thread the view matrix through the existing <span class="p">SceneEvaluator</span> call site; verify the offscreen path uses the same matrix.</td></tr>
+          <tr><td class="cap">Skull/ear topology collides with SHA pinning</td><td class="ev">Legacy packages fail verification or new ones silently pass with the wrong UV set.</td><td class="ev">Version the topology id; keep 468-only and 468+skull+ears as distinct verified layouts.</td></tr>
+          <tr><td class="cap">Morph/skinning blows the GPU budget</td><td class="ev">Frame time regresses; governor demotes tiers unnecessarily.</td><td class="ev">Feature-flag per package; enforce joint and morph budgets; measure under the existing governor tests.</td></tr>
+          <tr><td class="cap">Multi-face is assumed simpler than it is</td><td class="ev">Single-face assumptions are spread across provider, signal, scene and render layers.</td><td class="ev">Defer to Phase 6; make it default-off; add per-face state rather than indexing into a global.</td></tr>
+          <tr><td class="cap">Occluder state leakage causes intermittent artefacts</td><td class="ev">Blend/cull/depth state from a previous node changes occluder output.</td><td class="ev">Phase 3: explicit set and restore for every state the pass touches; add a state-assertion test.</td></tr>
+          <tr><td class="cap">Blend-mode approximations diverge from Snap</td><td class="ev">Overlay/SoftLight look different from Lens Studio.</td><td class="ev">Document the approximation; implement in-shader where the face-texture path already does it; keep the GL fallback for sprites.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Open decisions a reviewer should settle</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>#</th><th>Decision</th><th>Default recommendation</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td class="cap">Is <span class="p">head_center</span> intended to be Snap's Head Center (cranium) or a forehead placement anchor?</td><td class="ev">Keep it as the placement anchor; add <span class="p">cranium_center</span> separately.</td></tr>
+          <tr><td>2</td><td class="cap">Is multi-face a product requirement?</td><td class="ev">Defer until confirmed; default single-face.</td></tr>
+          <tr><td>3</td><td class="cap">Can a Snap-compatible skull/ear mesh and UV1 layout be sourced or authored?</td><td class="ev">Treat as a data prerequisite for Phase 4, not a coding task.</td></tr>
+          <tr><td>4</td><td class="cap">Is TAA / velocity-buffer work in scope?</td><td class="ev">No for Cat 5; add the occluder flag only when TAA is scheduled.</td></tr>
+          <tr><td>5</td><td class="cap">Do we need Tracking Scope (non-camera source)?</td><td class="ev">Decline for the Android SDK; document the boundary.</td></tr>
+          <tr><td>6</td><td class="cap">Is <span class="p">Candide Center</span> required without a Candide mesh?</td><td class="ev">Implement as a labelled anatomical approximation, or omit and document the gap.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="appendix">
+    <div class="sechead"><span class="tag">09</span><h2>Evidence index</h2></div>
+    <p class="lede">The files a reviewer should open first, and the lines that carry the findings.</p>
+
+    <div class="tw">
+      <table>
+        <thead><tr><th>File</th><th>Role in this audit</th><th>Key lines</th></tr></thead>
+        <tbody>
+          <tr><td class="cap"><span class="p">engine/scene/AnchorResolver.kt</span></td><td class="ev">Attachment-point resolution; live and canonical tables</td><td class="ev">10–23, 79–108, 167–221, 234–310, 314–362</td></tr>
+          <tr><td class="cap"><span class="p">engine/scene/SceneEvaluator.kt</span></td><td class="ev">Node matrix composition; <span class="p">rotationFollow</span>; pivot; anchor consumption</td><td class="ev">26–156, 107–118, 123–153</td></tr>
+          <tr><td class="cap"><span class="p">engine/scene/CompiledEffect.kt</span></td><td class="ev">Node/material IR; declared-but-unimplemented fields</td><td class="ev">49, 53, 62, 116–119</td></tr>
+          <tr><td class="cap"><span class="p">engine/scene/BehaviorRunner.kt</span></td><td class="ev">Behaviour order and state; no lifecycle hooks</td><td class="ev">6–9, 160–234, 382–571</td></tr>
+          <tr><td class="cap"><span class="p">engine/pkg/Compiler.kt</span></td><td class="ev">Manifest parsing; custom anchors; sprite size/pivot; no <span class="p">transform.rotation</span></td><td class="ev">169–213, 238–282, 441–465</td></tr>
+          <tr><td class="cap"><span class="p">engine/pkg/PackageValidator.kt</span></td><td class="ev">Anchor-landmark validation; no anchor-name check</td><td class="ev">130–146</td></tr>
+          <tr><td class="cap"><span class="p">engine/pkg/LegacyAdapters.kt</span></td><td class="ev"><span class="p">xfilter-face-3d/1</span> normalisation; head proxy, occluders, LOD</td><td class="ev">171–399, 291–321, 702–776, 778–816</td></tr>
+          <tr><td class="cap"><span class="p">engine/pkg/UvRegistry.kt</span></td><td class="ev">468/898 topology; UV0; protection weights; SHA verification</td><td class="ev">30–37, 114, 167, 244–288, 401–644</td></tr>
+          <tr><td class="cap"><span class="p">engine/pkg/FaceRegions.kt</span></td><td class="ev">Region loops; iris centres 468/473; nose bridge loop</td><td class="ev">35–119, 126–140, 156–199</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/OccluderPass.kt</span></td><td class="ev">Depth-only state; ellipsoid/box/face mesh; cull handling</td><td class="ev">76–179, 214–266, 304–379</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/PassGraph.kt</span></td><td class="ev">Nine-stage order; custom graph compilation</td><td class="ev">299–391, 404–518</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/RenderGraph.kt</span></td><td class="ev">Stage execution; pass ordering; sprite depth; occluder shapes</td><td class="ev">413–442, 650–780, 849–900, 938–1032</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/FaceMeshRenderer.kt</span></td><td class="ev">Landmark→vertex mapping; single draw; UV layout; mask</td><td class="ev">58–121, 358–440, 476–523, 704–827</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/SpriteRenderer.kt</span></td><td class="ev">Unit quad; blend modes; pivot; no billboard/flip/stretch</td><td class="ev">176–177, 294–316, 496–504, 557–558</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/GlbLoader.kt</span></td><td class="ev">glTF feature coverage; no morph/skin; hard-coded samplers</td><td class="ev">313–325, 345–438, 443–514, 528, 624–627</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/ModelRenderer.kt</span></td><td class="ev">PBR draw; blend state; animation; LOD name filter</td><td class="ev">22–24, 273–289, 466, 532–636</td></tr>
+          <tr><td class="cap"><span class="p">engine/render/MaterialRegistry.kt</span></td><td class="ev">GGX/IBL shaders; face-texture blend modes; occluder FS</td><td class="ev">176–340, 374–480</td></tr>
+          <tr><td class="cap"><span class="p">engine/perception/FaceGeometrySnapshot.kt</span></td><td class="ev">478-landmark guard</td><td class="ev">65–72</td></tr>
+          <tr><td class="cap"><span class="p">engine/perception/MediaPipeFaceGeometryProvider.kt</span></td><td class="ev">Pose calibration; cheek-midpoint origin; single face</td><td class="ev">296–417, 408–413, 1806, 3389</td></tr>
+          <tr><td class="cap"><span class="p">engine/signal/FacePoseAdapter.kt</span></td><td class="ev">Landmark constants; local↔pose transforms; X-sign</td><td class="ev">35–48, 395</td></tr>
+          <tr><td class="cap"><span class="p">engine/pkg/CapabilityRegistry.kt</span></td><td class="ev">Advertised anchors, occlusion and blend capabilities</td><td class="ev">44, 70–86</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Reference packages read</h3>
+    <p><span class="p">periwinkle_forehead</span> and <span class="p">sunflower_forehead</span> (face-3d/1 schema, custom hairline anchor, head-proxy ellipsoid, clips/springs/triggers), <span class="p">multi_prop</span> (custom anchor, multiple nodes), <span class="p">round_glasses</span> (two anchors, depth flags), <span class="p">ref_sticker_2d</span> (sprite, <span class="p">rotationFollow: full</span>, widthFW/heightFW), <span class="p">furry_glasses_filter</span> and <span class="p">heart_mood_filter</span> (occlusion config, ear/temple proxy), plus <span class="p">light_lens</span>, <span class="p">no_makeup_beauty</span>, <span class="p">ref_beauty</span>, <span class="p">ref_face_paint</span>.</p>
+
+    <div class="callout">
+      <p><b>Reviewer's shortcut.</b> If you read only three files, read <span class="p">AnchorResolver.kt</span> (what Head Binding actually resolves), <span class="p">OccluderPass.kt</span> (what occlusion actually does), and <span class="p">SpriteRenderer.kt</span> (what the 2D Face Image actually supports). The three together account for most of the missing and partial rows in this audit.</p>
+    </div>
+  </section>
+
+  <footer>
+    <p>Prepared for independent technical review. Static source audit; no code was modified. All line references are to the current working tree. Where a claim depends on device behaviour, it is marked <span class="s verify" style="font-size:.62rem">Requires validation</span> rather than asserted.</p>
+  </footer>
+
+</div>

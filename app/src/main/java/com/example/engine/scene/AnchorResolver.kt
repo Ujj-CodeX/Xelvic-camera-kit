@@ -1,5 +1,6 @@
 package com.example.engine.scene
 
+import com.example.engine.perception.FaceLandmarkContract
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
 import kotlin.math.abs
@@ -7,12 +8,41 @@ import kotlin.math.abs
 /**
  * Resolves built-in anatomical anchors and custom landmark-weighted anchors in FW units.
  *
- * - Built-in `head_center` defaults to `[0.0, 0.2, -0.12]` FW (`cheek_mid + R * FW * [0, 0.2, -0.12]`),
- *   and follows the package `"anchors"` definition (`offsetFW`) when overridden.
- * - Custom landmark-weighted anchors unproject live landmarks to metric camera space using the
- *   shared unprojection function ([FacePoseAdapter.unprojectLandmarkToCameraSpace], matching
- *   `FaceMeshRenderer` and `OccluderPass`), transform by `inverse(poseMatrix)`, divide by `FW`,
- *   and add `offsetFW` with zero per-frame heap allocations.
+ * ### `head_center` — what the code actually does (Phase 0 doc fix)
+ *
+ * The pose origin is the **cheek midpoint** `cheek_mid = M * (c234 + c454) / 2`, not a cranium
+ * pivot (`MediaPipeFaceGeometryProvider.calibratePoseMatrix`). `head_center` is therefore a
+ * *forehead/temple surface placement anchor* expressed relative to that origin, with two paths:
+ *
+ * - **Live tracked face** (468 landmarks present and looking like a real camera face): unproject
+ *   forehead landmark `#10` and, when available, subject-left upper-forehead/temple landmark
+ *   `#333`. The temple `y`/`z` are the `#10`/`#333` averages (falling back to `#10` when `#333`
+ *   is absent: `y - 0.03`, `z` unchanged). The result is
+ *   `[ #10.x + (offX - 0.0), (templeY - 0.40) + (offY - 0.20), (templeZ - 0.44) + (offZ + 0.12) ]`
+ *   — i.e. the hard-coded `0.40` (Y) and `0.44` (Z) canonical constants are subtracted, and the
+ *   package `offsetFW` is applied as a *delta* relative to the defaults
+ *   `[0.0, 0.20, -0.12]` so a package that omits an override keeps today's placement.
+ * - **Static / no live face**: the canonical constant `[0.0, 0.20, -0.12]` FW
+ *   ([DEFAULT_HEAD_CENTER_X_FW], [DEFAULT_HEAD_CENTER_Y_FW], [DEFAULT_HEAD_CENTER_Z_FW]).
+ *
+ * A package-level `head_center` entry with `offsetFW` but no landmarks is treated as an
+ * offset-only override and routed through the same live path; with no override at all the live
+ * path is called with the defaults above, which is placement-identical to the canonical constant.
+ *
+ * ### Custom landmark-weighted anchors
+ *
+ * Custom anchors unproject live landmarks to metric camera space using the shared unprojection
+ * function ([FacePoseAdapter.unprojectLandmarkToCameraSpace], matching `FaceMeshRenderer` and
+ * `OccluderPass`), transform by `inverse(poseMatrix)`, divide by `FW`, and add `offsetFW` with
+ * zero per-frame heap allocations.
+ *
+ * ### Unknown anchor names
+ *
+ * [BUILT_IN_ANCHOR_NAMES] plus [customAnchors] is the complete set of resolvable names. Names
+ * outside that set fall through to the zero-origin fallback, which is recorded in
+ * [lastUnresolvedAnchorName] / [unresolvedAnchorCount] so a silent typo is observable rather than
+ * invisible. Package validation (`PackageValidator`, `Compiler`) rejects unknown names before a
+ * package ever reaches the frame loop; the telemetry is the runtime backstop.
  */
 class AnchorResolver(
     val customAnchors: Map<String, CustomAnchorDef> = emptyMap()
@@ -21,7 +51,54 @@ class AnchorResolver(
         const val DEFAULT_HEAD_CENTER_X_FW = 0.0f
         const val DEFAULT_HEAD_CENTER_Y_FW = 0.20f
         const val DEFAULT_HEAD_CENTER_Z_FW = -0.12f
+
+        /**
+         * Canonical constants subtracted from the live forehead `#10` / temple `#333` averages to
+         * express `head_center` on the forehead surface (see the class doc).
+         */
+        const val HEAD_CENTER_LIVE_TEMPLE_Y_FW = 0.40f
+        const val HEAD_CENTER_LIVE_TEMPLE_Z_FW = 0.44f
+
+        /**
+         * Every built-in anchor name `resolveAnchor` can resolve without a package definition.
+         * Kept in sync with the live `when` block and the canonical fallback `when` block by
+         * `Phase0ContractLockUnitTest.testBuiltInAnchorTableIsComplete`.
+         */
+        val BUILT_IN_ANCHOR_NAMES: Set<String> = linkedSetOf(
+            "head_center",
+            "forehead",
+            "nose_tip",
+            "nose_bridge",
+            "chin",
+            "mouth_center",
+            "eye_left",
+            "eye_right",
+            "eye_center",
+            "eyes_center",
+            "ear_left",
+            "ear_right",
+            "cheek_left",
+            "cheek_right"
+        )
+
+        /** True when [anchorName] is a built-in anchor or is declared in [customAnchors]. */
+        fun isKnownAnchor(anchorName: String, customAnchors: Map<String, CustomAnchorDef>): Boolean =
+            anchorName in BUILT_IN_ANCHOR_NAMES || customAnchors.containsKey(anchorName)
     }
+
+    /**
+     * Name of the most recent anchor request that fell through to the zero-origin fallback, or
+     * `null` if every request so far resolved. Written only on the (error) fallback path, so the
+     * steady-state frame loop stays allocation-free.
+     */
+    @Volatile
+    var lastUnresolvedAnchorName: String? = null
+        private set
+
+    /** Count of anchor requests that fell through to the zero-origin fallback. */
+    @Volatile
+    var unresolvedAnchorCount: Long = 0L
+        private set
 
     data class LandmarkWeight(val id: Int, val weight: Float)
     data class CustomAnchorDef(
@@ -36,7 +113,8 @@ class AnchorResolver(
 
     private fun isFullLiveTrackedFace(faceState: FaceState): Boolean {
         val lm = faceState.landmarks ?: return false
-        if (lm.size < 468 * 3) return false
+        // Mesh-landmark minimum comes from the single contract, not a literal 468.
+        if (!FaceLandmarkContract.hasFaceMesh(lm.size / 3)) return false
         val yTop = lm[10 * 3 + 1]
         val yChin = lm[152 * 3 + 1]
         val x234 = lm[234 * 3]
@@ -102,8 +180,8 @@ class AnchorResolver(
 
         // Preserve linear offset deltas relative to default head_center [0.0, 0.20, -0.12]
         out[0] = scratchLocalFW[0] + (offX - DEFAULT_HEAD_CENTER_X_FW)
-        out[1] = (templeY - 0.40f) + (offY - DEFAULT_HEAD_CENTER_Y_FW)
-        out[2] = (templeZ - 0.44f) + (offZ - DEFAULT_HEAD_CENTER_Z_FW)
+        out[1] = (templeY - HEAD_CENTER_LIVE_TEMPLE_Y_FW) + (offY - DEFAULT_HEAD_CENTER_Y_FW)
+        out[2] = (templeZ - HEAD_CENTER_LIVE_TEMPLE_Z_FW) + (offZ - DEFAULT_HEAD_CENTER_Z_FW)
         return true
     }
 
@@ -357,6 +435,11 @@ class AnchorResolver(
                 out[0] = 0.28f; out[1] = -0.05f; out[2] = 0.08f
             }
             else -> {
+                // Unknown anchor name: fail soft to the pose origin, but make it observable.
+                // Package validation rejects unknown names up front; this records any name that
+                // reaches the frame loop anyway (e.g. a Compiler called without validation).
+                lastUnresolvedAnchorName = anchorName
+                unresolvedAnchorCount++
                 out[0] = 0f; out[1] = 0f; out[2] = 0f
             }
         }

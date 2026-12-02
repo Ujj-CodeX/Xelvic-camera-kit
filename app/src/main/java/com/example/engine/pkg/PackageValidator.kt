@@ -2,6 +2,7 @@ package com.example.engine.pkg
 
 import com.example.engine.scene.AnchorResolver
 import com.example.engine.scene.BehaviorRegistry
+import com.example.engine.scene.CompiledNode
 import com.example.engine.scene.ExpressionFunctionRegistry
 import com.example.engine.scene.ExpressionVM
 import com.example.engine.render.NodeRendererRegistry
@@ -145,6 +146,17 @@ object PackageValidator {
             }
         }
 
+        // Names a package may legitimately reference from a node: built-ins plus the object-valued
+        // (i.e. actually defined) entries of its own "anchors" block. Metadata keys under "anchors"
+        // such as "faceWidthDefinition" are strings, not anchor definitions, and are excluded —
+        // matching Compiler, which only registers object-valued entries.
+        val declaredAnchorNames = HashSet<String>()
+        if (anchors != null) {
+            for (aKey in anchors.keys()) {
+                if (anchors.optJSONObject(aKey) != null) declaredAnchorNames.add(aKey)
+            }
+        }
+
         // Collect declared asset IDs for cross-reference validation in xfilter/3
         val declaredAssetIds = HashSet<String>()
         val assetsArr = manifestJson.optJSONArray("assets")
@@ -221,6 +233,23 @@ object PackageValidator {
                 val nType = n.optString("type", "")
                 if (nType.isNotEmpty() && !NodeRendererRegistry.isNodeTypeSupported(nType)) {
                     return ValidationResult.fail("Node '$nId' has unsupported type '$nType'")
+                }
+                // Anchor names must resolve (Phase 0 contract lock: fail closed, named error).
+                val nAnchor = n.optString("anchor", "")
+                if (nAnchor.isNotEmpty() && !isResolvableAnchor(nAnchor, declaredAnchorNames)) {
+                    return ValidationResult.fail(
+                        "Node '$nId' references unknown anchor '$nAnchor' " +
+                            "(not a built-in anchor and not declared in 'anchors')"
+                    )
+                }
+                // rotationFollow must be a value the scene layer implements; unknown values used to
+                // fall through to "full" silently.
+                val rotFollow = n.optJSONObject("transform")?.optString("rotationFollow", "")
+                if (!rotFollow.isNullOrEmpty() && rotFollow !in CompiledNode.ALLOWED_ROTATION_FOLLOW_VALUES) {
+                    return ValidationResult.fail(
+                        "Node '$nId' has unsupported rotationFollow '$rotFollow' " +
+                            "(allowed: ${CompiledNode.ALLOWED_ROTATION_FOLLOW_VALUES.joinToString(", ")})"
+                    )
                 }
                 if (nType == "faceMesh" && schema == "xfilter/3") {
                     val matId = n.optString("material", "")
@@ -321,6 +350,15 @@ object PackageValidator {
         }
 
         return ValidationResult.success()
+    }
+
+    /**
+     * True when [anchorName] can be resolved by [AnchorResolver] for a package that declares
+     * [declaredAnchorNames] in its `"anchors"` block: either a built-in anchor or a declared
+     * custom anchor. Used to fail closed on typos (Phase 0 contract lock).
+     */
+    private fun isResolvableAnchor(anchorName: String, declaredAnchorNames: Set<String>): Boolean {
+        return anchorName in AnchorResolver.BUILT_IN_ANCHOR_NAMES || anchorName in declaredAnchorNames
     }
 
     fun validateAssetFile(file: File, declaredSha256: String?, declaredBytes: Long?): ValidationResult {

@@ -20,7 +20,7 @@ data class FaceGeometrySnapshot(
     val rotationDegrees: Int,
     val isFrontCamera: Boolean,
     val isTracking: Boolean,
-    val landmarks: FloatArray?,            // 478 * 3 normalized coordinates [0..1]
+    val landmarks: FloatArray?,            // 468 face landmarks, optionally + 10 iris (see FaceLandmarkContract)
     val rawPoseMatrix: FloatArray?,        // 4x4 column-major matrix
     val blendshapes: Map<String, Float>,   // Requested blendshape scores
     val modelSha256: String,
@@ -62,14 +62,27 @@ data class FaceGeometrySnapshot(
     val landmarkCount: Int
         get() = (landmarks?.size ?: 0) / 3
 
+    /**
+     * Unified landmark validation, now iris-optional (Phase 0 contract lock).
+     *
+     * Requires at least [FaceLandmarkContract.FACE_MESH_LANDMARK_COUNT] (468) landmarks — the
+     * count the canonical mesh actually consumes — followed by a finiteness sweep. The 10 iris
+     * landmarks (`468..477`) are **optional**; use [hasIrisLandmarks] when a consumer genuinely
+     * needs them (e.g. `CompiledEffect.requiresIris`). Previously this guard demanded 478 while
+     * the mesh consumed 468, which rejected every 468-point provider.
+     */
     fun hasFiniteLandmarks(): Boolean {
         val lm = landmarks ?: return false
-        if (lm.size < 478 * 3) return false
+        if (!FaceLandmarkContract.hasFaceMesh(lm.size / 3)) return false
         for (v in lm) {
             if (v.isNaN() || v.isInfinite()) return false
         }
         return true
     }
+
+    /** True when this snapshot carries the 10 appended iris landmarks (`468..477`). */
+    fun hasIrisLandmarks(): Boolean =
+        FaceLandmarkContract.hasIris((landmarks?.size ?: 0) / 3)
 
     fun hasFinitePoseMatrix(): Boolean {
         val m = rawPoseMatrix ?: return false

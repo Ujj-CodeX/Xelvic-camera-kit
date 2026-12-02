@@ -1,0 +1,80 @@
+Got it — and the last two checks changed the plan a lot. Here's what the code actually supports:
+
+**The classifier you need already has a data model.** `PassGraph.kt` gives every pass an explicit `reads` list, and the target vocabulary already separates the camera frame from the composited scene:
+
+- [PassGraph.kt:33](xelvic/app/src/main/java/com/example/engine/render/PassGraph.kt#L33) — `TARGET_CAMERA = "$camera"` ("Input camera frame texture (Path B `CameraInputSurface` or photo base FBO)")
+- [PassGraph.kt:314-386](xelvic/app/src/main/java/com/example/engine/render/PassGraph.kt#L314-L386) — canonical passes read either `$camera` or `$scene`
+
+So "does this effect sample camera colour?" is literally `passGraph.passes.any { TARGET_CAMERA in it.reads }`. And `Compiler.kt` already does this style of derivation for tracking — [Compiler.kt:1008-1046](xelvic/app/src/main/java/com/example/engine/pkg/Compiler.kt#L1008-L1046) derives `requiresIris`, `requiresPose`, `hasRecolorNodes`, `hasFaceTrackedPost` from passes and nodes, then stores them as flags on `CompiledEffect` ([:1078-1084](xelvic/app/src/main/java/com/example/engine/pkg/Compiler.kt#L1078-L1084), [CompiledEffect.kt:30-33](xelvic/app/src/main/java/com/example/engine/scene/CompiledEffect.kt#L30-L33)).
+
+That collapses the document's "build a requirement manifest + per-pass classification" into **one derivation sitting next to `requiresIris`**. Here are the phases.
+
+---
+
+## Phase 0 — Baseline before touching anything
+
+**Goal:** make the current A/B behaviour measurable and pinned, so later phases can be proven rather than believed.
+- Capture, per reference filter: which mode is entered at startup, which mode survives a manual toggle, what the HUD reports, and per-frame GPU/CPU split for A vs B.
+- Pin the known defects as expected-fail observations, not fixes: recolor/eyeColor executing in A; `cameraTextureOk` staying `OK` after B→A.
+- Confirm the test invocation still works (extracted Gradle 9.3.1 + Android Studio JBR, `--offline` — no wrapper, no JDK on PATH).
+
+**Done when:** you can state each filter's current route and its cost with numbers.
+**Why first:** Phase 2 changes routing behaviour. Without a baseline you can't prove it improved.
+
+## Phase 1 — Composition capability derivation (no behaviour change)
+
+**Goal:** the compiled effect learns what it needs, exactly like `requiresIris`.
+- Add a derivation in `Compiler.kt`: `requiresCameraColor = passGraph.passes.any { TARGET_CAMERA in it.reads }`, plus the node-type cases (`recolor`, `eyeColor`) whose camera read is implicit in `RecolorPass`, plus full-scene post (`type == "post"`).
+- Carry it as a new field on `CompiledEffect` and surface it through the package validators (`xelvic/tools/validate_package.py`, `build_reference_packages.py`) — note `requires.features` in [light_lens/manifest.json:8-21](xelvic/app/src/main/assets/filters/light_lens/manifest.json#L8-L21) already declares `pixel.recolor@1` etc., so there is a declaration channel to validate against.
+- **Nothing consumes the flag yet.** Zero behaviour change.
+
+**Done when:** the flag is correct for every reference package, cross-checked against `requires.features`, and the app behaves identically to Phase 0.
+**Risk:** low. This is additive.
+
+## Phase 2 — Make the resolver authoritative
+
+**Goal:** the engine decides the mode; `requestedPathMode` stops being an input to the decision. This is the phase that actually fixes the problem.
+
+Three specific unwirings, all in [XelvicGlSurfaceView.kt:211-233](xelvic/app/src/main/java/com/example/engine/render/XelvicGlSurfaceView.kt#L211-L233):
+1. Stop gating the whole decision on `requestedPathMode == TRANSPARENT_OVERLAY` — consult the resolver in both branches.
+2. Fix `hasCameraSceneInput = hasExplicitDirectInput || recordingNow`, which is `false` whenever `CameraInputSurface` is bound and therefore short-circuits the effect rule at [CompositionSurface.kt:1388-1390](xelvic/app/src/main/java/com/example/engine/render/CompositionSurface.kt#L1388-L1390) before it ever reaches line 1394.
+3. Feed it `effect.requiresCameraColor` instead of the name-based `type == "post" || "recolor" || "eyeColor"` check at [:1394](xelvic/app/src/main/java/com/example/engine/render/CompositionSurface.kt#L1394).
+
+Hard invariants to hold: video recording stays B; an absent/unknown flag resolves to B; the UI `LaunchedEffect` at [CameraScreen.kt:496-517](xelvic/app/src/main/java/com/example/ui/CameraScreen.kt#L496-L517) becomes redundant and can be retired or kept as a mirror.
+
+**Done when:** a recolor/LUT filter can no longer be observed running in A, and promotion happens without the UI's help.
+**Risk:** medium — this is where visible behaviour changes. Gated on Phase 0's baseline.
+**Side effect:** fixes the recolor-in-A defect and the `cameraTextureOk` staleness, since both trace to the same inert resolver.
+
+## Phase 3 — Separate "allowed" from "ready"
+
+**Goal:** kill the conflation between *may this effect use B* and *is B ready right now*.
+- Today one boolean does both jobs, which is why the early return exists. Split them: requirements come from Phase 1; readiness comes from the existing D7 checks and `singleSceneSurface.cameraInputSurface`.
+- Commit the mode change at a frame boundary; hold the previous valid mode until the new one is ready. `compositionSurface` is already `@Volatile` ([XelvicGlSurfaceView.kt:152-154](xelvic/app/src/main/java/com/example/engine/render/XelvicGlSurfaceView.kt#L152-L154)) so the swap is visible, but there's no atomic commit of mode + prepared resources.
+- Preserve the existing safety valve: clear FBO 0 transparent while waiting for the first OES frame.
+
+**Done when:** no frame is ever rendered with a mode whose inputs aren't prepared, and the HUD label can't disagree with the actual surface beyond one frame.
+
+## Phase 4 — Parity gate before A is ever automatic
+
+**Goal:** decide, per filter, whether A is *equivalent* — not just capable.
+- Two axes, and the pasted document only had one. Capability parity (does the effect look the same?) **and alignment parity** — A and B derive landmark→view differently (`CoordinateTransform(analysisOut, previewOut)` vs analytical `computeManualFillCenterImageToViewTransform`, [CameraController.kt:665-692](xelvic/app/src/main/java/com/example/camera/CameraController.kt#L665-L692)), so the same sticker may sit differently on each path.
+- Until a filter passes both, it resolves to B by default.
+
+**Done when:** you have a per-filter verdict table. **This is the gate — no default may change before it.**
+**Risk:** this is where the document's plan is silent and where a wrong call ships a misaligned filter.
+
+## Phase 5 — Output parity and honest profiling
+
+- Photo doesn't use A/B at all (separate `OffscreenRenderer`), so "parity" here means *effect semantics match across preview/photo/video*, not route parity.
+- Profile per-frame GPU/CPU for A vs B. Do **not** book "route = memory saved": the camera input surface is bound unconditionally ([CameraScreen.kt:574](xelvic/app/src/main/java/com/example/ui/CameraScreen.kt#L574), [CameraController.kt:471](xelvic/app/src/main/java/com/example/camera/CameraController.kt#L471)), so A does not avoid that allocation. What A actually saves is per-frame work plus the `sceneFbo` target.
+
+## Phase 6 — UI demotion
+
+- The pill is already inside the debug row gated by the Info button ([CameraScreen.kt:704-732](xelvic/app/src/main/java/com/example/ui/CameraScreen.kt#L704-L732)), so this is mostly: make it read-only telemetry, fix the stale comment at [:1034](xelvic/app/src/main/java/com/example/ui/CameraScreen.kt#L1034), and decide the long-term default only after Phase 4's table exists.
+
+---
+
+**The shape of it:** Phases 1 and 2 are the fix — Phase 1 is additive and safe, Phase 2 is the one behaviour-changing commit. Phases 3–5 are what make it correct under rotation, load and capture. Phase 6 is cosmetic.
+
+If you want to start, **Phase 0 + Phase 1 are behaviour-neutral** and can be done together as one step. Phase 2 is where we'd want the baseline in hand first. Which one do you want to open with?

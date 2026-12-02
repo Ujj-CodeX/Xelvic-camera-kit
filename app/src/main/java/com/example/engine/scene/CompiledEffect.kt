@@ -50,7 +50,7 @@ data class CompiledNode(
     val basePosition: FloatArray, // [x, y, z] in FW
     val baseRotation: FloatArray, // [qx, qy, qz, qw]
     val baseScale: FloatArray,    // [sx, sy, sz]
-    val rotationFollow: String,   // "full", "roll", "eyeLine", "none"
+    val rotationFollow: String,   // allowed: "full" | "roll" | "none" (validated by PackageValidator/Compiler)
     val materialId: String?,
     val baseVisible: Boolean,
     val baseOpacity: Float,
@@ -87,7 +87,25 @@ data class CompiledNode(
     val particleScaleMin: Float = 0.65f,
     val particleScaleMax: Float = 1.15f,
     val particleSeed: Int = 0
-)
+) {
+    companion object {
+        const val ROTATION_FOLLOW_FULL = "full"
+        const val ROTATION_FOLLOW_ROLL = "roll"
+        const val ROTATION_FOLLOW_NONE = "none"
+
+        /**
+         * The complete set of `transform.rotationFollow` values the scene layer implements
+         * (see [com.example.engine.scene.SceneEvaluator.evaluate]).
+         *
+         * `"eyeLine"` was previously listed in the field comment but never implemented — it fell
+         * through to `"full"`. Phase 0 removed it: eye-line roll is not an engine behaviour, and
+         * the `useEyeLineRoll` hint some packages carry is currently unread. Unknown values now
+         * fail validation instead of silently degrading to `"full"`.
+         */
+        val ALLOWED_ROTATION_FOLLOW_VALUES: Set<String> =
+            linkedSetOf(ROTATION_FOLLOW_FULL, ROTATION_FOLLOW_ROLL, ROTATION_FOLLOW_NONE)
+    }
+}
 
 data class CompiledMaterial(
     val id: String,

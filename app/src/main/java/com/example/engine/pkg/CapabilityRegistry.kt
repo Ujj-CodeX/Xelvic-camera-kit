@@ -37,11 +37,16 @@ object CapabilityRegistry {
         "material.pbr@1",
         "material.faceTexture@1",
         "material.recolor@1",
+        // Blend features are advertised only for modes the sprite/overlay path actually
+        // implements in `SpriteRenderer.applyGlBlendMode`: alpha, opaque, additive, screen,
+        // multiply. `softLight` is deliberately NOT listed — it exists only inside the
+        // faceTexture@1 material shader (`MaterialRegistry`), and `overlay` is absent everywhere,
+        // so advertising either would over-claim sprite support. Phase 1 (2D Face Image parity)
+        // adds both to the sprite path and re-advertises `blend.softLight@1` here then.
         "blend.opaque@1",
         "blend.alpha@1",
         "blend.additive@1",
         "blend.multiply@1",
-        "blend.softLight@1",
         "blend.screen@1",
         "node.eyeColor@1",
         "node.overlay@1",
@@ -74,9 +79,23 @@ object CapabilityRegistry {
         "input.tap@1",
         "provider.face.mediapipe@1",
         "model.gltf2@1",
+        // Attachment-point and occlusion capabilities, aligned with what the engine resolves.
+        //
+        // `anchor.headCenter@1`  -> built-in `head_center`: a *forehead/temple surface placement*
+        //                           anchor expressed relative to the cheek-midpoint pose origin
+        //                           (NOT a cranium pivot — see AnchorResolver's class doc).
+        // `anchor.eyesCenter@1`  -> built-in `eyes_center`: centre of the bilateral eye-contour
+        //                           landmarks (support surface for rigid eyewear), NOT iris centres.
+        // Deliberately not advertised (Snap documents them, Xelvic does not implement them yet —
+        // Phase 2 attachment-point parity): cranium/Head Center, Candide Center, Face Mesh Center,
+        // left/right eyeball, left/right forehead.
         "anchor.headCenter@1",
         "anchor.eyesCenter@1",
         "pose.rigidHeadAttachment@1",
+        // `occlusion.*` names the occlusion *behaviours* a package can require; `occluder.*`
+        // (above) names the node shapes that implement them. All three behaviours below are
+        // implemented in `OccluderPass`/`RenderGraph`: the 468-vertex depth-only face mesh, the
+        // procedural head-proxy ellipsoid (3 LODs), and the manifest-driven ear/temple box proxies.
         "occlusion.faceMesh@1",
         "occlusion.headProxyEllipsoid@1",
         "occlusion.earTempleProxy@1",

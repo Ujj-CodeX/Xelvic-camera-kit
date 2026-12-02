@@ -30,8 +30,12 @@ object UvRegistry {
     const val TOPOLOGY_ID = "mediapipe_canonical_468_v1"
     const val UV_LAYOUT_ID = TOPOLOGY_ID
     const val SNAPSHOT_TOPOLOGY_478_ID = "canonical_478_v1"
-    const val VERTEX_COUNT = 468
-    const val TRACKER_LANDMARK_COUNT_WITH_IRIS = 478
+
+    // Landmark counts are defined once in FaceLandmarkContract (Phase 0 contract lock) and
+    // re-exported here for the mesh/topology consumers that already reference UvRegistry.
+    const val VERTEX_COUNT = com.example.engine.perception.FaceLandmarkContract.FACE_MESH_LANDMARK_COUNT
+    const val IRIS_LANDMARK_COUNT = com.example.engine.perception.FaceLandmarkContract.IRIS_LANDMARK_COUNT
+    const val TRACKER_LANDMARK_COUNT_WITH_IRIS = com.example.engine.perception.FaceLandmarkContract.TRACKER_LANDMARK_COUNT
     const val TRACKER_LANDMARK_COUNT = TRACKER_LANDMARK_COUNT_WITH_IRIS
     const val TRIANGLE_COUNT = 898
     const val INDEX_COUNT = TRIANGLE_COUNT * 3 // 2694 uint16 indices

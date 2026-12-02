@@ -487,6 +487,9 @@ class PerformanceGovernor @JvmOverloads constructor(
      * - `resultAgeMs` and `conversionMs / inferenceMs` are not fed into governor decisions.
      * - Single isolated render frames `> 100 ms` (shader-compile hitches) are ignored for `frameTimeP95Ms`.
      * - Promotion headroom does not accumulate until warm-up finishes.
+     *
+     * Warm-up ends when [warmupResourceReady] reports prepared resources, falling back to the
+     * `durationMs` safety cap. It is not a purely time-based exemption (D7).
      */
     @JvmOverloads
     fun startWarmup(
@@ -504,8 +507,22 @@ class PerformanceGovernor @JvmOverloads constructor(
         lastTimeToPromotionMs = timeToPromotionMs(nowMs)
     }
 
+    /**
+     * Optional probe reporting whether the active effect's resources are prepared (package
+     * compiled/decoded, GPU resources built, shaders warmed). While it returns `true` the warm-up
+     * window ends immediately instead of waiting out the clock (D7). The time window remains only
+     * as a safety cap when nothing reports readiness.
+     */
+    @Volatile
+    var warmupResourceReady: (() -> Boolean)? = null
+
+    /**
+     * True while the governor is still exempting load signals. Ends when the resource probe
+     * reports readiness, or when the safety time window elapses — whichever comes first (D7).
+     */
     fun isInWarmup(nowMs: Long): Boolean {
-        return warmupUntilMs > 0L && nowMs < warmupUntilMs
+        if (warmupUntilMs <= 0L || nowMs >= warmupUntilMs) return false
+        return warmupResourceReady?.invoke() != true
     }
 
     fun isAtMaxQuality(): Boolean {

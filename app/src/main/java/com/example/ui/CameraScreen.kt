@@ -45,6 +45,7 @@ import coil.compose.rememberAsyncImagePainter
 import com.example.camera.CameraController
 import com.example.engine.debug.DebugOverlay
 import com.example.engine.render.XelvicGlSurfaceView
+import com.example.engine.pkg.PackagePreloader
 import com.example.repository.FilterRepository
 import com.example.util.MediaStoreSaver
 import kotlinx.coroutines.launch
@@ -262,6 +263,17 @@ fun CameraScreen(
     LaunchedEffect(cameraController, filterRepository) {
         // Prefetch at the governor's live tier cap instead of the 1024 default.
         filterRepository.textureCapProvider = { cameraController.governor.maxTextureSize }
+        // D7: warm-up ends when the active effect's resources are prepared, not by clock alone.
+        cameraController.governor.warmupResourceReady = {
+            val activeId = filterRepository.activeEffect.value?.packageId
+            if (activeId == null) {
+                true
+            } else {
+                val stages = filterRepository.preloader.getCompletedStages(activeId)
+                PackagePreloader.Stage.GPU_RESOURCES_BUILT in stages &&
+                    PackagePreloader.Stage.SHADERS_WARMED in stages
+            }
+        }
     }
     val installedFilters by filterRepository.installedFilters.collectAsState()
     val activeEffect by filterRepository.activeEffect.collectAsState()

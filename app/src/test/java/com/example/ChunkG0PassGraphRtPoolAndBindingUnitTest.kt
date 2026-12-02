@@ -89,7 +89,7 @@ class ChunkG0PassGraphRtPoolAndBindingUnitTest {
                 { "id": "face_paint", "type": "faceMesh", "material": "paint_mat", "renderOrder": 0 },
                 { "id": "head_occ", "type": "occluder", "shape": "faceMesh", "pushBackFW": 0.015 },
                 { "id": "frame_prop", "type": "sprite", "anchor": "eye_center", "material": "prop_mat", "renderOrder": 1 },
-                { "id": "alpha_lens", "type": "sprite", "anchor": "left_eye", "material": "lens_mat", "renderOrder": 2 },
+                { "id": "alpha_lens", "type": "sprite", "anchor": "eye_left", "material": "lens_mat", "renderOrder": 2 },
                 { "id": "warm_grade", "type": "post", "effect": "colorGrade", "params": { "warmth": 0.2, "intensity": 0.8 }, "renderOrder": 10 },
                 { "id": "frame_overlay", "type": "overlay", "renderOrder": 20 }
               ]

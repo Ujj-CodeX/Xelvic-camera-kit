@@ -208,7 +208,8 @@ class SignalPipeline(
         val candidatePoseMatrix: FloatArray? = when {
             snapshot.rawPoseMatrix != null -> snapshot.rawPoseMatrix
             // `hasFiniteLandmarks()` is the single authoritative landmark validation path: it owns
-            // both the canonical 478-landmark requirement and the finiteness sweep. The explicit
+            // the landmark contract (>= 468 mesh landmarks, iris optional — see
+            // `FaceLandmarkContract`) and the finiteness sweep. The explicit
             // null test is retained only so `snapshot.landmarks` smart-casts to the non-null
             // `lm` parameter of `calibratePoseMatrix`.
             snapshot.isTracking && snapshot.landmarks != null && snapshot.hasFiniteLandmarks() -> {

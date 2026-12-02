@@ -37,7 +37,7 @@
         0.2,
         -0.12
       ],
-      "definition": "cheek_mid + R * (FW * [0, 0.20, -0.12]); cheek_mid = M * (c234 + c454) / 2"
+      "definition": "forehead #10 + subject-left temple #333 (templeY/Z = mean of #10,#333) - FW * [0.0, 0.40, 0.44], plus offsetFW applied as a delta against the default [0.0, 0.20, -0.12] FW; pose origin is the cheek midpoint cheek_mid = M * (c234 + c454) / 2 (a forehead/temple placement anchor, not a cranium pivot)"
     },
     "forehead_left_hairline": {
       "landmarks": [

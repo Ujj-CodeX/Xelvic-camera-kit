@@ -832,4 +832,49 @@ class GovernorPreloadStep6UnitTest {
         // The capability plane is unaffected by the content floor.
         assertEquals(PerformanceGovernor.Tier.B, governor.capability.startingTier)
     }
+
+    @Test
+    fun testWarmupEndsWhenResourcesArePreparedNotOnlyByClock() {
+        val governor = PerformanceGovernor(context = null, isLowEndDevice = false)
+        val t = 10_000L
+        var ready = false
+        governor.warmupResourceReady = { ready }
+
+        governor.startWarmup(
+            nowMs = t,
+            durationMs = PerformanceGovernor.WARMUP_GPU_DELEGATE_DURATION_MS,
+            reason = "filter_switch"
+        )
+
+        // Clock alone is not enough while resources are unprepared.
+        assertTrue("Warm-up must persist while resources are unprepared", governor.isInWarmup(t + 1L))
+        assertTrue("Warm-up must not lapse purely on time", governor.isInWarmup(t + 1_000L))
+
+        // Readiness ends the exemption immediately, even though the window has time left.
+        ready = true
+        assertFalse("Warm-up must end as soon as resources are prepared", governor.isInWarmup(t + 1_001L))
+
+        // The time window still acts as a safety cap when readiness is never reported.
+        ready = false
+        assertFalse(
+            "Safety cap must end warm-up when resources never report ready",
+            governor.isInWarmup(t + PerformanceGovernor.WARMUP_GPU_DELEGATE_DURATION_MS + 1L)
+        )
+    }
+
+    @Test
+    fun testWarmupRemainsTimeBasedWithoutAResourceProbe() {
+        val governor = PerformanceGovernor(context = null, isLowEndDevice = false)
+        val t = 20_000L
+        governor.startWarmup(
+            nowMs = t,
+            durationMs = PerformanceGovernor.WARMUP_DEFAULT_DURATION_MS,
+            reason = "resume"
+        )
+        assertTrue("Warm-up window must still gate load signals", governor.isInWarmup(t + 1_000L))
+        assertFalse(
+            "Warm-up must expire at the safety cap without a probe",
+            governor.isInWarmup(t + PerformanceGovernor.WARMUP_DEFAULT_DURATION_MS + 1L)
+        )
+    }
 }

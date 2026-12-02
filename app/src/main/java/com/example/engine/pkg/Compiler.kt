@@ -224,6 +224,18 @@ object Compiler {
             val nodeId = n.getString("id")
             nodeNameToIndex[nodeId] = i
 
+            // Fail closed on an anchor name that cannot resolve (Phase 0 contract lock). Without
+            // this a typo silently degraded to the pose origin at frame time; the resolver records
+            // the fallback in `lastUnresolvedAnchorName`/`unresolvedAnchorCount` as a backstop.
+            val nodeAnchor = n.optString("anchor", null)?.takeIf { it.isNotBlank() }
+            if (nodeAnchor != null && !AnchorResolver.isKnownAnchor(nodeAnchor, customAnchorsMap)) {
+                throw IllegalArgumentException(
+                    "Node '$nodeId' references unknown anchor '$nodeAnchor' " +
+                        "(built-ins: ${AnchorResolver.BUILT_IN_ANCHOR_NAMES.joinToString(", ")}; " +
+                        "package-declared anchors: ${customAnchorsMap.keys.sorted()})"
+                )
+            }
+
             val tags = ArrayList<String>()
             val tagsArr = n.optJSONArray("tags")
             if (tagsArr != null) {
@@ -265,7 +277,14 @@ object Compiler {
                     scale[2] = scVal.getDouble(2).toFloat()
                 }
 
-                rotFollow = transform.optString("rotationFollow", "full")
+                val rotFollowRaw = transform.optString("rotationFollow", "full")
+                if (rotFollowRaw !in CompiledNode.ALLOWED_ROTATION_FOLLOW_VALUES) {
+                    throw IllegalArgumentException(
+                        "Node '$nodeId' has unsupported rotationFollow '$rotFollowRaw' " +
+                            "(allowed: ${CompiledNode.ALLOWED_ROTATION_FOLLOW_VALUES.joinToString(", ")})"
+                    )
+                }
+                rotFollow = rotFollowRaw
             }
 
             val sizeObj = n.optJSONObject("size")
@@ -438,7 +457,7 @@ object Compiler {
                     parentIndex = -1, // resolved below
                     tags = tags,
                     type = nodeType,
-                    anchor = n.optString("anchor", null)?.takeIf { it.isNotBlank() },
+                    anchor = nodeAnchor,
                     basePosition = pos,
                     baseRotation = rot,
                     baseScale = scale,
@@ -1077,7 +1096,11 @@ object Compiler {
             maskDefs = maskDefs,
             minTier = minTier,
             tierOverrides = tierOverrides,
-            requiredLandmarkCount = 478,
+            // Count requested from the tracker (`CameraSession` should request landmark output when
+            // this is > 0). 478 = full tracker output including the 10 appended iris landmarks; the
+            // canonical mesh consumes only the first 468 (`FaceLandmarkContract`) and validation
+            // accepts an iris-less 468 snapshot. Defined once in the contract, not as a literal.
+            requiredLandmarkCount = com.example.engine.perception.FaceLandmarkContract.TRACKER_LANDMARK_COUNT,
             requiresPose = requiresPose,
             requiresBlendshapes = requiresBlendshapes,
             requiresIris = requiresIris,
