@@ -12,6 +12,7 @@ import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.photo.OffscreenRenderer
 import com.example.engine.scene.CompiledEffect
+import com.example.engine.scene.FaceRenderInstance
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
@@ -120,6 +121,27 @@ interface CompositionSurface {
         nowMs: Long = 0L,
         governor: PerformanceGovernor? = null
     )
+
+    /**
+     * Shared-effect multi-face: the same compiled effect is evaluated once per face. Slot 0 is the
+     * primary instance; additional states get their own runtime (signals/slots/behaviors) and
+     * `SceneEvaluator` while camera-frame and post stages still execute once.
+     */
+    fun renderFrameMulti(
+        faceStates: List<FaceState>,
+        dtSec: Float,
+        renderTimeSec: Float = 0f,
+        nowMs: Long = 0L,
+        governor: PerformanceGovernor? = null
+    ) {
+        renderFrame(
+            faceState = faceStates.firstOrNull() ?: FaceState.EMPTY,
+            dtSec = dtSec,
+            renderTimeSec = renderTimeSec,
+            nowMs = nowMs,
+            governor = governor
+        )
+    }
 
     /**
      * Releases all GL resources owned by this composition surface on the GL thread.
@@ -317,6 +339,9 @@ abstract class BaseCompositionSurface(
         if (wasPausedOrStopped) {
             // Reset behavior/clip/trigger/spring state on resume after a pause
             activeEffect?.reset()
+            for (runtime in additionalFaceRuntimes) {
+                runtime.effect.reset()
+            }
         }
         if (surfaceWidth > 0 && surfaceHeight > 0 && hasInitializedOnce) {
             isSurfaceReady = true
@@ -441,9 +466,145 @@ abstract class BaseCompositionSurface(
             onAfterRenderGraph(effect, effectiveFaceState)
         } else {
             // Even when no effect is active, drain pending GL deletions and staged preloads
+            additionalFaceRuntimes.clear()
+            additionalFaceRuntimesEffect = null
             renderGraph.resourceOwner.drainPendingDeletions()
             renderGraph.textures.stepFrameUploads(maxUploadsPerFrame = 1)
             onAfterRenderGraph(null, effectiveFaceState)
+        }
+    }
+
+    // Additional per-face runtimes. Index 0 is always the primary effect/evaluator above.
+    private data class AdditionalFaceRuntime(
+        val effect: CompiledEffect,
+        val evaluator: SceneEvaluator
+    )
+
+    private val additionalFaceRuntimes = ArrayList<AdditionalFaceRuntime>(2)
+    private var additionalFaceRuntimesEffect: CompiledEffect? = null
+
+    override fun renderFrameMulti(
+        faceStates: List<FaceState>,
+        dtSec: Float,
+        renderTimeSec: Float,
+        nowMs: Long,
+        governor: PerformanceGovernor?
+    ) {
+        if (faceStates.size <= 1) {
+            // Second face is fully gone: drop its runtime so a future re-acquisition starts clean.
+            if (additionalFaceRuntimes.isNotEmpty()) {
+                additionalFaceRuntimes.clear()
+                additionalFaceRuntimesEffect = null
+            }
+            renderFrame(
+                faceState = faceStates.firstOrNull() ?: FaceState.EMPTY,
+                dtSec = dtSec,
+                renderTimeSec = renderTimeSec,
+                nowMs = nowMs,
+                governor = governor
+            )
+            return
+        }
+        if (isPaused || isStopped || !isSurfaceReady) return
+        renderGraph.resourceOwner.bindGlThread()
+        ensureGlResourcesOnGlThread()
+
+        val effectiveStates = ArrayList<FaceState>(faceStates.size)
+        for (state in faceStates) {
+            effectiveStates.add(
+                if (state === FaceState.EMPTY && state.isFrontCamera != isFrontCamera) {
+                    state.copy(isFrontCamera = isFrontCamera)
+                } else {
+                    state
+                }
+            )
+        }
+        val primaryFaceState = effectiveStates[0]
+        executePass1Background(primaryFaceState)
+
+        val effect = activeEffect
+        if (effect == null) {
+            additionalFaceRuntimes.clear()
+            additionalFaceRuntimesEffect = null
+            renderGraph.resourceOwner.drainPendingDeletions()
+            renderGraph.textures.stepFrameUploads(maxUploadsPerFrame = 1)
+            onAfterRenderGraph(null, primaryFaceState)
+            return
+        }
+        if (governor != null) {
+            governor.packageMinTier = effect.minTier
+        }
+        val effectiveTier = governor?.publishQualityPlan(effect)?.config
+            ?: TierPolicy.applyEffectiveTier(
+                effect = effect,
+                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                governorMaxTextureSize = 1024
+            )
+
+        ensureAdditionalFaceRuntimes(effect, effectiveStates.size)
+
+        val instances = ArrayList<FaceRenderInstance>(effectiveStates.size)
+        instances.add(FaceRenderInstance(effect, primaryFaceState, sceneEvaluator))
+        for (index in effectiveStates.indices.drop(1)) {
+            val runtime = additionalFaceRuntimes[index - 1]
+            runtime.effect.activeTier = effect.activeTier
+            instances.add(FaceRenderInstance(runtime.effect, effectiveStates[index], runtime.evaluator))
+        }
+
+        for (instance in instances) {
+            instance.effect.signalBus.evaluate(instance.faceState, renderTimeSec)
+            instance.effect.behaviorRunner.step(
+                dt = dtSec,
+                signalBus = instance.effect.signalBus,
+                faceState = instance.faceState,
+                slots = instance.effect.propertySlots,
+                nowMs = nowMs,
+                disabledBehaviors = effectiveTier.disabledBehaviors,
+                hiddenNodes = effectiveTier.hideNodes
+            )
+            instance.evaluator.evaluate(instance.effect, instance.faceState, instance.effect.propertySlots)
+            if (mode == CompositionMode.TRANSPARENT_OVERLAY) {
+                val nodes = instance.effect.nodes
+                for (i in nodes.indices) {
+                    if (nodes[i].type == "post" && i < instance.evaluator.isNodeVisible.size) {
+                        instance.evaluator.isNodeVisible[i] = false
+                    }
+                }
+            }
+        }
+
+        val frameCtx = DeterministicFrameContext.forPreview(
+            packageId = effect.packageId,
+            renderTimeSec = renderTimeSec,
+            frameIndex = nowMs,
+            explicitSeed = effect.photoPolicy.seed
+        )
+        renderGraph.render(
+            effect = effect,
+            faceState = primaryFaceState,
+            evaluator = sceneEvaluator,
+            viewportWidth = surfaceWidth,
+            viewportHeight = surfaceHeight,
+            governor = governor,
+            frameContext = frameCtx,
+            additionalInstances = instances.drop(1)
+        )
+        onAfterRenderGraph(effect, primaryFaceState)
+    }
+
+    private fun ensureAdditionalFaceRuntimes(effect: CompiledEffect, activeFaceCount: Int) {
+        val needed = (activeFaceCount - 1).coerceAtLeast(0)
+        if (additionalFaceRuntimesEffect !== effect || additionalFaceRuntimes.size != needed) {
+            additionalFaceRuntimes.clear()
+            repeat(needed) {
+                additionalFaceRuntimes.add(
+                    AdditionalFaceRuntime(
+                        effect = effect.newRuntimeInstance(),
+                        evaluator = SceneEvaluator(maxNodes = sceneEvaluator.maxNodes)
+                    )
+                )
+            }
+            additionalFaceRuntimesEffect = effect
         }
     }
 
@@ -1068,7 +1229,8 @@ class SingleSceneCompositionSurface(
                 sceneColorTexId = sceneColorTex,
                 srcWidth = fboW,
                 srcHeight = fboH,
-                sensorTimestampNs = sensorTsNs
+                sensorTimestampNs = sensorTsNs,
+                cameraFrameCount = cameraInputSurface?.frameRing?.recordedFrameCount ?: -1L
             )
         }
     }

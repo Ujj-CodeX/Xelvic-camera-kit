@@ -279,7 +279,8 @@ class SignalPipeline(
                 inferenceMs = snapshot.inferenceMs,
                 projectionParams = resolvedProjParams,
                 landmarkPoseMatrix = prevState.landmarkPoseMatrix,
-                pendingWaitMs = snapshot.pendingWaitMs
+                pendingWaitMs = snapshot.pendingWaitMs,
+                faceIndex = snapshot.faceIndex
             )
             latestStateRef.set(state)
             return state
@@ -442,7 +443,8 @@ class SignalPipeline(
             projectionParams = effectiveProjParams,
             landmarkPoseMatrix = rawMatrix,
             pendingWaitMs = snapshot.pendingWaitMs,
-            regionRigidity = rigidityState
+            regionRigidity = rigidityState,
+            faceIndex = snapshot.faceIndex
         )
 
         latestStateRef.set(newState)

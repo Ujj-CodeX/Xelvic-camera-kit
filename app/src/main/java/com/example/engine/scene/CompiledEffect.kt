@@ -38,7 +38,35 @@ data class CompiledEffect(
         propertySlots.reset()
         behaviorRunner.reset()
     }
+
+    /**
+     * Phase 6 shared-effect instancing.
+     *
+     * Static compiled data (nodes, materials, assets, pass graph, anchors, masks, tier policy) is
+     * shared by reference; only the mutable runtime (signals, property slots, behavior state) is
+     * fresh. The caller owns a separate `SceneEvaluator` for this instance.
+     */
+    fun newRuntimeInstance(): CompiledEffect = copy(
+        signalBus = SignalBus(
+            totalSlots = signalBus.totalSlots,
+            derivedSignals = signalBus.derivedSignals,
+            slotIndexMap = signalBus.slotIndexMap
+        ),
+        behaviorRunner = behaviorRunner.freshCopy(),
+        propertySlots = propertySlots.freshCopy()
+    )
 }
+
+/**
+ * Phase 5: one glTF morph-target weight binding. The target weight is
+ * `signalSlotValue * scale + offset`, clamped to 0..1 at evaluation time.
+ */
+data class MorphBinding(
+    val targetIndex: Int,
+    val signalSlot: Int,
+    val scale: Float,
+    val offset: Float
+)
 
 data class CompiledNode(
     val index: Int,
@@ -112,7 +140,9 @@ data class CompiledNode(
     /** Which external-mesh TEXCOORD set supplies the Face Mesh map UV (0..3). */
     val faceMeshExternalUvSet: Int = 0,
     /** Multiplier applied to expression-driven attenuation (jaw/eye) for the external mesh. */
-    val faceMeshExpressionMultiplier: Float = 1f
+    val faceMeshExpressionMultiplier: Float = 1f,
+    // ---- Phase 5: glTF morph targets driven by signals ----
+    val morphBindings: List<MorphBinding> = emptyList()
 ) {
     companion object {
         const val ROTATION_FOLLOW_FULL = "full"
@@ -198,6 +228,9 @@ data class CompiledNode(
          * requesting those toggles fails closed with a named error rather than silently no-op.
          */
         const val FACE_MESH_EXTENDED_TOPOLOGY_AVAILABLE = false
+
+        /** Phase 5: maximum morph-weight bindings per model node (matches the loader target cap). */
+        const val MAX_MORPH_BINDINGS = 8
 
         /**
          * Named pivot presets mapped onto the existing continuous `[0..1]²` `spritePivot` value.

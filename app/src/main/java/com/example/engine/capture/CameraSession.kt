@@ -14,10 +14,14 @@ import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.perception.AnalysisResolutionMode
 import com.example.engine.perception.ConversionMode
 import com.example.engine.perception.FaceGeometryProvider
+import com.example.engine.perception.FaceGeometrySnapshot
+import com.example.engine.perception.MultiFaceSupport
 import com.example.engine.perception.ProviderConfig
 import com.example.engine.scene.CompiledEffect
 import com.example.engine.signal.CameraIntrinsics
 import com.example.engine.signal.FacePoseAdapter
+import com.example.engine.signal.FaceState
+import com.example.engine.signal.MultiFaceSignalChain
 import com.example.engine.signal.ProjectionParams
 import com.example.engine.signal.SignalPipeline
 import java.util.concurrent.atomic.AtomicInteger
@@ -59,6 +63,12 @@ class CameraSession @JvmOverloads constructor(
     private val lastRawSensorTimestampNs = AtomicLong(0L)
     private val trackerFrameCount = AtomicInteger(0)
     private val lastRateWindowNs = AtomicLong(FrameClock.elapsedRealtimeNs())
+
+    /** One filter/lifecycle pipeline per face; [signalPipeline] is slot 0. */
+    val multiFaceSignalChain = MultiFaceSignalChain(signalPipeline)
+
+    private val heldBlendshapesByFace =
+        java.util.concurrent.ConcurrentHashMap<Int, Map<String, Float>>()
     private val sessionCadenceThrottledCounter = AtomicInteger(0)
 
     val sessionCadenceThrottledCount: Int
@@ -166,11 +176,26 @@ class CameraSession @JvmOverloads constructor(
             latencyProbe.recordGovernorTransition(reason)
         }
         provider.setListener { snapshot ->
+            processSnapshots(listOf(snapshot))
+        }
+        provider.setBatchListener { snapshots ->
+            processSnapshots(snapshots)
+        }
+    }
+
+    /**
+     * Shared-effect multi-face entry point. A single-snapshot provider (or a test proxy invoking
+     * its captured listener) is treated as a one-face batch; the real provider delivers all faces of
+     * one inference frame together.
+     */
+    private fun processSnapshots(snapshots: List<FaceGeometrySnapshot>) {
             if (isPaused) {
                 // Drop any in-flight inference result that arrives while paused
                 droppedWhilePausedCount++
-                return@setListener
+                return
             }
+            if (snapshots.isEmpty()) return
+            val primarySnapshot = snapshots.firstOrNull { it.faceIndex == 0 } ?: snapshots.first()
             val count = trackerFrameCount.incrementAndGet()
             val nowNs = FrameClock.elapsedRealtimeNs()
             val elapsedNs = nowNs - lastRateWindowNs.get()
@@ -182,34 +207,70 @@ class CameraSession @JvmOverloads constructor(
             latencyProbe.delegateLabel = provider.activeDelegateLabel
             latencyProbe.trackerStatusLabel = provider.statusMessage
             latencyProbe.recordSwapDurationMs(provider.lastSwapMs)
-            latencyProbe.recordTrackerSnapshot(snapshot)
+            latencyProbe.recordTrackerSnapshot(primarySnapshot)
             governor.updateTrackerTelemetry(
                 rateHz = measuredTrackerRateHz,
                 ageAtRenderMs = latencyProbe.lastAgeAtRenderMs,
-                conversionMs = snapshot.conversionMs,
-                inferenceMs = snapshot.inferenceMs,
+                conversionMs = primarySnapshot.conversionMs,
+                inferenceMs = primarySnapshot.inferenceMs,
                 nowMs = nowNs / 1_000_000L
             )
-            if (snapshot.blendshapes.isNotEmpty()) {
+
+            if (snapshots.size == 1) {
+                // Single-face fast path: no per-inference processed list.
+                multiFaceSignalChain.processSingleSnapshot(prepareForPipeline(snapshots[0]), nowNs)
+            } else {
+                val processed = ArrayList<FaceGeometrySnapshot>(snapshots.size)
+                for (snapshot in snapshots) {
+                    processed.add(prepareForPipeline(snapshot))
+                }
+                multiFaceSignalChain.processSnapshots(processed, nowNs)
+            }
+    }
+
+    private fun prepareForPipeline(snapshot: FaceGeometrySnapshot): FaceGeometrySnapshot {
+        if (snapshot.blendshapes.isNotEmpty()) {
+            heldBlendshapesByFace[snapshot.faceIndex] = HashMap(snapshot.blendshapes)
+            if (snapshot.faceIndex == 0) {
                 lastHeldBlendshapes = HashMap(snapshot.blendshapes)
             }
-            val snapshotForPipeline = if (!isDebugBlendshapesEnabled && snapshot.blendshapes.isEmpty()) {
-                val held = if (lastHeldBlendshapes.isNotEmpty()) {
-                    lastHeldBlendshapes
-                } else {
-                    signalPipeline.getLatestState().blendshapes
-                }
-                if (held.isNotEmpty()) {
-                    snapshot.copy(blendshapes = held)
-                } else {
-                    snapshot
-                }
-            } else {
-                snapshot
-            }
-            signalPipeline.processSnapshot(snapshotForPipeline, nowNs)
         }
+        if (!isDebugBlendshapesEnabled && snapshot.blendshapes.isEmpty()) {
+            val held = heldBlendshapesByFace[snapshot.faceIndex]
+                ?: multiFaceSignalChain.pipelineFor(snapshot.faceIndex)?.getLatestState()?.blendshapes
+                ?: emptyMap()
+            if (held.isNotEmpty()) {
+                return snapshot.copy(blendshapes = held)
+            }
+        }
+        return snapshot
     }
+
+    /** True while face slot 1 is visible or fading; lets the GL thread skip list allocation. */
+    fun hasActiveSecondaryFace(): Boolean = multiFaceSignalChain.hasActiveSecondaryFace()
+
+    /** Primary-only predicted state; no list allocation and no second-pipeline consumption. */
+    fun consumeLatestPrimaryFaceState(
+        renderElapsedNs: Long,
+        predictionEnabled: Boolean
+    ): FaceState = multiFaceSignalChain.consumeLatestPrimaryState(
+        renderElapsedNs = renderElapsedNs,
+        predictionEnabled = predictionEnabled
+    )
+
+    /**
+     * Per-face predicted states for the GL thread. Slot 0 is always present; slot 1 is present while
+     * the second face is visible or fading.
+     */
+    fun consumeLatestFaceStates(
+        renderElapsedNs: Long,
+        predictionEnabled: Boolean
+    ): List<FaceState> = multiFaceSignalChain.consumeLatestPredictedStates(
+        renderElapsedNs = renderElapsedNs,
+        predictionEnabled = predictionEnabled
+    )
+
+    fun getLatestFaceStates(): List<FaceState> = multiFaceSignalChain.getLatestStates()
 
     /**
      * Starts a warm-up window (`5 s` for delegate switch to GPU, `3 s` for delegate switch to CPU,
@@ -580,6 +641,7 @@ class CameraSession @JvmOverloads constructor(
                 outputLandmarks = false,
                 useGpu = useGpuDelegate,
                 requestedBlendshapes = emptySet(),
+                maxFaces = 1,
                 analysisLongEdgePx = governor.targetAnalysisSizePx,
                 // No effect => no tracking output to stabilise => no flow work.
                 computeDenseFlow = false
@@ -591,6 +653,7 @@ class CameraSession @JvmOverloads constructor(
                 outputLandmarks = effect.requiredLandmarkCount > 0 || effect.requiresIris,
                 useGpu = useGpuDelegate,
                 requestedBlendshapes = effect.requestedBlendshapes,
+                maxFaces = MultiFaceSupport.MAX_SUPPORTED_FACES,
                 analysisLongEdgePx = governor.targetAnalysisSizePx,
                 // F2: dense flow drives the pose filters' adaptive cutoff. Only computed while an
                 // effect is rendering; one bounded ROI copy on the camera thread per frame.
@@ -723,7 +786,8 @@ class CameraSession @JvmOverloads constructor(
         provider.setPaused(false)
 
         if (wasPaused) {
-            signalPipeline.reset()
+            multiFaceSignalChain.reset()
+            heldBlendshapesByFace.clear()
             activeEffect?.reset()
             clockOffsetCalibrator.reset()
             latencyProbe.reset()
@@ -752,8 +816,7 @@ class CameraSession @JvmOverloads constructor(
         this.displayRotationDegrees = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
         if (changed) {
             // Reset transient pose filter, velocity history, clock offset calibration, and cached intrinsics on lens switch
-            signalPipeline.poseFilter.reset()
-            signalPipeline.latencyCompensator.reset()
+            multiFaceSignalChain.resetPoseFilters()
             lastSubmittedTimestampNs.set(0L)
             lastRawSensorTimestampNs.set(0L)
             lastCaptureFocalLengthMm = 0f
@@ -824,7 +887,7 @@ class CameraSession @JvmOverloads constructor(
             // Keep the latency compensator's adaptive horizon in step with the configured cadence
             // (F8). Capture timestamps remain authoritative; this only avoids waiting for enough
             // samples at the new rate before the horizon widens.
-            signalPipeline.latencyCompensator.setTargetTrackerCadenceHz(cadenceHz)
+            multiFaceSignalChain.setTargetTrackerCadenceHz(cadenceHz)
 
             // Cheap session pre-filter with a smaller factor (0.50 of the target period) so
             // high-rate bursts (e.g. 60/120 fps when target is 30 Hz) are dropped before conversion,

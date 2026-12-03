@@ -78,6 +78,10 @@ object CapabilityRegistry {
         "pass.sharpen@1",
         "pixel.recolor@1",
         "tracker.iris@1",
+        // Phase 6: shared-effect multi-face instancing (one selected effect, per-face runtime).
+        // Per-face effect selection is intentionally not advertised.
+        "runtime.multiFace@1",
+        "runtime.faceIndex@1",
         "behavior.clip@1",
         "behavior.map@1",
         "behavior.trigger@1",
@@ -93,6 +97,15 @@ object CapabilityRegistry {
         "input.tap@1",
         "provider.face.mediapipe@1",
         "model.gltf2@1",
+        // Phase 5 glTF capabilities. TANGENT/COLOR_0 are parsed only where already present in the
+        // static PBR path and are deliberately not advertised as separate features.
+        "model.morphTargets@1",
+        "model.skinning@1",
+        "model.samplers@1",
+        "model.sparseAccessors@1",
+        "model.uint32Indices@1",
+        "model.matrixNodes@1",
+        "model.uriImages@1",
         // Attachment-point and occlusion capabilities, aligned with what the engine resolves.
         //
         // `anchor.headCenter@1`  -> built-in `head_center`: a *forehead/temple surface placement*

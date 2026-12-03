@@ -458,6 +458,47 @@ object PackageValidator {
                         }
                     }
                 }
+                // Phase 5: morph-weight bindings. The glb target/joint counts are budget-checked by
+                // the loader at runtime; the manifest binding list is validated here.
+                if (n.has("morphWeights")) {
+                    if (nType != "model") {
+                        return ValidationResult.fail(
+                            "Node '$nId' declares morphWeights but is not a model node"
+                        )
+                    }
+                    val morphArr = n.optJSONArray("morphWeights")
+                        ?: return ValidationResult.fail("Node '$nId' 'morphWeights' must be an array")
+                    if (morphArr.length() > CompiledNode.MAX_MORPH_BINDINGS) {
+                        return ValidationResult.fail(
+                            "Node '$nId' has ${morphArr.length()} morphWeights; budget is " +
+                                CompiledNode.MAX_MORPH_BINDINGS
+                        )
+                    }
+                    for (mIdx in 0 until morphArr.length()) {
+                        val mObj = morphArr.optJSONObject(mIdx)
+                            ?: return ValidationResult.fail(
+                                "Node '$nId' morphWeights[$mIdx] must be an object"
+                            )
+                        val target = mObj.optInt("target", -1)
+                        if (target !in 0 until CompiledNode.MAX_MORPH_BINDINGS) {
+                            return ValidationResult.fail(
+                                "Node '$nId' morphWeights[$mIdx] target must be in 0..${CompiledNode.MAX_MORPH_BINDINGS - 1}"
+                            )
+                        }
+                        if (mObj.optString("signal", "").isBlank()) {
+                            return ValidationResult.fail(
+                                "Node '$nId' morphWeights[$mIdx] requires a 'signal'"
+                            )
+                        }
+                        val scale = mObj.optDouble("scale", 1.0)
+                        val offset = mObj.optDouble("offset", 0.0)
+                        if (!scale.isFinite() || !offset.isFinite()) {
+                            return ValidationResult.fail(
+                                "Node '$nId' morphWeights[$mIdx] scale/offset must be finite"
+                            )
+                        }
+                    }
+                }
                 if (nType == "post") {
                     val postValidation = com.example.engine.render.PostRenderer.validatePostNode(n, params)
                     if (!postValidation.isValid) {

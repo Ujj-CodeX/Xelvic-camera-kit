@@ -382,6 +382,17 @@ class RegionMaskPass {
      */
     val smoother = ControlPointSmoother()
 
+    /**
+     * Phase 6 shared-effect multi-face: each tracked face needs its own control-point filter
+     * history. Slot 0 keeps the existing `smoother` instance so single-face behaviour is unchanged.
+     */
+    private val additionalFaceSmoothers = HashMap<Int, ControlPointSmoother>()
+
+    private fun smootherFor(faceState: FaceState): ControlPointSmoother {
+        if (faceState.faceIndex == 0) return smoother
+        return additionalFaceSmoothers.getOrPut(faceState.faceIndex) { ControlPointSmoother() }
+    }
+
     var fboId: Int = 0
         private set
     var maskTextureId: Int = 0
@@ -565,7 +576,7 @@ class RegionMaskPass {
         ensureHalfResFbo(viewportWidth, viewportHeight, resourceOwner)
         val isTracking = faceState.isVisible && faceState.lifecycle != FaceLifecycle.State.NO_FACE
         val tsNs = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
-        val smoothed = smoother.smooth(faceState.landmarks, tsNs, isTracking)
+        val smoothed = smootherFor(faceState).smooth(faceState.landmarks, tsNs, isTracking)
         if (smoothed == null) {
             lastTriangulatedVertexCount = 0
             lastTriangulatedTriangleCount = 0
@@ -1076,7 +1087,7 @@ class RegionMaskPass {
         val rawLm = faceState.landmarks ?: return 0f
         val lm = if (useSmoothedLandmarks) {
             val ts = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
-            smoother.smooth(rawLm, ts, faceState.isVisible) ?: rawLm
+            smootherFor(faceState).smooth(rawLm, ts, faceState.isVisible) ?: rawLm
         } else {
             rawLm
         }
@@ -1126,7 +1137,7 @@ class RegionMaskPass {
 
         val rawLm = faceState.landmarks ?: return buf
         val ts = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
-        val lm = smoother.smooth(rawLm, ts, faceState.isVisible) ?: return buf
+        val lm = smootherFor(faceState).smooth(rawLm, ts, faceState.isVisible) ?: return buf
 
         for (rType in regions) {
             val count = extractRegionContourNormalizedViewPts(
@@ -1211,7 +1222,7 @@ class RegionMaskPass {
         val rawLm = faceState.landmarks ?: return 0f
         val lm = if (useSmoothedLandmarks) {
             val ts = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
-            smoother.smooth(rawLm, ts, faceState.isVisible) ?: rawLm
+            smootherFor(faceState).smooth(rawLm, ts, faceState.isVisible) ?: rawLm
         } else {
             rawLm
         }
@@ -1427,7 +1438,7 @@ class RegionMaskPass {
         val rawLm = faceState.landmarks ?: return buf
         val lm = if (useSmoothedLandmarks) {
             val ts = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
-            smoother.smooth(rawLm, ts, faceState.isVisible) ?: return buf
+            smootherFor(faceState).smooth(rawLm, ts, faceState.isVisible) ?: return buf
         } else {
             rawLm
         }
@@ -1649,7 +1660,7 @@ class RegionMaskPass {
     ): Boolean {
         val rawLm = faceState.landmarks ?: return false
         val tsNs = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
-        val smoothed = smoother.smooth(rawLm, tsNs, faceState.isVisible) ?: return false
+        val smoothed = smootherFor(faceState).smooth(rawLm, tsNs, faceState.isVisible) ?: return false
 
         val counts = IntArray(2) // [0] = additiveFloats, [1] = subtractiveFloats
         if (!collectGpuMaskTriangles(expr, smoothed, faceState, isSubtracted = false, extraFeather = 0f, counts = counts)) {
@@ -2225,6 +2236,8 @@ class RegionMaskPass {
         fboHeight = 0
         isInitialized = false
         smoother.reset()
+        additionalFaceSmoothers.values.forEach { it.reset() }
+        additionalFaceSmoothers.clear()
     }
 
     private fun compileProgram(vsSource: String, fsSource: String): Int {

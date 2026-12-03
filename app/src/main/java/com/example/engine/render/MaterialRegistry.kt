@@ -46,18 +46,32 @@ class MaterialRegistry {
             layout(location = 0) in vec3 aPosition;
             layout(location = 1) in vec3 aNormal;
             layout(location = 2) in vec2 aTexCoord;
+            layout(location = 3) in vec4 aJoints;
+            layout(location = 4) in vec4 aWeights;
             uniform mat4 uMVP;
             uniform mat4 uModelView;
+            uniform int uHasSkin;
+            uniform mat4 uJoints[32];
             out vec3 vNormal;
             out vec3 vViewPos;
             out vec2 vTexCoord;
             void main() {
-                vec4 viewPos4 = uModelView * vec4(aPosition, 1.0);
+                vec3 position = aPosition;
+                vec3 normal = aNormal;
+                if (uHasSkin == 1) {
+                    mat4 skin = aWeights.x * uJoints[int(aJoints.x)]
+                              + aWeights.y * uJoints[int(aJoints.y)]
+                              + aWeights.z * uJoints[int(aJoints.z)]
+                              + aWeights.w * uJoints[int(aJoints.w)];
+                    position = (skin * vec4(aPosition, 1.0)).xyz;
+                    normal = mat3(skin) * aNormal;
+                }
+                vec4 viewPos4 = uModelView * vec4(position, 1.0);
                 vViewPos = viewPos4.xyz;
                 mat3 normalMat = transpose(inverse(mat3(uModelView)));
-                vNormal = normalMat * aNormal;
+                vNormal = normalMat * normal;
                 vTexCoord = aTexCoord;
-                gl_Position = uMVP * vec4(aPosition, 1.0);
+                gl_Position = uMVP * vec4(position, 1.0);
             }
         """
 
@@ -134,18 +148,32 @@ class MaterialRegistry {
             layout(location = 0) in vec3 aPosition;
             layout(location = 1) in vec3 aNormal;
             layout(location = 2) in vec2 aTexCoord;
+            layout(location = 3) in vec4 aJoints;
+            layout(location = 4) in vec4 aWeights;
             uniform mat4 uMVP;
             uniform mat4 uModelView;
+            uniform int uHasSkin;
+            uniform mat4 uJoints[32];
             out vec3 vNormal;
             out vec3 vViewPos;
             out vec2 vTexCoord;
             void main() {
-                vec4 viewPos4 = uModelView * vec4(aPosition, 1.0);
+                vec3 position = aPosition;
+                vec3 normal = aNormal;
+                if (uHasSkin == 1) {
+                    mat4 skin = aWeights.x * uJoints[int(aJoints.x)]
+                              + aWeights.y * uJoints[int(aJoints.y)]
+                              + aWeights.z * uJoints[int(aJoints.z)]
+                              + aWeights.w * uJoints[int(aJoints.w)];
+                    position = (skin * vec4(aPosition, 1.0)).xyz;
+                    normal = mat3(skin) * aNormal;
+                }
+                vec4 viewPos4 = uModelView * vec4(position, 1.0);
                 vViewPos = viewPos4.xyz;
                 mat3 normalMat = transpose(inverse(mat3(uModelView)));
-                vNormal = normalMat * aNormal;
+                vNormal = normalMat * normal;
                 vTexCoord = aTexCoord;
-                gl_Position = uMVP * vec4(aPosition, 1.0);
+                gl_Position = uMVP * vec4(position, 1.0);
             }
         """
 

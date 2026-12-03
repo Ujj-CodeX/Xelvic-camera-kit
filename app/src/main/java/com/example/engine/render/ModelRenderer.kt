@@ -4,6 +4,8 @@ import android.opengl.GLES30
 import android.opengl.Matrix
 import com.example.engine.scene.*
 import com.example.engine.signal.FacePoseAdapter
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.sin
@@ -22,6 +24,12 @@ class ModelRenderer {
     private val defaultLightDirs = floatArrayOf(0f, 0.6f, 0.8f, 0f, 0f, 1f)
     private val defaultLightColors = floatArrayOf(1f, 1f, 1f, 0f, 0f, 0f)
     private val defaultLightIntensities = floatArrayOf(0.7f, 0f)
+    private val skinPaletteScratch = FloatArray(GlbLoader.MAX_JOINTS * 16)
+
+    var lastAppliedMorphTargetCount: Int = 0
+        private set
+    var lastAppliedJointCount: Int = 0
+        private set
 
     var lastFrontFaceMode: Int = GLES30.GL_CCW
         private set
@@ -153,7 +161,8 @@ class ModelRenderer {
         metallicRoughnessMapTexId: Int = 0,
         occlusionMapTexId: Int = 0,
         emissiveMapTexId: Int = 0,
-        allMaterials: Map<String, CompiledMaterial> = emptyMap()
+        allMaterials: Map<String, CompiledMaterial> = emptyMap(),
+        signalSlots: FloatArray? = null
     ) {
         lastDrawnPrimitiveCount = 0
         lastResolvedSubnodeMaterials.clear()
@@ -198,8 +207,14 @@ class ModelRenderer {
             if (pIdx in model.nodes.indices) {
                 val parentMat = model.nodes[pIdx].worldMatrix
                 Matrix.multiplyMM(glbNode.worldMatrix, 0, parentMat, 0, glbNode.localMatrix, 0)
+                Matrix.multiplyMM(
+                    glbNode.rootRelativeMatrix, 0,
+                    model.nodes[pIdx].rootRelativeMatrix, 0,
+                    glbNode.localMatrix, 0
+                )
             } else {
                 Matrix.multiplyMM(glbNode.worldMatrix, 0, worldMatrix, 0, glbNode.localMatrix, 0)
+                System.arraycopy(glbNode.localMatrix, 0, glbNode.rootRelativeMatrix, 0, 16)
             }
         }
 
@@ -219,7 +234,8 @@ class ModelRenderer {
             mesh: GlbLoader.GlbMesh,
             activeMat: CompiledMaterial?,
             mvpMat: FloatArray,
-            mvMat: FloatArray
+            mvMat: FloatArray,
+            glbNode: GlbLoader.GlbNode? = null
         ) {
             val glbMat = if (mesh.materialIndex in model.materials.indices) model.materials[mesh.materialIndex] else null
             val useGlbPbr = hasActiveGlbPbr(model, activeMat, glbMat)
@@ -238,6 +254,54 @@ class ModelRenderer {
             try {
                 GLES30.glUseProgram(prog)
             } catch (_: Throwable) {
+            }
+
+            // Phase 5: apply morph target weights on upload (zero per-frame allocation).
+            if (mesh.hasMorphTargets) {
+                val weights = if (node.morphBindings.isNotEmpty() && signalSlots != null) {
+                    val out = mesh.cpuMorphWeights
+                        ?: FloatArray(GlbLoader.MAX_MORPH_TARGETS).also { mesh.cpuMorphWeights = it }
+                    GlbMorph.computeWeights(mesh, node.morphBindings, signalSlots, out)
+                    out
+                } else {
+                    mesh.defaultMorphWeights
+                }
+                val morphed = mesh.cpuMorphedPositions
+                    ?: FloatArray(mesh.cpuPositions.size).also { mesh.cpuMorphedPositions = it }
+                lastAppliedMorphTargetCount = GlbMorph.computePositions(mesh, weights, morphed)
+                val upload = mesh.morphUploadBuffer ?: ByteBuffer.allocateDirect(morphed.size * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer().also { mesh.morphUploadBuffer = it }
+                upload.clear()
+                upload.put(morphed)
+                (upload as java.nio.Buffer).position(0)
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, mesh.morphPositionVbo)
+                GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, morphed.size * 4, upload)
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+            }
+
+            // Phase 5: two-bone / N-bone skin palette (root-relative joint matrices).
+            lastAppliedJointCount = 0
+            val skinIndex = glbNode?.skinIndex ?: -1
+            val skin = if (skinIndex in model.skins.indices) model.skins[skinIndex] else null
+            if (mesh.hasSkin && skin != null) {
+                lastAppliedJointCount = GlbSkinning.computePalette(skin, model.nodes, skinPaletteScratch)
+            }
+            val useSkin = mesh.hasSkin && lastAppliedJointCount > 0
+            val uHasSkinLoc = GLES30.glGetUniformLocation(prog, "uHasSkin")
+            if (uHasSkinLoc != -1) {
+                GLES30.glUniform1i(uHasSkinLoc, if (useSkin) 1 else 0)
+            }
+            if (useSkin) {
+                val uJointsLoc = GLES30.glGetUniformLocation(prog, "uJoints")
+                if (uJointsLoc != -1) {
+                    GLES30.glUniformMatrix4fv(
+                        uJointsLoc,
+                        lastAppliedJointCount,
+                        false,
+                        skinPaletteScratch,
+                        0
+                    )
+                }
             }
 
             val matCol = activeMat?.color
@@ -463,7 +527,7 @@ class ModelRenderer {
             }
 
             GLES30.glBindVertexArray(mesh.vao)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, mesh.indexType, 0)
             GLES30.glBindVertexArray(0)
             lastDrawnPrimitiveCount++
         }
@@ -493,7 +557,7 @@ class ModelRenderer {
                         }
                         Matrix.multiplyMM(tempMvp, 0, viewProjectionMatrix, 0, glbNode.worldMatrix, 0)
                         prepareModelViewMatrix(glbNode.worldMatrix)
-                        drawPrimitiveWithMaterial(mesh, subMat, tempMvp, tempModelView)
+                        drawPrimitiveWithMaterial(mesh, subMat, tempMvp, tempModelView, glbNode)
                     }
                 }
             }
@@ -636,6 +700,12 @@ class ModelRenderer {
     }
 
     private fun computeNodeLocalMatrix(node: GlbLoader.GlbNode) {
+        // Phase 5: matrix-authored nodes use their 16-float matrix directly (TRS animation on a
+        // matrix-authored node is not applied; glTF forbids authoring both forms).
+        node.baseMatrix?.let {
+            System.arraycopy(it, 0, node.localMatrix, 0, 16)
+            return
+        }
         val t = node.currentTranslation
         val q = node.currentRotation
         val s = node.currentScale

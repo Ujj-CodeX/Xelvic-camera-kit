@@ -1048,6 +1048,10 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
     private var providerGeneration: Int = 0
 
     private var listener: ((FaceGeometrySnapshot) -> Unit)? = null
+    private var batchListener: ((List<FaceGeometrySnapshot>) -> Unit)? = null
+    private val faceIdentityTracker = FaceIdentityTracker(
+        maxFaces = MultiFaceSupport.MAX_SUPPORTED_FACES
+    )
     var onStatusChanged: ((delegateLabel: String, statusMsg: String) -> Unit)? = null
 
     private val isInferenceInFlight = AtomicBoolean(false)
@@ -1190,6 +1194,30 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         private set
     @Volatile
     override var lastSwapMs: Float = 0f
+
+    @Volatile
+    private var lastPublishedFaceLimit: Int = 1
+
+    /** Startup timeline for prewarm diagnostics. */
+    @Volatile
+    var lastStartRequestedNs: Long = 0L
+        private set
+    @Volatile
+    var lastLandmarkerCreatedNs: Long = 0L
+        private set
+    @Volatile
+    var lastFirstResultNs: Long = 0L
+        private set
+    @Volatile
+    private var firstResultLoggedGeneration: Int = -1
+        private set
+
+    /** Phase 6: requested vs actually-driven face count (multi-face is product-gated). */
+    @Volatile
+    var lastRequestedMaxFaces: Int = 1
+        private set
+    @Volatile
+    var lastEffectiveMaxFaces: Int = 1
         private set
 
     @Volatile
@@ -1388,6 +1416,31 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         this.listener = listener
     }
 
+    override fun setBatchListener(listener: (List<FaceGeometrySnapshot>) -> Unit) {
+        this.batchListener = listener
+        // Install a single-snapshot adapter through `setListener` as well. Decorators that only
+        // override `setListener` (test proxies, instrumented providers) then still observe a
+        // callback, while the batch path remains authoritative for real camera frames.
+        setListener { snapshot -> listener(listOf(snapshot)) }
+    }
+
+    /**
+     * Delivers all faces of one inference frame together when a batch listener is installed;
+     * otherwise preserves the original one-callback-per-snapshot contract.
+     */
+    private fun publishSnapshots(snapshots: List<FaceGeometrySnapshot>) {
+        if (snapshots.isEmpty()) return
+        val batch = batchListener
+        if (batch != null) {
+            batch(snapshots)
+            return
+        }
+        val single = listener ?: return
+        for (snapshot in snapshots) {
+            single(snapshot)
+        }
+    }
+
     override fun setSkipConversionIfPendingFresh(enabled: Boolean) {
         this.skipConversionIfPendingFresh = enabled
     }
@@ -1443,8 +1496,11 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                 )
             }
         }
+        // `maxFaces` is created at the engine maximum up front (see tryCreateLandmarkerEntry), so
+        // changing the publication budget never recreates the landmarker. Only a delegate change
+        // needs the safe swap.
         if (prevUseGpu != config.useGpu && activeEntry != null) {
-            switchDelegate(config.useGpu)
+            switchDelegate(config.useGpu && !isWatchdogForcedCpuForSession)
         }
     }
 
@@ -1469,6 +1525,10 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         val startConfig = config.copy(useGpu = effectiveGpu)
         this.activeConfig = startConfig
         this.analysisLongEdgePx = config.analysisLongEdgePx.coerceIn(160, 640)
+        lastStartRequestedNs = FrameClock.elapsedRealtimeNs()
+        lastLandmarkerCreatedNs = 0L
+        lastFirstResultNs = 0L
+        firstResultLoggedGeneration = -1
         stop()
         isDenseFlowEnabled = config.computeDenseFlow
         val gen = ++providerGeneration
@@ -1758,12 +1818,42 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         } else {
             0f
         }
+        lastLandmarkerCreatedNs = swapDoneNs
+        val startRequestedNs = lastStartRequestedNs
+        val startToCreatedMs = if (startRequestedNs > 0L && swapDoneNs >= startRequestedNs) {
+            (swapDoneNs - startRequestedNs).toFloat() / 1_000_000f
+        } else {
+            -1f
+        }
+        Log.i(
+            TAG,
+            "MediaPipe landmarker ready: createMs=$lastSwapMs startToCreatedMs=$startToCreatedMs " +
+                "delegate=$activeDelegateLabel"
+        )
 
         onStatusChanged?.invoke(activeDelegateLabel, statusMessage)
     }
 
     private fun tryCreateLandmarkerEntry(config: ProviderConfig, delegate: Delegate): ManagedLandmarkerEntry? {
         val entryRef = AtomicReference<ManagedLandmarkerEntry?>(null)
+
+        // Phase 6: the landmarker's `setNumFaces` option is fixed at creation and filter switching
+        // must not recreate it. Always create with the engine's maximum face budget; the requested
+        // `ProviderConfig.maxFaces` below only controls how many results are published.
+        val requestedFaces = config.maxFaces.coerceAtLeast(1)
+        val effectiveFaces = MultiFaceSupport.MAX_SUPPORTED_FACES
+        if (effectiveFaces != lastEffectiveMaxFaces) {
+            faceIdentityTracker.reset()
+        }
+        lastRequestedMaxFaces = requestedFaces
+        lastEffectiveMaxFaces = effectiveFaces
+        if (requestedFaces > effectiveFaces) {
+            Log.w(
+                TAG,
+                "maxFaces=$requestedFaces requested but clamped " +
+                    "(${MultiFaceSupport.DEFERRED_REASON}); using $effectiveFaces."
+            )
+        }
 
         val resultCallback: (FaceLandmarkerResult?, MPImage) -> Unit = { res, img ->
             val entry = entryRef.get()
@@ -1803,7 +1893,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setOutputFaceBlendshapes(config.outputBlendshapes)
                 .setOutputFacialTransformationMatrixes(true)
-                .setNumFaces(config.maxFaces)
+                .setNumFaces(effectiveFaces)
                 .setResultListener { result, mpImage ->
                     resultCallback(result, mpImage)
                 }
@@ -2273,6 +2363,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
     private fun resetDenseFlowState() {
         lastTrackingLandmarks = null
         denseFlowPipeline.reset()
+        faceIdentityTracker.reset()
     }
 
     /**
@@ -3299,6 +3390,27 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                 droppedInFlightResultCount++
                 return
             }
+            if (firstResultLoggedGeneration != providerGeneration) {
+                firstResultLoggedGeneration = providerGeneration
+                lastFirstResultNs = inferenceDoneNs
+                val startRequestedNs = lastStartRequestedNs
+                val createdNs = lastLandmarkerCreatedNs
+                val startToFirstMs = if (startRequestedNs > 0L && inferenceDoneNs >= startRequestedNs) {
+                    (inferenceDoneNs - startRequestedNs).toFloat() / 1_000_000f
+                } else {
+                    -1f
+                }
+                val createdToFirstMs = if (createdNs > 0L && inferenceDoneNs >= createdNs) {
+                    (inferenceDoneNs - createdNs).toFloat() / 1_000_000f
+                } else {
+                    -1f
+                }
+                Log.i(
+                    TAG,
+                    "MediaPipe first result: startToFirstMs=$startToFirstMs " +
+                        "createdToFirstMs=$createdToFirstMs"
+                )
+            }
 
             val entryConfig = sourceEntry?.config ?: activeConfig
             val prepared = currentInFlightPrepared
@@ -3340,9 +3452,9 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
             }
 
             val landmarksList = result?.faceLandmarks()
-            val hasFace = !landmarksList.isNullOrEmpty() && landmarksList[0].isNotEmpty()
+            val hasAnyFace = !landmarksList.isNullOrEmpty() && landmarksList.any { it.isNotEmpty() }
 
-            if (!hasFace || result == null) {
+            if (!hasAnyFace || result == null) {
                 // Tracking loss: drop flow pairing so the next pair cannot span the discontinuity.
                 lastTrackingLandmarks = null
                 denseFlowPipeline.reset()
@@ -3382,33 +3494,96 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                     cropHeight = crpH,
                     conversionModeLabel = convModeLabel
                 )
-                listener?.invoke(snapshot)
+                publishSnapshots(listOf(snapshot))
                 return
             }
 
-            val landmarksObj = landmarksList[0]
-            val lms = FloatArray(landmarksObj.size * 3)
-            for (i in landmarksObj.indices) {
-                val lm = landmarksObj[i]
-                lms[i * 3] = lm.x()
-                lms[i * 3 + 1] = lm.y()
-                lms[i * 3 + 2] = lm.z()
+            val faces = landmarksList ?: emptyList()
+            val requestedFaces = max(activeConfig.maxFaces, entryConfig.maxFaces)
+            val faceLimit = MultiFaceSupport.effectiveMaxFaces(requestedFaces)
+            val faceCount = minOf(faces.size, faceLimit)
+            val singleFaceFastPath = faceLimit <= 1
+            if (faceLimit != lastPublishedFaceLimit) {
+                // Crossing the publication boundary must not reuse stale tracker slots from the
+                // other mode; both modes are clean starts.
+                faceIdentityTracker.reset()
+                lastPublishedFaceLimit = faceLimit
             }
+
+            // Track identity only when more than one face can be published. The single-face path
+            // keeps its original faceIndex=0 contract and pays no tracker/list allocations.
+            val detections: List<FaceIdentityTracker.Detection> = if (singleFaceFastPath) {
+                emptyList()
+            } else {
+                ArrayList<FaceIdentityTracker.Detection>(faceCount).apply {
+                    for (f in 0 until faceCount) {
+                        val obj = faces[f]
+                        if (obj.isEmpty()) {
+                            add(FaceIdentityTracker.Detection(0f, 0f, 0.01f))
+                            continue
+                        }
+                        var minX = Float.MAX_VALUE
+                        var maxX = -Float.MAX_VALUE
+                        var minY = Float.MAX_VALUE
+                        var maxY = -Float.MAX_VALUE
+                        for (lm in obj) {
+                            val x = lm.x()
+                            val y = lm.y()
+                            if (x < minX) minX = x
+                            if (x > maxX) maxX = x
+                            if (y < minY) minY = y
+                            if (y > maxY) maxY = y
+                        }
+                        val width = if (maxX > minX) maxX - minX else 0.01f
+                        add(
+                            FaceIdentityTracker.Detection(
+                                centroidX = (minX + maxX) * 0.5f,
+                                centroidY = (minY + maxY) * 0.5f,
+                                width = width
+                            )
+                        )
+                    }
+                }
+            }
+            val assignment: FaceIdentityTracker.Assignment? = if (singleFaceFastPath) {
+                null
+            } else {
+                faceIdentityTracker.assign(detections, timestampNs)
+            }
+
             val shouldOutputLandmarks = activeConfig.outputLandmarks || entryConfig.outputLandmarks
-            val flatLandmarks: FloatArray? = if (shouldOutputLandmarks) lms else null
-            // Retained even when landmarks are not published: the flow ROI only needs the tracker's
-            // face box, not the published landmark output.
-            lastTrackingLandmarks = lms
+            val shouldOutputPose = activeConfig.outputPose || entryConfig.outputPose
+            val snapshots = ArrayList<FaceGeometrySnapshot>(faceCount)
+            var primarySnapshotAdded = false
+            for (f in 0 until faceCount) {
+                val faceIndex = if (singleFaceFastPath) 0 else (assignment?.faceIndices?.get(f) ?: -1)
+                if (faceIndex < 0) continue
+                val landmarksObj = faces[f]
+                if (landmarksObj.isEmpty()) continue
+
+                val lms = FloatArray(landmarksObj.size * 3)
+                for (i in landmarksObj.indices) {
+                    val lm = landmarksObj[i]
+                    lms[i * 3] = lm.x()
+                    lms[i * 3 + 1] = lm.y()
+                    lms[i * 3 + 2] = lm.z()
+                }
+                val flatLandmarks: FloatArray? = if (shouldOutputLandmarks) lms else null
+                // Dense flow is a single bounded ROI; it follows the primary tracked face only.
+                if (faceIndex == 0) {
+                    lastTrackingLandmarks = lms
+                    primarySnapshotAdded = true
+                }
 
             var poseMatrix: FloatArray? = null
-            if (activeConfig.outputPose || entryConfig.outputPose || flatLandmarks != null) {
+            if (shouldOutputPose || flatLandmarks != null) {
                 var rawMpMatrix: FloatArray? = null
                 try {
                     val optMatrices = result.facialTransformationMatrixes()
                     if (optMatrices != null && optMatrices.isPresent) {
                         val matrixList = optMatrices.get()
-                        if (matrixList.isNotEmpty()) {
-                            rawMpMatrix = matrixList[0].clone()
+                        if (f < matrixList.size) {
+                            rawMpMatrix = matrixList[f].clone()
                         }
                     }
                 } catch (_: Throwable) {
@@ -3428,8 +3603,8 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                     val optBlendshapes = result.faceBlendshapes()
                     if (optBlendshapes != null && optBlendshapes.isPresent) {
                         val bsList = optBlendshapes.get()
-                        if (bsList.isNotEmpty()) {
-                            for (category in bsList[0]) {
+                        if (f < bsList.size) {
+                            for (category in bsList[f]) {
                                 blendshapesMap[category.categoryName()] = category.score()
                             }
                         }
@@ -3438,47 +3613,75 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                 }
             }
 
-            val snapshot = FaceGeometrySnapshot.create(
-                timestampNs = timestampNs,
-                imageWidth = mpImage.width,
-                imageHeight = mpImage.height,
-                rotationDegrees = rot,
-                isFrontCamera = isFront,
-                isTracking = true,
-                landmarks = flatLandmarks,
-                rawPoseMatrix = poseMatrix,
-                blendshapes = blendshapesMap,
-                modelSha256 = currentModelSha256,
-                imageToViewTransform = frame?.imageToViewTransform,
-                sensorTimestampNs = sensorTimestampNs,
-                analysisStartNs = analysisStartNs,
-                inferenceDoneNs = inferenceDoneNs,
-                queueMs = queueMs,
-                conversionMs = conversionMs,
-                inferenceMs = inferenceMs,
-                projectionParams = projParams,
-                pendingWaitMs = pendingWaitMs,
-                idleGapPendingMs = idleGapPendingMs,
-                idleGapNoPendingMs = idleGapNoPendingMs,
-                pumpDelayMs = pumpDelayMs,
-                blendshapesEnabled = blendshapesEnabled,
-                swapMs = swapMs,
-                unpackMs = unpackMs,
-                yuvToRgbMs = yuvToRgbMs,
-                bitmapCopyMs = bitmapCopyMs,
-                rotateScaleMs = rotateScaleMs,
-                mpImageBuildMs = mpImageBuildMs,
-                sourceWidth = srcW,
-                sourceHeight = srcH,
-                cropWidth = crpW,
-                cropHeight = crpH,
-                conversionModeLabel = convModeLabel,
-                // Exact-timestamp lookup: only the field measured on the pair ending at this
-                // frame's capture timestamp can ever be attached.
-                denseFlow = if (computeDenseFlowEnabled) denseFlowPipeline.resultFor(timestampNs) else null
-            )
+                snapshots.add(
+                    FaceGeometrySnapshot.create(
+                        timestampNs = timestampNs,
+                        imageWidth = mpImage.width,
+                        imageHeight = mpImage.height,
+                        rotationDegrees = rot,
+                        isFrontCamera = isFront,
+                        isTracking = true,
+                        landmarks = flatLandmarks,
+                        rawPoseMatrix = poseMatrix,
+                        blendshapes = blendshapesMap,
+                        modelSha256 = currentModelSha256,
+                        imageToViewTransform = frame?.imageToViewTransform,
+                        sensorTimestampNs = sensorTimestampNs,
+                        analysisStartNs = analysisStartNs,
+                        inferenceDoneNs = inferenceDoneNs,
+                        queueMs = queueMs,
+                        conversionMs = conversionMs,
+                        inferenceMs = inferenceMs,
+                        projectionParams = projParams,
+                        pendingWaitMs = pendingWaitMs,
+                        idleGapPendingMs = idleGapPendingMs,
+                        idleGapNoPendingMs = idleGapNoPendingMs,
+                        pumpDelayMs = pumpDelayMs,
+                        blendshapesEnabled = blendshapesEnabled,
+                        swapMs = swapMs,
+                        unpackMs = unpackMs,
+                        yuvToRgbMs = yuvToRgbMs,
+                        bitmapCopyMs = bitmapCopyMs,
+                        rotateScaleMs = rotateScaleMs,
+                        mpImageBuildMs = mpImageBuildMs,
+                        sourceWidth = srcW,
+                        sourceHeight = srcH,
+                        cropWidth = crpW,
+                        cropHeight = crpH,
+                        conversionModeLabel = convModeLabel,
+                        // Exact-timestamp lookup: only the field measured on the pair ending at this
+                        // frame's capture timestamp can ever be attached. Primary face only.
+                        denseFlow = if (faceIndex == 0 && computeDenseFlowEnabled) {
+                            denseFlowPipeline.resultFor(timestampNs)
+                        } else {
+                            null
+                        },
+                        faceIndex = faceIndex
+                    )
+                )
+            }
 
-            listener?.invoke(snapshot)
+            if (snapshots.isEmpty()) {
+                // All detections collided with retained slots (e.g. a third face). Deliver a no-face
+                // frame so every pipeline runs its normal loss/fade path instead of freezing.
+                snapshots.add(
+                    FaceGeometrySnapshot.noFace(
+                        timestampNs = timestampNs,
+                        imageWidth = mpImage.width,
+                        imageHeight = mpImage.height,
+                        isFrontCamera = isFront,
+                        rotationDegrees = rot,
+                        faceIndex = 0
+                    )
+                )
+            }
+
+            if (!primarySnapshotAdded) {
+                // Slot 0 is gone: stop flow pairing so the next primary cannot inherit a stale ROI.
+                lastTrackingLandmarks = null
+                denseFlowPipeline.reset()
+            }
+            publishSnapshots(snapshots)
         } finally {
             if (doneAtNs == 0L) {
                 doneAtNs = FrameClock.elapsedRealtimeNs()

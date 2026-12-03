@@ -1457,6 +1457,7 @@ class OffscreenRenderer {
                 val norms = mesh.cpuNormals
                 val uvs = mesh.cpuTexCoords
                 val idx = mesh.cpuIndices
+                val idxInt = mesh.cpuIndicesInt
                 val vertCount = pos.size / 3
                 if (vertCount < 3) return
 
@@ -1648,7 +1649,16 @@ class OffscreenRenderer {
                     drewMesh = true
                 }
 
-                if (idx != null && idx.size >= 3) {
+                if (idxInt != null && idxInt.size >= 3) {
+                    val triCount = idxInt.size / 3
+                    for (t in 0 until triCount) {
+                        shadeAndDrawTriangle(
+                            idxInt[t * 3].coerceIn(0, vertCount - 1),
+                            idxInt[t * 3 + 1].coerceIn(0, vertCount - 1),
+                            idxInt[t * 3 + 2].coerceIn(0, vertCount - 1)
+                        )
+                    }
+                } else if (idx != null && idx.size >= 3) {
                     val triCount = idx.size / 3
                     for (t in 0 until triCount) {
                         val i0 = (idx[t * 3].toInt() and 0xFFFF).coerceIn(0, vertCount - 1)

@@ -50,6 +50,10 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             value?.isPredictionEnabled = isPredictionEnabled
         }
     var cameraSession: CameraSession? = null
+        set(value) {
+            field = value
+            value?.multiFaceSignalChain?.setPredictionEnabled(isPredictionEnabled)
+        }
     var preloader: PackagePreloader? = null
     var latencyProbe: LatencyProbe = LatencyProbe.shared
     @Volatile
@@ -57,6 +61,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         set(value) {
             field = value
             signalPipeline?.isPredictionEnabled = value
+            cameraSession?.multiFaceSignalChain?.setPredictionEnabled(value)
         }
     @Volatile
     var useHighRenderThreadPriority: Boolean = false
@@ -187,6 +192,21 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             updateCompositionModeForCurrentState()
         }
         return started
+    }
+
+    /**
+     * Background-initialization variant: only starts the recorder on the caller thread. The caller
+     * must post [onVideoRecordingStarted] to the main thread after success so composition/UI state
+     * changes never run off-main.
+     */
+    internal fun startVideoRecorderOnCurrentThread(
+        config: com.example.engine.capture.VideoRecorderPipeline.RecordingConfig
+    ): Boolean = videoRecorder.startRecording(config)
+
+    /** Main-thread completion for [startVideoRecorderOnCurrentThread]. */
+    internal fun onVideoRecordingStarted() {
+        isVideoRecordingActive = true
+        updateCompositionModeForCurrentState()
     }
 
     /**
@@ -754,12 +774,24 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         var resultAgeMs = 0f
 
         if (pipeline != null && effect != null) {
-            // 1. Read predicted FaceState at current render time (elapsedRealtimeNanos base) with
-            // zero per-frame heap allocation while consuming any latched one-shot lifecycle event
-            val faceState = pipeline.consumeLatestPredictedState(
-                renderElapsedNs = nowElapsedNs,
-                predictionEnabled = predOn
-            )
+            // 1. Single-face fast path: return the primary FaceState directly with no List
+            // allocation. Only build the multi-face list while slot 1 is visible or fading.
+            val session = cameraSession
+            val multiFaceStates: List<FaceState>?
+            val faceState: FaceState
+            if (session != null && session.hasActiveSecondaryFace()) {
+                val states = session.consumeLatestFaceStates(nowElapsedNs, predOn)
+                multiFaceStates = states
+                faceState = states.firstOrNull()
+                    ?: session.consumeLatestPrimaryFaceState(nowElapsedNs, predOn)
+            } else {
+                multiFaceStates = null
+                faceState = session?.consumeLatestPrimaryFaceState(nowElapsedNs, predOn)
+                    ?: pipeline.consumeLatestPredictedState(
+                        renderElapsedNs = nowElapsedNs,
+                        predictionEnabled = predOn
+                    )
+            }
             // Keep a reference to the latest immutable published state for still-photo fallback
             val published = pipeline.getLatestState()
             if (published.isVisible && published.fadeWeight >= 0.001f) {
@@ -778,13 +810,23 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
 
             // Execute Pass 1 + SignalBus + BehaviorRunner + SceneEvaluator + RenderGraph via CompositionSurface
             compositionSurface.activeEffect = effect
-            compositionSurface.renderFrame(
-                faceState = faceState,
-                dtSec = dt,
-                renderTimeSec = renderTimeSec,
-                nowMs = nowMs,
-                governor = governor
-            )
+            if (multiFaceStates != null) {
+                compositionSurface.renderFrameMulti(
+                    faceStates = multiFaceStates,
+                    dtSec = dt,
+                    renderTimeSec = renderTimeSec,
+                    nowMs = nowMs,
+                    governor = governor
+                )
+            } else {
+                compositionSurface.renderFrame(
+                    faceState = faceState,
+                    dtSec = dt,
+                    renderTimeSec = renderTimeSec,
+                    nowMs = nowMs,
+                    governor = governor
+                )
+            }
         } else {
             val faceState = pipeline?.consumeLatestPredictedState(
                 renderElapsedNs = nowElapsedNs,

@@ -399,6 +399,17 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
     private val pendingAvailableFrames = AtomicInteger(0)
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
+    // EGL/SurfaceTexture churn diagnostics for rebind investigations.
+    private val surfaceAttachCount = AtomicInteger(0)
+    private val surfaceDetachCount = AtomicInteger(0)
+    private val updateTexImageCount = AtomicInteger(0)
+    val telemetrySurfaceAttachCount: Int
+        get() = surfaceAttachCount.get()
+    val telemetrySurfaceDetachCount: Int
+        get() = surfaceDetachCount.get()
+    val telemetryUpdateTexImageCount: Int
+        get() = updateTexImageCount.get()
+
     private var surfaceTexture: SurfaceTexture? = null
     private var activeSurface: Surface? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -426,6 +437,7 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                 if (!stAttachedToGl.get()) {
                     st.attachToGLContext(textureId)
                     stAttachedToGl.set(true)
+                    surfaceAttachCount.incrementAndGet()
                 }
                 attachedFlag.set(true)
             } catch (_: Throwable) {
@@ -444,6 +456,7 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
         if (st != null && stAttachedToGl.get()) {
             try {
                 st.detachFromGLContext()
+                surfaceDetachCount.incrementAndGet()
             } catch (_: Throwable) {
             }
         }
@@ -486,6 +499,7 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
         if (st != null && stAttachedToGl.get() && hadPending) {
             try {
                 st.updateTexImage()
+                updateTexImageCount.incrementAndGet()
                 st.getTransformMatrix(rawStMatrix)
                 val rawTs = st.timestamp
                 val nowElapsedNs = FrameClock.elapsedRealtimeNs()

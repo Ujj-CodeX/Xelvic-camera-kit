@@ -326,23 +326,27 @@ fun CameraScreen(
     var isCapturing by remember { mutableStateOf(false) }
     var noFaceRetakeMessage by remember { mutableStateOf<String?>(null) }
     var isRecordingVideo by remember { mutableStateOf(false) }
+    var isStartingVideoRecording by remember { mutableStateOf(false) }
     var recordingElapsedSec by remember { mutableIntStateOf(0) }
 
     val startVideoRecordingWithAudio: (Boolean) -> Unit = { enableAudio ->
-        if (!isRecordingVideo && !isCapturing) {
+        if (!isRecordingVideo && !isCapturing && !isStartingVideoRecording) {
             val outDir = File(context.cacheDir, "recordings").apply { mkdirs() }
             val outMp4 = File(outDir, "xelvic_clip_${System.currentTimeMillis()}.mp4")
-            val started = cameraController.startVideoRecording(
+            isStartingVideoRecording = true
+            cameraController.startVideoRecordingAsync(
                 outputFile = outMp4,
                 enableAudio = enableAudio,
                 previewView = previewViewRef,
                 glView = glSurfaceView
-            )
-            if (started) {
-                recordingElapsedSec = 0
-                isRecordingVideo = true
-            } else {
-                Toast.makeText(context, "Unable to start video recording", Toast.LENGTH_SHORT).show()
+            ) { started ->
+                isStartingVideoRecording = false
+                if (started) {
+                    recordingElapsedSec = 0
+                    isRecordingVideo = true
+                } else {
+                    Toast.makeText(context, "Unable to start video recording", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

@@ -373,6 +373,35 @@ class AnalysisCostUnitTest {
     }
 
     @Test
+    fun testPhotoResolutionSelectorCapsStreamCostAndPrefers16By9() {
+        val candidates = listOf(
+            Size(3264, 1840), // 16:9 sensor maximum; exceeds the still-pipeline cap
+            Size(2592, 1456), // still above 2560
+            Size(1920, 1080), // 16:9 at/below cap -> preferred
+            Size(1600, 1200), // 4:3 below cap
+            Size(1280, 720)   // smaller 16:9
+        )
+        val ordered = CameraController.selectPhotoResolution(candidates)
+        assertEquals("Largest 16:9 within the 2560 cap must win", Size(1920, 1080), ordered[0])
+        assertTrue(
+            "Oversized sensor modes must fall behind capped modes",
+            ordered.indexOf(Size(1920, 1080)) < ordered.indexOf(Size(3264, 1840))
+        )
+
+        val withMax = CameraController.selectPhotoResolution(
+            listOf(Size(3264, 1840), Size(2560, 1440), Size(1920, 1080))
+        )
+        assertEquals(Size(2560, 1440), withMax[0])
+
+        val allOversized = listOf(Size(3264, 1840), Size(2592, 1456))
+        assertEquals(
+            "When no capped mode exists, keep normal fallback ordering",
+            Size(3264, 1840),
+            CameraController.selectPhotoResolution(allOversized)[0]
+        )
+    }
+
+    @Test
     fun testDelegateSwitchDeferredCloseGpuFallbackAndRebindResetsCalibratorAndProbe() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val provider = MediaPipeFaceGeometryProvider(context)

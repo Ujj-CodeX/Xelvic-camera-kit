@@ -64,7 +64,12 @@ data class FaceState(
      * Deliberately **excluded** from the custom [equals]/[hashCode] below so that existing
      * `FaceState` comparisons and tests are unaffected by the addition of this feature.
      */
-    var regionRigidity: RegionRigidityState? = null
+    var regionRigidity: RegionRigidityState? = null,
+    /**
+     * Stable tracked-face slot (`0..MAX_SUPPORTED_FACES-1`) carried from the perception snapshot.
+     * Deliberately excluded from [equals]/[hashCode].
+     */
+    var faceIndex: Int = 0
 ) {
     /**
      * Copies scalar fields and preallocated array contents from [source] into `this` without any
@@ -105,6 +110,7 @@ data class FaceState(
         projectionParams = source.projectionParams
         System.arraycopy(source.landmarkPoseMatrix, 0, landmarkPoseMatrix, 0, 16)
         regionRigidity = source.regionRigidity
+        faceIndex = source.faceIndex
     }
 
     companion object {
@@ -147,7 +153,8 @@ data class FaceState(
             projectionParams: ProjectionParams = ProjectionParams.DEFAULT,
             landmarkPoseMatrix: FloatArray = poseMatrix,
             pendingWaitMs: Float = 0f,
-            regionRigidity: RegionRigidityState? = null
+            regionRigidity: RegionRigidityState? = null,
+            faceIndex: Int = 0
         ): FaceState {
             return FaceState(
                 timestampNs = timestampNs,
@@ -182,7 +189,8 @@ data class FaceState(
                 predErrRotDeg = predErrRotDeg,
                 projectionParams = projectionParams,
                 landmarkPoseMatrix = landmarkPoseMatrix.clone(),
-                regionRigidity = regionRigidity
+                regionRigidity = regionRigidity,
+                faceIndex = faceIndex
             )
         }
 

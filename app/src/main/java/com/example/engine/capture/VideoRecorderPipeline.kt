@@ -16,9 +16,11 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES30
+import android.util.Log
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -79,6 +81,10 @@ class VideoRecorderPipeline {
         private const val EOS_MAX_SPIN_COUNT = 250
         private const val REGULAR_MAX_SPIN_COUNT = 32
         private const val DEQUEUE_TIMEOUT_US = 4_000L
+        /** Non-EOS drains must never block the caller's frame cadence. */
+        private const val NON_EOS_DEQUEUE_TIMEOUT_US = 0L
+        private const val TAG = "XelvicRecorderPerf"
+        private const val TELEMETRY_PERIOD_NS = 2_000_000_000L
         private const val MAX_VIDEO_FRAMES_WAIT_FOR_AUDIO_FORMAT = 15L
         private const val MAX_PENDING_VIDEO_SAMPLES = 64
         private const val MAX_PENDING_VIDEO_BYTES = 8 * 1024 * 1024
@@ -148,13 +154,34 @@ class VideoRecorderPipeline {
     private val audioLoopRunning = AtomicBoolean(false)
 
     /**
-     * Serialises every AAC codec access. Three threads touch the audio codec: the audio capture
-     * thread (`feedPcmAudioSamples`), the GL/render thread (`recordGlSceneFboFrame`) and the stop
-     * path (`signalAndDrainAudioEndOfStream` / `stopAndReleaseAudioResourcesOnly`). Concurrent
-     * `dequeueOutputBuffer`/`releaseOutputBuffer` on one codec is undefined behaviour and surfaces as
+     * Serialises every AAC codec access. The audio capture thread only queues PCM input; the
+     * single drain thread owns output dequeue/release; the stop path flushes EOS after the drain
+     * thread is idle. Concurrent output access on one codec is undefined behaviour and surfaces as
      * `MediaCodec: discarded an unknown buffer` plus null-message `CodecException`s.
      */
     private val audioCodecLock = Any()
+
+    /** Drain-thread-only scratch: AAC output is copied here so muxer I/O never holds audioCodecLock. */
+    private var audioOutputScratch = ByteArray(4_096)
+    private val audioWriteBufferInfo = MediaCodec.BufferInfo()
+    private val videoDrainBufferInfo = MediaCodec.BufferInfo()
+    private val audioDrainBufferInfo = MediaCodec.BufferInfo()
+    private val videoWriteBufferInfo = MediaCodec.BufferInfo()
+
+    /**
+     * Single owner of encoder output draining. Video and audio are drained here, never on the GL
+     * thread and never on the audio capture thread. Coalesced by [drainScheduled].
+     */
+    private val drainExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "XelvicEncoderDrain").apply { isDaemon = true }
+    }
+    private val drainScheduled = AtomicBoolean(false)
+
+    /** Orders drain requests against STOPPING/ERROR transitions so no task can outlive stop. */
+    private val drainRequestLock = Any()
+
+    @Volatile
+    private var lastDrainError: String? = null
 
     /** End-of-stream must be signalled at most once per track per session. */
     private var videoEosSignalled: Boolean = false
@@ -184,6 +211,28 @@ class VideoRecorderPipeline {
     private val recordedFrames = AtomicLong(0L)
     private val blittedGlFrames = AtomicLong(0L)
     private val recordedAudioSamples = AtomicLong(0L)
+
+    // Per-session recorder telemetry (2 s cadence): camera vs GL vs encoded FPS and drain health.
+    private val telemetryRenderCalls = AtomicLong(0L)
+    private val telemetrySkippedFrames = AtomicLong(0L)
+    private val telemetryAudioSamplesEncoded = AtomicLong(0L)
+    private val telemetryDrainCalls = AtomicLong(0L)
+    private val telemetryDrainTotalMs = AtomicLong(0L)
+    private val telemetryTryAgainVideo = AtomicLong(0L)
+    private val telemetryTryAgainAudio = AtomicLong(0L)
+    @Volatile
+    private var telemetryDrainMaxMs: Long = 0L
+    private var telemetryLastNs: Long = 0L
+    private var telemetryLastRenderCalls: Long = 0L
+    private var telemetryLastSkippedFrames: Long = 0L
+    private var telemetryLastRecordedFrames: Long = 0L
+    private var telemetryLastVideoSamples: Long = 0L
+    private var telemetryLastAudioSamples: Long = 0L
+    private var telemetryLastCameraFrames: Long = 0L
+    private var telemetryLastDrainCalls: Long = 0L
+    private var telemetryLastDrainTotalMs: Long = 0L
+    private var telemetryLastTryAgainVideo: Long = 0L
+    private var telemetryLastTryAgainAudio: Long = 0L
     private var firstFrameTimestampNs: Long = 0L
     private var lastFrameTimestampNs: Long = 0L
 
@@ -291,9 +340,11 @@ class VideoRecorderPipeline {
         activeConfig = config
         lastError = null
         lastResult = null
+        lastDrainError = null
         recordedFrames.set(0L)
         blittedGlFrames.set(0L)
         recordedAudioSamples.set(0L)
+        resetRecorderTelemetry()
         firstFrameTimestampNs = 0L
         lastFrameTimestampNs = 0L
         lastPresentationTimeUs = -1L
@@ -574,8 +625,8 @@ class VideoRecorderPipeline {
         }
 
         if (hardwareEncoderActive && audioEncoderActive) {
-            // Serialised against the GL thread's drain and the stop path's EOS handling; concurrent
-            // dequeue/release on one AAC codec is what produced "discarded an unknown buffer".
+            // The audio thread only feeds PCM input. All AAC output draining is owned by
+            // [drainExecutor], so this lock is never held across muxer/file I/O.
             synchronized(audioCodecLock) {
                 val aCodec = audioCodec
                 if (audioEncoderActive && aCodec != null) {
@@ -590,11 +641,13 @@ class VideoRecorderPipeline {
                                 aCodec.queueInputBuffer(inIdx, 0, bytesToCopy, monotonicAudioPtsUs, 0)
                             }
                         }
-                        drainAudioEncoderLocked(endOfStream = false)
                     } catch (_: Throwable) {
                     }
                 }
             }
+            // Schedule (never perform) the shared drain; this keeps AAC output flowing even if the
+            // GL frame cadence is temporarily low.
+            requestEncoderDrain()
         }
         return true
     }
@@ -609,7 +662,8 @@ class VideoRecorderPipeline {
      * previously accepted frame are skipped (they are repeated render frames for one camera sample),
      * so the encoder receives exactly one sample per captured frame (R3).
      *
-     * @return `false` only on an encoder drain failure; a skipped duplicate returns `true`.
+     * @return `false` on an EGL submit failure or a drain error reported by the previous frame;
+     *   a skipped duplicate returns `true`.
      */
     @Synchronized
     fun recordGlSceneFboFrame(
@@ -617,11 +671,17 @@ class VideoRecorderPipeline {
         @Suppress("UNUSED_PARAMETER") sceneColorTexId: Int = 0,
         srcWidth: Int,
         srcHeight: Int,
-        sensorTimestampNs: Long
+        sensorTimestampNs: Long,
+        cameraFrameCount: Long = -1L
     ): Boolean {
         if (state != State.RECORDING) return false
+        telemetryRenderCalls.incrementAndGet()
         val ptsUs = computeVideoPtsUs(sensorTimestampNs)
-        if (ptsUs == SKIP_FRAME) return true
+        if (ptsUs == SKIP_FRAME) {
+            telemetrySkippedFrames.incrementAndGet()
+            maybeLogRecorderTelemetry(FrameClock.elapsedRealtimeNs(), cameraFrameCount)
+            return true
+        }
 
         val presentationTimeNs = ptsUs * 1_000L
         lastSubmittedPresentationTimeNs = presentationTimeNs
@@ -648,24 +708,22 @@ class VideoRecorderPipeline {
                     return false
                 }
             }
-            val videoDrain = drainVideoEncoder(endOfStream = false)
-            if (videoDrain.error != null) {
-                abortRecording("Encoder drain failure: ${videoDrain.error}")
+            // Never drain codecs on the GL thread: queue encoded output work and fail the session
+            // on the next frame if the dedicated drainer reported an error.
+            lastDrainError?.let { error ->
+                abortRecording("Encoder drain failure: $error")
                 return false
             }
-            if (audioEncoderActive) {
-                val audioDrain = drainAudioEncoderSafely(endOfStream = false)
-                // Audio is optional: a dropped AAC sample must never abort a valid video capture.
-                if (audioDrain.error != null) lastTeardownDiagnostic = audioDrain.error
-            }
+            requestEncoderDrain()
         }
+        maybeLogRecorderTelemetry(FrameClock.elapsedRealtimeNs(), cameraFrameCount)
         return true
     }
 
     /**
      * Records a composed scene frame at [sensorTimestampNs] (monotonic nanoseconds, same clock as
-     * [FrameClock.elapsedRealtimeNs]). Enforces strictly increasing `presentationTimeUs` and drains
-     * encoded H.264 NAL units when hardware `MediaCodec` is active.
+     * [FrameClock.elapsedRealtimeNs]). Enforces strictly increasing `presentationTimeUs` and queues
+     * encoded H.264 draining on [drainExecutor] when hardware `MediaCodec` is active.
      */
     @Synchronized
     fun recordComposedFrame(
@@ -673,21 +731,23 @@ class VideoRecorderPipeline {
         @Suppress("UNUSED_PARAMETER") composedBitmap: Bitmap? = null
     ): Boolean {
         if (state != State.RECORDING) return false
+        telemetryRenderCalls.incrementAndGet()
         val ptsUs = computeVideoPtsUs(sensorTimestampNs)
-        if (ptsUs == SKIP_FRAME) return true
+        if (ptsUs == SKIP_FRAME) {
+            telemetrySkippedFrames.incrementAndGet()
+            maybeLogRecorderTelemetry(FrameClock.elapsedRealtimeNs(), -1L)
+            return true
+        }
         lastSubmittedPresentationTimeNs = ptsUs * 1_000L
 
         if (hardwareEncoderActive) {
-            val videoDrain = drainVideoEncoder(endOfStream = false)
-            if (videoDrain.error != null) {
-                abortRecording("Encoder drain failure: ${videoDrain.error}")
+            lastDrainError?.let { error ->
+                abortRecording("Encoder drain failure: $error")
                 return false
             }
-            if (audioEncoderActive) {
-                val audioDrain = drainAudioEncoderSafely(endOfStream = false)
-                if (audioDrain.error != null) lastTeardownDiagnostic = audioDrain.error
-            }
+            requestEncoderDrain()
         }
+        maybeLogRecorderTelemetry(FrameClock.elapsedRealtimeNs(), -1L)
         return true
     }
 
@@ -928,13 +988,22 @@ class VideoRecorderPipeline {
             )
         }
 
-        state = State.STOPPING
-        audioLoopRunning.set(false)
+        synchronized(drainRequestLock) {
+            state = State.STOPPING
+            audioLoopRunning.set(false)
+        }
         try {
             audioCaptureThread?.join(150L)
         } catch (_: Throwable) {
         }
         audioCaptureThread = null
+
+        // All regular output drains are single-owner tasks. Wait for them before EOS/release so the
+        // stop path is the only remaining codec user.
+        awaitPendingEncoderDrains()
+        if (lastDrainError != null && lastError == null) {
+            lastError = "Encoder drain failure: $lastDrainError"
+        }
 
         val usedHw = hardwareEncoderActive
         val hadAudio = audioEncoderActive || (cfg.enableAudio && recordedAudioSamples.get() > 0L)
@@ -981,19 +1050,30 @@ class VideoRecorderPipeline {
             blittedGlFrameCount = blittedGlFrameCount
         )
         lastResult = result
+        Log.i(
+            TAG,
+            "session recap recordedFrames=${recordedFrames.get()} blitted=${blittedGlFrames.get()} " +
+                "encodedVideo=$videoSamplesWritten encodedAudio=${telemetryAudioSamplesEncoded.get()} " +
+                "skippedDuplicates=${telemetrySkippedFrames.get()} drainMaxMs=$telemetryDrainMaxMs " +
+                "drainError=$lastDrainError teardownDiagnostic=$lastTeardownDiagnostic"
+        )
         return result
     }
 
     @Synchronized
     fun reset() {
+        synchronized(drainRequestLock) {
+            state = State.IDLE
+        }
         releaseEncoderResources()
-        state = State.IDLE
         activeConfig = null
         lastError = null
         lastResult = null
+        lastDrainError = null
         recordedFrames.set(0L)
         blittedGlFrames.set(0L)
         recordedAudioSamples.set(0L)
+        resetRecorderTelemetry()
         firstFrameTimestampNs = 0L
         lastFrameTimestampNs = 0L
         lastPresentationTimeUs = -1L
@@ -1025,8 +1105,10 @@ class VideoRecorderPipeline {
      * session now removes that file too, so `ERROR` and "a file exists" stay mutually exclusive.
      */
     private fun abortRecording(message: String) {
-        lastError = message
-        state = State.ERROR
+        synchronized(drainRequestLock) {
+            lastError = message
+            state = State.ERROR
+        }
         releaseEncoderResources()
         activeConfig?.let { discardOutputFile(it.outputFile) }
     }
@@ -1061,7 +1143,7 @@ class VideoRecorderPipeline {
         if (!muxerStarted || muxerVideoTrackIndex < 0) return
         if (pendingVideoSamples.isEmpty) return
         val muxer = mediaMuxer ?: return
-        val info = MediaCodec.BufferInfo()
+        val info = videoWriteBufferInfo
         try {
             pendingVideoSamples.drainTo { sample ->
                 info.set(0, sample.data.size, sample.ptsUs, sample.flags)
@@ -1070,6 +1152,144 @@ class VideoRecorderPipeline {
             }
         } catch (t: Throwable) {
             if (lastError == null) lastError = t.message ?: "Failed to write buffered video samples"
+        }
+    }
+
+    private fun resetRecorderTelemetry() {
+        telemetryRenderCalls.set(0L)
+        telemetrySkippedFrames.set(0L)
+        telemetryAudioSamplesEncoded.set(0L)
+        telemetryDrainCalls.set(0L)
+        telemetryDrainTotalMs.set(0L)
+        telemetryTryAgainVideo.set(0L)
+        telemetryTryAgainAudio.set(0L)
+        telemetryDrainMaxMs = 0L
+        telemetryLastNs = 0L
+        telemetryLastRenderCalls = 0L
+        telemetryLastSkippedFrames = 0L
+        telemetryLastRecordedFrames = 0L
+        telemetryLastVideoSamples = 0L
+        telemetryLastAudioSamples = 0L
+        telemetryLastCameraFrames = 0L
+        telemetryLastDrainCalls = 0L
+        telemetryLastDrainTotalMs = 0L
+        telemetryLastTryAgainVideo = 0L
+        telemetryLastTryAgainAudio = 0L
+    }
+
+    /**
+     * 2 s recorder telemetry: this is the measurement gate for camera vs GL vs encoded cadence.
+     * Logging is rate-limited; per-frame paths only increment counters.
+     */
+    private fun maybeLogRecorderTelemetry(nowNs: Long, cameraFrameCount: Long) {
+        if (telemetryLastNs == 0L) {
+            captureTelemetryBaseline(nowNs, cameraFrameCount)
+            return
+        }
+        val elapsedNs = nowNs - telemetryLastNs
+        if (elapsedNs < TELEMETRY_PERIOD_NS) return
+        val seconds = (elapsedNs / 1_000_000_000.0).coerceAtLeast(0.001)
+        val cameraFrames = telemetryLastCameraFrames
+        val cameraFps = if (cameraFrameCount >= 0L && cameraFrames >= 0L && cameraFrameCount >= cameraFrames) {
+            (cameraFrameCount - cameraFrames) / seconds
+        } else {
+            -1.0
+        }
+        val glFps = (telemetryRenderCalls.get() - telemetryLastRenderCalls) / seconds
+        val videoSubmitFps = (recordedFrames.get() - telemetryLastRecordedFrames) / seconds
+        val videoEncodeFps = (videoSamplesWritten - telemetryLastVideoSamples) / seconds
+        val audioEncodeFps = (telemetryAudioSamplesEncoded.get() - telemetryLastAudioSamples) / seconds
+        val skipped = telemetrySkippedFrames.get() - telemetryLastSkippedFrames
+        val drainCalls = telemetryDrainCalls.get() - telemetryLastDrainCalls
+        val drainTotalMs = telemetryDrainTotalMs.get() - telemetryLastDrainTotalMs
+        val drainAvgMs = if (drainCalls > 0) drainTotalMs.toDouble() / drainCalls else 0.0
+        val tryAgainVideo = telemetryTryAgainVideo.get() - telemetryLastTryAgainVideo
+        val tryAgainAudio = telemetryTryAgainAudio.get() - telemetryLastTryAgainAudio
+        Log.i(
+            TAG,
+            String.format(
+                java.util.Locale.US,
+                "cameraFps=%.1f glFps=%.1f videoSubmitFps=%.1f videoEncodeFps=%.1f " +
+                    "audioEncodeFps=%.1f skipped=%d drainCalls=%d drainAvgMs=%.2f " +
+                    "drainMaxMs=%d tryAgainVideo=%d tryAgainAudio=%d",
+                cameraFps,
+                glFps,
+                videoSubmitFps,
+                videoEncodeFps,
+                audioEncodeFps,
+                skipped,
+                drainCalls,
+                drainAvgMs,
+                telemetryDrainMaxMs,
+                tryAgainVideo,
+                tryAgainAudio
+            )
+        )
+        telemetryDrainMaxMs = 0L
+        captureTelemetryBaseline(nowNs, cameraFrameCount)
+    }
+
+    private fun captureTelemetryBaseline(nowNs: Long, cameraFrameCount: Long) {
+        telemetryLastNs = nowNs
+        telemetryLastRenderCalls = telemetryRenderCalls.get()
+        telemetryLastSkippedFrames = telemetrySkippedFrames.get()
+        telemetryLastRecordedFrames = recordedFrames.get()
+        telemetryLastVideoSamples = videoSamplesWritten.toLong()
+        telemetryLastAudioSamples = telemetryAudioSamplesEncoded.get()
+        telemetryLastCameraFrames = cameraFrameCount
+        telemetryLastDrainCalls = telemetryDrainCalls.get()
+        telemetryLastDrainTotalMs = telemetryDrainTotalMs.get()
+        telemetryLastTryAgainVideo = telemetryTryAgainVideo.get()
+        telemetryLastTryAgainAudio = telemetryTryAgainAudio.get()
+    }
+
+    /**
+     * Queues one coalesced drain on [drainExecutor]. GL/audio callers never block on MediaCodec
+     * output. All video and AAC output is drained by this single thread.
+     */
+    private fun requestEncoderDrain() {
+        synchronized(drainRequestLock) {
+            if (state != State.RECORDING) return
+            if (!drainScheduled.compareAndSet(false, true)) return
+            try {
+                drainExecutor.execute {
+                    val drainStartNs = System.nanoTime()
+                    try {
+                        val video = drainVideoEncoder(endOfStream = false)
+                        if (video.error != null) {
+                            lastDrainError = video.error
+                        }
+                        if (audioEncoderActive) {
+                            val audio = drainAudioEncoderSafely(endOfStream = false)
+                            if (audio.error != null) {
+                                // Audio is optional: keep the diagnostic without failing valid video.
+                                lastTeardownDiagnostic = audio.error
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        lastDrainError = t.message ?: t.javaClass.simpleName
+                    } finally {
+                        val elapsedMs = ((System.nanoTime() - drainStartNs).coerceAtLeast(0L)) / 1_000_000L
+                        telemetryDrainCalls.incrementAndGet()
+                        telemetryDrainTotalMs.addAndGet(elapsedMs)
+                        if (elapsedMs > telemetryDrainMaxMs) telemetryDrainMaxMs = elapsedMs
+                        drainScheduled.set(false)
+                    }
+                }
+            } catch (_: Throwable) {
+                drainScheduled.set(false)
+            }
+        }
+    }
+
+    /** Waits for queued regular drains before EOS/release. Never call from the drain thread. */
+    private fun awaitPendingEncoderDrains() {
+        if (!drainScheduled.get()) return
+        try {
+            drainExecutor.submit(Runnable { }).get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Throwable) {
         }
     }
 
@@ -1089,13 +1309,14 @@ class VideoRecorderPipeline {
             }
         }
 
-        val bufferInfo = MediaCodec.BufferInfo()
+        val bufferInfo = videoDrainBufferInfo
         val maxSpins = if (endOfStream) EOS_MAX_SPIN_COUNT else REGULAR_MAX_SPIN_COUNT
+        val dequeueTimeoutUs = if (endOfStream) DEQUEUE_TIMEOUT_US else NON_EOS_DEQUEUE_TIMEOUT_US
         var spinCount = 0
         var eosReached = false
         while (spinCount < maxSpins) {
             val outIndex = try {
-                codec.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
+                codec.dequeueOutputBuffer(bufferInfo, dequeueTimeoutUs)
             } catch (t: Throwable) {
                 return DrainOutcome(
                     eosReached = eosReached,
@@ -1103,7 +1324,10 @@ class VideoRecorderPipeline {
                 )
             }
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                if (!endOfStream) break
+                if (!endOfStream) {
+                    telemetryTryAgainVideo.incrementAndGet()
+                    break
+                }
                 spinCount++
             } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 synchronized(muxerLock) {
@@ -1193,7 +1417,7 @@ class VideoRecorderPipeline {
     private fun drainAudioEncoderLocked(endOfStream: Boolean): DrainOutcome {
         val aCodec = audioCodec ?: return DrainOutcome(eosReached = false, error = null)
         val muxer = mediaMuxer ?: return DrainOutcome(eosReached = false, error = null)
-        val bufferInfo = MediaCodec.BufferInfo()
+        val bufferInfo = audioDrainBufferInfo
         val maxSpins = if (endOfStream) EOS_MAX_SPIN_COUNT else REGULAR_MAX_SPIN_COUNT
         var spinCount = 0
         var eosReached = false
@@ -1246,9 +1470,106 @@ class VideoRecorderPipeline {
         return DrainOutcome(eosReached, error)
     }
 
-    /** Serialised audio drain for callers that do not already hold [audioCodecLock]. */
-    private fun drainAudioEncoderSafely(endOfStream: Boolean): DrainOutcome =
-        synchronized(audioCodecLock) { drainAudioEncoderLocked(endOfStream) }
+    /**
+     * Drains AAC output on the single drain thread. The codec lock is held only long enough to
+     * dequeue/copy/release one output buffer; muxer writes happen under [muxerLock] after the codec
+     * lock is released, so the audio capture thread never waits on file I/O.
+     */
+    private fun drainAudioEncoderSafely(endOfStream: Boolean): DrainOutcome {
+        val maxSpins = if (endOfStream) EOS_MAX_SPIN_COUNT else REGULAR_MAX_SPIN_COUNT
+        val dequeueTimeoutUs = if (endOfStream) DEQUEUE_TIMEOUT_US else NON_EOS_DEQUEUE_TIMEOUT_US
+        val bufferInfo = audioDrainBufferInfo
+        var spinCount = 0
+        var eosReached = false
+        var error: String? = null
+        while (spinCount < maxSpins) {
+            var gotSample = false
+            var sampleSize = 0
+            var samplePtsUs = 0L
+            var sampleFlags = 0
+            var codecGone = false
+            var tryAgain = false
+            var formatChanged = false
+
+            synchronized(audioCodecLock) {
+                val aCodec = audioCodec
+                if (aCodec == null) {
+                    codecGone = true
+                    return@synchronized
+                }
+                val outIndex = try {
+                    aCodec.dequeueOutputBuffer(bufferInfo, dequeueTimeoutUs)
+                } catch (t: Throwable) {
+                    error = "audio dequeueOutputBuffer failed (${describeThrowableDetail(t)})"
+                    return@synchronized
+                }
+                if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    tryAgain = true
+                    telemetryTryAgainAudio.incrementAndGet()
+                } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    formatChanged = true
+                    synchronized(muxerLock) {
+                        if (!muxerStarted && muxerAudioTrackIndex < 0) {
+                            muxerAudioTrackIndex = mediaMuxer?.addTrack(aCodec.outputFormat) ?: -1
+                        }
+                        startMuxerIfReadyLocked()
+                    }
+                } else if (outIndex >= 0) {
+                    try {
+                        val encodedData = aCodec.getOutputBuffer(outIndex)
+                        if (encodedData != null && bufferInfo.size > 0) {
+                            if (audioOutputScratch.size < bufferInfo.size) {
+                                audioOutputScratch = ByteArray(bufferInfo.size)
+                            }
+                            encodedData.position(bufferInfo.offset)
+                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                            encodedData.get(audioOutputScratch, 0, bufferInfo.size)
+                            sampleSize = bufferInfo.size
+                            samplePtsUs = bufferInfo.presentationTimeUs
+                            sampleFlags = bufferInfo.flags
+                            gotSample = true
+                        }
+                    } catch (t: Throwable) {
+                        error = "audio getOutputBuffer failed (${describeThrowableDetail(t)})"
+                    } finally {
+                        try {
+                            aCodec.releaseOutputBuffer(outIndex, false)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+
+            if (codecGone || error != null) break
+            if (tryAgain) {
+                if (!endOfStream) break
+                spinCount++
+                continue
+            }
+            if (formatChanged) continue
+            if (gotSample) {
+                if ((sampleFlags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    synchronized(muxerLock) {
+                        val muxer = mediaMuxer
+                        if (muxer != null && muxerStarted && muxerAudioTrackIndex >= 0) {
+                            audioWriteBufferInfo.set(0, sampleSize, samplePtsUs, sampleFlags)
+                            muxer.writeSampleData(
+                                muxerAudioTrackIndex,
+                                ByteBuffer.wrap(audioOutputScratch, 0, sampleSize),
+                                audioWriteBufferInfo
+                            )
+                            telemetryAudioSamplesEncoded.incrementAndGet()
+                        }
+                    }
+                }
+                if ((sampleFlags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    eosReached = true
+                    break
+                }
+            }
+        }
+        return DrainOutcome(eosReached, error)
+    }
 
     private fun releaseEglEncoderSurfaceOnly() {
         val disp = eglEncoderDisplay
@@ -1323,6 +1644,7 @@ class VideoRecorderPipeline {
     }
 
     private fun releaseEncoderResources() {
+        awaitPendingEncoderDrains()
         stopAndReleaseAudioResourcesOnly()
         releaseEglEncoderSurfaceOnly()
         // Finalise the container while the codec is still alive; no-op if already finalised.

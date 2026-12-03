@@ -17,6 +17,12 @@ data class ProviderConfig(
     val outputPose: Boolean = true,
     val outputBlendshapes: Boolean = true,
     val outputLandmarks: Boolean = true,
+    /**
+     * Requested tracked-face count for publishing. Defaults to 1 (the single-face fast path).
+     * The MediaPipe landmarker is created with the engine maximum up front because `setNumFaces`
+     * is fixed at creation and filter switching must not recreate it; this value controls how many
+     * results are published to the signal chain.
+     */
     val maxFaces: Int = 1,
     val useGpu: Boolean = false,
     val requestedBlendshapes: Set<String> = emptySet(),
@@ -55,6 +61,15 @@ interface FaceGeometryProvider {
     fun stop()
     fun submit(frame: AnalysisFrame)
     fun setListener(listener: (FaceGeometrySnapshot) -> Unit)
+
+    /**
+     * Batch delivery for shared-effect multi-face. The default adapter preserves every existing
+     * single-face provider. A provider that returns several faces should override this so all
+     * faces of one analysis frame are delivered together (one inference frame, one timestamp).
+     */
+    fun setBatchListener(listener: (List<FaceGeometrySnapshot>) -> Unit) {
+        setListener { snapshot -> listener(listOf(snapshot)) }
+    }
     fun setPaused(paused: Boolean) {}
     fun updateConfig(config: ProviderConfig) {}
     fun updateAnalysisSize(longEdgePx: Int) {}

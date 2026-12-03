@@ -85,6 +85,8 @@ class CameraController(
         private const val TAG = "CameraController"
         const val SMALL_16_9_MIN_LONG_EDGE_PX = 320
         const val SMALL_16_9_MIN_SHORT_EDGE_PX = 180
+        const val PHOTO_MAX_LONG_EDGE_PX = 2560
+        const val PHOTO_MAX_SHORT_EDGE_PX = 1440
 
         /**
          * Selects the smallest 16:9 resolution whose dimensions are >= ~320x180 (preserving the
@@ -149,6 +151,48 @@ class CameraController(
                 )
                 .build()
         }
+
+        /**
+         * Photo stream budget: still capture does not need the sensor's maximum 3264x1840 when the
+         * still pipeline caps output at 2560 long edge. Prefer the largest 16:9 size at or below
+         * [PHOTO_MAX_LONG_EDGE_PX], then other capped sizes, then the remaining fallbacks.
+         */
+        fun selectPhotoResolution(supportedSizes: List<Size>): List<Size> {
+            if (supportedSizes.isEmpty()) return emptyList()
+            val targetRatio = 16f / 9f
+            val is16By9 = { s: Size ->
+                val longE = max(s.width, s.height).toFloat()
+                val shortE = min(s.width, s.height).coerceAtLeast(1).toFloat()
+                abs((longE / shortE) - targetRatio) <= 0.08f
+            }
+            val capped = supportedSizes.filter {
+                max(it.width, it.height) <= PHOTO_MAX_LONG_EDGE_PX
+            }
+            val preferred = if (capped.isNotEmpty()) capped else supportedSizes
+            val exact16By9 = preferred.filter(is16By9).sortedByDescending { it.width.toLong() * it.height }
+            val otherCapped = preferred.filterNot(is16By9).sortedByDescending { it.width.toLong() * it.height }
+            val remaining = supportedSizes
+                .filterNot { it in preferred }
+                .sortedByDescending { it.width.toLong() * it.height }
+            return exact16By9 + otherCapped + remaining
+        }
+
+        private fun buildPhotoResolutionSelector(): ResolutionSelector {
+            return ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(PHOTO_MAX_LONG_EDGE_PX, PHOTO_MAX_SHORT_EDGE_PX),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .setResolutionFilter(
+                    ResolutionFilter { supportedSizes, _ ->
+                        selectPhotoResolution(supportedSizes)
+                    }
+                )
+                .build()
+        }
     }
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -158,6 +202,15 @@ class CameraController(
     private var camera: Camera? = null
     private var boundPreviewView: PreviewView? = null
 
+    private enum class CameraBindReason {
+        INITIAL,
+        USER_LENS_SWITCH,
+        ANALYSIS_RESOLUTION_MODE,
+        OUTPUT_IMAGE_FORMAT
+    }
+
+    private var cameraBindCount: Int = 0
+
     private val analysisExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "CameraAnalysisExecutor").apply { isDaemon = true }
     }
@@ -165,6 +218,14 @@ class CameraController(
         Thread(r, "PhotoWorkerExecutor").apply { isDaemon = true }
     }
     private val photoWorkerDispatcher = photoWorkerExecutor.asCoroutineDispatcher()
+
+    /**
+     * Recorder initialization creates MediaCodec/AudioRecord/MediaMuxer instances. Keep that work
+     * off the main thread so start-recording does not skip UI frames.
+     */
+    private val recordingInitExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "XelvicRecordingInit").apply { isDaemon = true }
+    }
 
     val governor = PerformanceGovernor(context)
     val signalPipeline = SignalPipeline()
@@ -286,18 +347,26 @@ class CameraController(
         cameraProviderFuture.addListener({
             try {
                 cameraProvider = cameraProviderFuture.get()
-                bindCamera(previewView)
+                // Prewarm MediaPipe before CameraX binding: landmarker creation is the multi-second
+                // startup cost; the dispatch thread must be ready when the first analysis frame lands.
                 if (!cameraSession.isProviderStarted) {
                     cameraSession.startProvider(
                         ProviderConfig(
                             outputPose = true,
                             outputBlendshapes = isDebugBlendshapesEnabled,
-                            maxFaces = 1,
+                            // If a filter was selected before the camera started, request its
+                            // shared-effect face budget up front; otherwise keep the fast path.
+                            maxFaces = if (cameraSession.activeEffect != null) {
+                                com.example.engine.perception.MultiFaceSupport.MAX_SUPPORTED_FACES
+                            } else {
+                                1
+                            },
                             useGpu = useGpuDelegate,
                             analysisLongEdgePx = governor.targetAnalysisSizePx
                         )
                     )
                 }
+                bindCamera(previewView, CameraBindReason.INITIAL)
                 _isCameraReady.value = true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start CameraProvider: ${e.message}", e)
@@ -363,7 +432,7 @@ class CameraController(
             )
         )
         cameraSession.onCameraLensChanged(nextFront)
-        bindCamera(previewView)
+        bindCamera(previewView, CameraBindReason.USER_LENS_SWITCH)
     }
 
     /**
@@ -380,7 +449,7 @@ class CameraController(
             resolutionModeLabel = mode.name
         )
         if (previewView != null) {
-            bindCamera(previewView)
+            bindCamera(previewView, CameraBindReason.ANALYSIS_RESOLUTION_MODE)
         }
     }
 
@@ -397,7 +466,7 @@ class CameraController(
             resolutionModeLabel = analysisResolutionMode.name
         )
         if (previewView != null) {
-            bindCamera(previewView)
+            bindCamera(previewView, CameraBindReason.OUTPUT_IMAGE_FORMAT)
         }
     }
 
@@ -457,7 +526,11 @@ class CameraController(
         previewView: PreviewView?,
         glView: com.example.engine.render.XelvicGlSurfaceView?
     ) {
+        val changed = this.pathMode != mode
         this.pathMode = mode
+        if (changed) {
+            Log.i(TAG, "Path mode switched to ${mode.name} (surface-provider swap, no CameraX rebind)")
+        }
         cameraSession.latencyProbe.pathModeLabel =
             if (mode == CompositionMode.SINGLE_SCENE_GL) "B" else "A"
         cameraInputSurface.updateOptions(
@@ -527,6 +600,70 @@ class CameraController(
     }
 
     /**
+     * Non-blocking recording start for the UI thread.
+     *
+     * The path-mode switch stays on the main thread; `MediaCodec`/`AudioRecord`/`MediaMuxer`
+     * initialization runs on [recordingInitExecutor], and the result/activation is posted back to
+     * the main thread. Existing synchronous [startVideoRecording] remains for tests and callers that
+     * explicitly want blocking initialization.
+     */
+    fun startVideoRecordingAsync(
+        outputFile: java.io.File,
+        enableAudio: Boolean,
+        previewView: PreviewView?,
+        glView: com.example.engine.render.XelvicGlSurfaceView?,
+        width: Int = cachedPreviewWidth.coerceAtLeast(2),
+        height: Int = cachedPreviewHeight.coerceAtLeast(2),
+        onComplete: (Boolean) -> Unit
+    ) {
+        val view = glView ?: run {
+            onComplete(false)
+            return
+        }
+        if (pathMode != CompositionMode.SINGLE_SCENE_GL) {
+            pathModeBeforeRecording = pathMode
+            setPathMode(CompositionMode.SINGLE_SCENE_GL, previewView, view)
+        } else {
+            pathModeBeforeRecording = null
+        }
+        val config = com.example.engine.capture.VideoRecorderPipeline.RecordingConfig(
+            outputFile = outputFile,
+            width = width,
+            height = height,
+            enableAudio = enableAudio,
+            useHardwareCodec = true
+        )
+        try {
+            recordingInitExecutor.execute {
+                val started = try {
+                    view.startVideoRecorderOnCurrentThread(config)
+                } catch (_: Throwable) {
+                    false
+                }
+                mainHandler.post {
+                    if (started) {
+                        view.onVideoRecordingStarted()
+                    } else {
+                        val restore = pathModeBeforeRecording
+                        pathModeBeforeRecording = null
+                        if (restore != null && restore != pathMode) {
+                            setPathMode(restore, previewView, view)
+                        }
+                    }
+                    onComplete(started)
+                }
+            }
+        } catch (_: Throwable) {
+            val restore = pathModeBeforeRecording
+            pathModeBeforeRecording = null
+            if (restore != null && restore != pathMode) {
+                setPathMode(restore, previewView, view)
+            }
+            onComplete(false)
+        }
+    }
+
+    /**
      * Stops active GPU + AAC video recording and restores the user's previous `pathMode` if it was
      * temporarily switched to `SINGLE_SCENE_GL` for recording.
      */
@@ -546,8 +683,17 @@ class CameraController(
 
     @Suppress("DEPRECATION")
     @OptIn(ExperimentalCamera2Interop::class, TransformExperimental::class)
-    private fun bindCamera(previewView: PreviewView) {
+    private fun bindCamera(previewView: PreviewView, reason: CameraBindReason) {
         val provider = cameraProvider ?: return
+        cameraBindCount++
+        Log.i(
+            TAG,
+            "Camera bind #$cameraBindCount reason=${reason.name} path=$pathMode " +
+                "front=${_isFrontCamera.value} inputAttach=${cameraInputSurface.telemetrySurfaceAttachCount} " +
+                "inputDetach=${cameraInputSurface.telemetrySurfaceDetachCount} " +
+                "updateTexImage=${cameraInputSurface.telemetryUpdateTexImageCount} " +
+                "frames=${cameraInputSurface.frameRing.recordedFrameCount}"
+        )
         provider.unbindAll()
 
         if (boundPreviewView !== previewView) {
@@ -594,8 +740,8 @@ class CameraController(
         preview = builtPreview
 
         val builtCapture = ImageCapture.Builder()
-            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setResolutionSelector(buildPhotoResolutionSelector())
             .build()
         imageCapture = builtCapture
 
@@ -749,6 +895,16 @@ class CameraController(
                 TAG,
                 "Camera bound (front=$isFront, resMode=$analysisResolutionMode, format=${cameraSession.latencyProbe.analysisFormatLabel}, delegate=${cameraSession.latencyProbe.delegateLabel})"
             )
+            mainHandler.postDelayed({
+                Log.i(
+                    TAG,
+                    "Camera input after bind reason=${reason.name} " +
+                        "attach=${cameraInputSurface.telemetrySurfaceAttachCount} " +
+                        "detach=${cameraInputSurface.telemetrySurfaceDetachCount} " +
+                        "updateTexImage=${cameraInputSurface.telemetryUpdateTexImageCount} " +
+                        "frames=${cameraInputSurface.frameRing.recordedFrameCount}"
+                )
+            }, 1_000L)
         } catch (e: Exception) {
             Log.e(TAG, "Error binding camera lifecycle: ${e.message}", e)
         }

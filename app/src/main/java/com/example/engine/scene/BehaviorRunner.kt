@@ -137,6 +137,73 @@ class BehaviorRunner(
         springsNeedRebase = false
     }
 
+    /**
+     * Phase 6 shared-effect instancing: a fresh runner over the same compiled definitions, with all
+     * mutable clip/map/trigger/spring state reset. Static definitions are copied, not shared, because
+     * the runtime state lives in the same objects.
+     */
+    fun freshCopy(): BehaviorRunner {
+        val copiedClips = clips.map { c ->
+            CompiledClip(
+                id = c.id,
+                targetNodeIndex = c.targetNodeIndex,
+                animationName = c.animationName,
+                loop = c.loop,
+                startOn = c.startOn,
+                speed = c.speed,
+                holdLast = c.holdLast,
+                durationSec = c.durationSec
+            )
+        }
+        val copiedMaps = maps.map { m ->
+            CompiledMap(
+                id = m.id,
+                inputSlotIndex = m.inputSlotIndex,
+                inMin = m.inMin,
+                inMax = m.inMax,
+                outMin = m.outMin,
+                outMax = m.outMax,
+                easing = m.easing,
+                clamp = m.clamp,
+                smoothingTau = m.smoothingTau,
+                initial = m.initial,
+                writes = m.writes
+            )
+        }
+        val copiedTriggers = triggers.map { t ->
+            CompiledTrigger(
+                id = t.id,
+                inputSlotIndex = t.inputSlotIndex,
+                onEvent = t.onEvent,
+                risingAbove = t.risingAbove,
+                fallingBelow = t.fallingBelow,
+                cooldownMs = t.cooldownMs,
+                armedInitially = t.armedInitially,
+                onFire = t.onFire
+            )
+        }
+        val copiedSprings = springs.map { s ->
+            CompiledSpring(
+                id = s.id,
+                targetNodeIndex = s.targetNodeIndex,
+                mode = s.mode,
+                stiffness = s.stiffness,
+                dampingRatio = s.dampingRatio,
+                gain = s.gain,
+                maxAngleDeg = s.maxAngleDeg,
+                lowPassTau = s.lowPassTau,
+                substepMaxSec = s.substepMaxSec
+            )
+        }
+        return BehaviorRunner(
+            clips = copiedClips,
+            maps = copiedMaps,
+            triggers = copiedTriggers,
+            springs = copiedSprings,
+            nodeCount = nodeCount
+        ).also { it.onCustomEvent = onCustomEvent }
+    }
+
     /** Set when a quality-tier boundary must re-anchor spring simulation state (D5). */
     private var springsNeedRebase = false
 

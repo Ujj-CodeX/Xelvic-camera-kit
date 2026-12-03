@@ -96,4 +96,16 @@ class PropertySlots @JvmOverloads constructor(
             dynamicParams[i] = dynamicParamDefaults[i]
         }
     }
+
+    /**
+     * Phase 6 shared-effect instancing: an independent slot set with the same node count and the
+     * same dynamic-parameter index ordering/defaults, so compiled behavior writes stay aligned.
+     */
+    fun freshCopy(): PropertySlots {
+        val copy = PropertySlots(nodeCount)
+        for ((key, index) in mutableParamIndexMap) {
+            copy.registerDynamicParam(key, dynamicParamDefaults[index])
+        }
+        return copy
+    }
 }

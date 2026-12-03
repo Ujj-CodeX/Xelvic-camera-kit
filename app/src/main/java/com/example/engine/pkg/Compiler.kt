@@ -268,6 +268,7 @@ object Compiler {
         val nodeNameToIndex = HashMap<String, Int>()
         val tagToIndices = HashMap<String, ArrayList<Int>>()
         val manifestParamBindings = HashMap<String, MutableList<Pair<String, String>>>()
+        val rawMorphBindings = HashMap<Int, List<RawMorphBinding>>()
 
         val nodesArr = adapted.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodesArr.length()) {
@@ -710,6 +711,47 @@ object Compiler {
             ).coerceIn(particleScaleMin, 4f)
             val particleSeed = particlesObj?.optInt("seed", i * 97 + 13) ?: (i * 97 + 13)
 
+            // Phase 5: morph-target weights driven by signals. Signal names are resolved to slots
+            // after the slot map is built (step 8), so only validation happens here.
+            val morphArr = n.optJSONArray("morphWeights")
+            if (morphArr != null) {
+                if (nodeType != "model") {
+                    throw IllegalArgumentException(
+                        "Node '$nodeId' declares morphWeights but is not a model node"
+                    )
+                }
+                if (morphArr.length() > CompiledNode.MAX_MORPH_BINDINGS) {
+                    throw IllegalArgumentException(
+                        "Node '$nodeId' has ${morphArr.length()} morphWeights; budget is " +
+                            CompiledNode.MAX_MORPH_BINDINGS
+                    )
+                }
+                val raws = ArrayList<RawMorphBinding>()
+                for (mIdx in 0 until morphArr.length()) {
+                    val mObj = morphArr.optJSONObject(mIdx)
+                        ?: throw IllegalArgumentException("Node '$nodeId' morphWeights[$mIdx] must be an object")
+                    val targetIndex = mObj.optInt("target", -1)
+                    if (targetIndex !in 0 until CompiledNode.MAX_MORPH_BINDINGS) {
+                        throw IllegalArgumentException(
+                            "Node '$nodeId' morphWeights[$mIdx] target must be in 0..${CompiledNode.MAX_MORPH_BINDINGS - 1}"
+                        )
+                    }
+                    val signal = mObj.optString("signal", "").takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException(
+                            "Node '$nodeId' morphWeights[$mIdx] requires a 'signal'"
+                        )
+                    val scale = mObj.optDouble("scale", 1.0).toFloat()
+                    val offset = mObj.optDouble("offset", 0.0).toFloat()
+                    if (!scale.isFinite() || !offset.isFinite()) {
+                        throw IllegalArgumentException(
+                            "Node '$nodeId' morphWeights[$mIdx] scale/offset must be finite"
+                        )
+                    }
+                    raws.add(RawMorphBinding(targetIndex, signal, scale, offset))
+                }
+                rawMorphBindings[i] = raws
+            }
+
             nodesList.add(
                 CompiledNode(
                     index = i,
@@ -836,6 +878,25 @@ object Compiler {
                 derivedSignalsList.add(Pair(slotIdx, prog))
             }
         }
+
+        // Phase 5: resolve morph bindings now that the signal slot map is complete.
+        for ((nodeIdx, raws) in rawMorphBindings) {
+            val resolved = ArrayList<MorphBinding>(raws.size)
+            for (raw in raws) {
+                val slot = slotMap[raw.signal]
+                    ?: throw IllegalArgumentException(
+                        "Node '${nodesList[nodeIdx].id}' morphWeights references unknown signal '${raw.signal}'"
+                    )
+                if (raw.signal.startsWith("face.blend.")) {
+                    requestedBlendshapes.add(raw.signal.removePrefix("face.blend."))
+                }
+                resolved.add(MorphBinding(raw.targetIndex, slot, raw.scale, raw.offset))
+            }
+            if (nodeIdx in nodesList.indices) {
+                nodesList[nodeIdx] = nodesList[nodeIdx].copy(morphBindings = resolved)
+            }
+        }
+
         val signalBus = SignalBus(nextSlot + 32, derivedSignalsList, slotMap)
 
         // 8b. Compile Data-Driven PassGraph, Composable Masks & Initialize PropertySlots (Flow 2 — Chunk G0 & Flow 3 — Chunk R1)
@@ -1378,6 +1439,14 @@ object Compiler {
             lifecyclePolicy = lifecyclePolicy
         )
     }
+
+    /** Deferred Phase 5 morph binding: signal name is resolved after the slot map is built. */
+    private data class RawMorphBinding(
+        val targetIndex: Int,
+        val signal: String,
+        val scale: Float,
+        val offset: Float
+    )
 
     private fun parsePath(path: String): Pair<String, String> {
         val lastDot = path.lastIndexOf('.')

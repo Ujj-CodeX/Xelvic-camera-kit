@@ -57,7 +57,12 @@ data class FaceGeometrySnapshot(
      * non-null, so a field can never be attributed to the wrong frame. Deliberately excluded from
      * [equals]/[hashCode] so existing snapshot comparisons are unaffected.
      */
-    val denseFlow: FlowField? = null
+    val denseFlow: FlowField? = null,
+    /**
+     * Stable per-face slot assigned by [FaceIdentityTracker] (`0..MAX_SUPPORTED_FACES-1`).
+     * Excluded from [equals]/[hashCode] so existing snapshot comparisons remain unaffected.
+     */
+    val faceIndex: Int = 0
 ) {
     val landmarkCount: Int
         get() = (landmarks?.size ?: 0) / 3
@@ -158,7 +163,8 @@ data class FaceGeometrySnapshot(
             cropWidth: Int = imageWidth,
             cropHeight: Int = imageHeight,
             conversionModeLabel: String = "FAST",
-            denseFlow: FlowField? = null
+            denseFlow: FlowField? = null,
+            faceIndex: Int = 0
         ): FaceGeometrySnapshot {
             return FaceGeometrySnapshot(
                 timestampNs = timestampNs,
@@ -196,7 +202,8 @@ data class FaceGeometrySnapshot(
                 cropWidth = cropWidth,
                 cropHeight = cropHeight,
                 conversionModeLabel = conversionModeLabel,
-                denseFlow = denseFlow
+                denseFlow = denseFlow,
+                faceIndex = faceIndex
             )
         }
 
@@ -221,7 +228,8 @@ data class FaceGeometrySnapshot(
             imageWidth: Int = 0,
             imageHeight: Int = 0,
             isFrontCamera: Boolean = true,
-            rotationDegrees: Int = 0
+            rotationDegrees: Int = 0,
+            faceIndex: Int = 0
         ): FaceGeometrySnapshot {
             return FaceGeometrySnapshot(
                 timestampNs = timestampNs,
@@ -233,7 +241,8 @@ data class FaceGeometrySnapshot(
                 landmarks = null,
                 rawPoseMatrix = null,
                 blendshapes = emptyMap(),
-                modelSha256 = EXPECTED_MODEL_SHA256
+                modelSha256 = EXPECTED_MODEL_SHA256,
+                faceIndex = faceIndex
             )
         }
     }

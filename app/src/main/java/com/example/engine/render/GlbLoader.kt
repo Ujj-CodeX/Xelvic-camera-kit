@@ -3,6 +3,7 @@ package com.example.engine.render
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.opengl.GLES30
+import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
@@ -27,7 +28,29 @@ class GlbLoader {
         private const val GLB_MAGIC = 0x46546C67 // "glTF"
         private const val CHUNK_JSON = 0x4E4F534A // "JSON"
         private const val CHUNK_BIN = 0x004E4942  // "BIN\0"
+
+        /**
+         * Phase 5 engine budgets. Snap's guidance is <100 joints; a matrix uniform palette in
+         * GLES 3.0 is limited by the vertex uniform budget, so the engine enforces a conservative
+         * 32-joint palette. Morph targets are capped at 8 (position deltas applied on upload).
+         */
+        const val MAX_JOINTS = 32
+        const val MAX_MORPH_TARGETS = 8
     }
+
+    data class MorphTarget(val positionDeltas: FloatArray)
+
+    data class GlbSkin(
+        val jointNodeIndices: IntArray,
+        val inverseBindMatrices: FloatArray // 16 floats per joint
+    )
+
+    data class GlbSampler(
+        val magFilter: Int,
+        val minFilter: Int,
+        val wrapS: Int,
+        val wrapT: Int
+    )
 
     data class GlbMaterial(
         val name: String = "",
@@ -53,7 +76,12 @@ class GlbLoader {
         val animations: List<GlbAnimation>,
         val textures: List<Int>, // GL texture IDs
         val materials: List<GlbMaterial> = emptyList(),
-        val cpuTextureBitmaps: List<Bitmap?> = emptyList()
+        val cpuTextureBitmaps: List<Bitmap?> = emptyList(),
+        val skins: List<GlbSkin> = emptyList(),
+        val samplers: List<GlbSampler> = emptyList(),
+        /** Phase 5 budget telemetry: true when the asset exceeded the engine cap and was clipped. */
+        val jointBudgetExceeded: Boolean = false,
+        val morphBudgetExceeded: Boolean = false
     ) {
         fun meshesForGltfMeshIndex(gltfMeshIdx: Int): List<GlbMesh> {
             if (gltfMeshIdx < 0) return emptyList()
@@ -100,14 +128,42 @@ class GlbLoader {
         val cpuTexCoords: FloatArray = FloatArray(0),
         /** Phase 4: TEXCOORD_0..3 CPU arrays (empty array when a set is absent). */
         val cpuTexCoordSets: List<FloatArray> = emptyList(),
+        // ---- Phase 5: morph + skin ----
+        val cpuJoints: IntArray = IntArray(0),       // 4 joint indices per vertex
+        val cpuWeights: FloatArray = FloatArray(0),  // 4 weights per vertex
+        val morphTargets: List<MorphTarget> = emptyList(),
+        val defaultMorphWeights: FloatArray = FloatArray(0),
+        val morphTargetNames: List<String> = emptyList(),
+        /** Separate dynamic VBO for morphed positions (0 = static interleaved VBO). */
+        val morphPositionVbo: Int = 0,
+        /** Separate VBO for JOINTS_0/WEIGHTS_0 (8 floats per vertex, 0 = unskinned). */
+        val skinVbo: Int = 0,
+        /** GL index type for [ibo]; `GL_UNSIGNED_INT` for uint32 glTF indices. */
+        val indexType: Int = GLES30.GL_UNSIGNED_SHORT,
+        /** Full-width indices when the source uses uint32 (>65535) values. */
+        val cpuIndicesInt: IntArray? = null,
         val gltfMeshIndex: Int = -1,
         val primitiveIndex: Int = 0
     ) {
+        val hasMorphTargets: Boolean get() = morphTargets.isNotEmpty() && morphPositionVbo != 0
+        val hasSkin: Boolean get() = skinVbo != 0 && cpuJoints.isNotEmpty() && cpuWeights.isNotEmpty()
+
+        /** Reusable CPU-side morphed positions (allocated lazily once per mesh). */
+        var cpuMorphedPositions: FloatArray? = null
+
+        /** Reusable per-target weight scratch (allocated lazily once per mesh). */
+        var cpuMorphWeights: FloatArray? = null
+
+        /** Reusable direct buffer for morph-position uploads (zero per-frame allocation). */
+        var morphUploadBuffer: java.nio.FloatBuffer? = null
+
         fun release() {
             try {
                 if (vao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
                 if (vbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(vbo), 0)
                 if (ibo != 0) GLES30.glDeleteBuffers(1, intArrayOf(ibo), 0)
+                if (skinVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(skinVbo), 0)
+                if (morphPositionVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(morphPositionVbo), 0)
             } catch (_: Throwable) {
             }
         }
@@ -125,7 +181,13 @@ class GlbLoader {
         val currentRotation: FloatArray,
         val currentScale: FloatArray,
         val localMatrix: FloatArray = FloatArray(16),
-        val worldMatrix: FloatArray = FloatArray(16)
+        val worldMatrix: FloatArray = FloatArray(16),
+        /** Phase 5: node `skin` index, or -1. */
+        val skinIndex: Int = -1,
+        /** Phase 5: matrix-authored node local matrix, or null for TRS-authored nodes. */
+        val baseMatrix: FloatArray? = null,
+        /** Phase 5: local-to-model-root matrix (without the compiled node world transform). */
+        val rootRelativeMatrix: FloatArray = FloatArray(16)
     )
 
     data class AnimationChannel(
@@ -181,14 +243,14 @@ class GlbLoader {
                 }
             }
 
-            return buildModel(gltfJson, binBuffer)
+            return buildModel(gltfJson, binBuffer, file.parentFile)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load GLB ${file.name}: ${e.message}", e)
             return null
         }
     }
 
-    private fun buildModel(json: JSONObject, binBuffer: ByteBuffer?): GlbModel? {
+    private fun buildModel(json: JSONObject, binBuffer: ByteBuffer?, baseDir: File?): GlbModel? {
         val bufferViews = json.optJSONArray("bufferViews")
         val accessors = json.optJSONArray("accessors")
         val meshesArr = json.optJSONArray("meshes")
@@ -196,32 +258,55 @@ class GlbLoader {
         val imagesArr = json.optJSONArray("images")
         val gltfTexturesArr = json.optJSONArray("textures")
         val materialsArr = json.optJSONArray("materials")
+        val samplersArr = json.optJSONArray("samplers")
+        val skinsArr = json.optJSONArray("skins")
 
-        // 1. Load embedded images
+        // Phase 5: parse sampler state first so image uploads can honour glTF wrap/filter modes.
+        val samplers = ArrayList<GlbSampler>()
+        if (samplersArr != null) {
+            for (s in 0 until samplersArr.length()) {
+                val sObj = samplersArr.optJSONObject(s) ?: continue
+                samplers.add(
+                    GlbSampler(
+                        magFilter = mapGlFilter(sObj.optInt("magFilter", 0), GLES30.GL_LINEAR),
+                        minFilter = mapGlFilter(sObj.optInt("minFilter", 0), GLES30.GL_LINEAR_MIPMAP_LINEAR),
+                        wrapS = mapGlWrap(sObj.optInt("wrapS", 10497)),
+                        wrapT = mapGlWrap(sObj.optInt("wrapT", 10497))
+                    )
+                )
+            }
+        }
+        val defaultSampler = GlbSampler(
+            GLES30.GL_LINEAR,
+            GLES30.GL_LINEAR_MIPMAP_LINEAR,
+            GLES30.GL_REPEAT,
+            GLES30.GL_REPEAT
+        )
+
+        // 1. Load embedded images (bufferView) or URI images (data URI / relative file).
         val imageTexIds = ArrayList<Int>()
         val imageBitmaps = ArrayList<Bitmap?>()
-        if (imagesArr != null && binBuffer != null && bufferViews != null) {
+        if (imagesArr != null) {
             for (i in 0 until imagesArr.length()) {
                 val imgObj = imagesArr.getJSONObject(i)
+                var bmp: Bitmap? = null
                 val bvIdx = imgObj.optInt("bufferView", -1)
-                if (bvIdx >= 0 && bvIdx < bufferViews.length()) {
+                if (bvIdx >= 0 && binBuffer != null && bufferViews != null && bvIdx < bufferViews.length()) {
                     val bv = bufferViews.getJSONObject(bvIdx)
                     val offset = bv.optInt("byteOffset", 0)
                     val byteLength = bv.getInt("byteLength")
-
                     val imgBytes = ByteArray(byteLength)
                     binBuffer.position(offset)
                     binBuffer.get(imgBytes)
-
-                    val bmp = BitmapFactory.decodeByteArray(imgBytes, 0, byteLength)
-                    if (bmp != null) {
-                        val texId = uploadGlbTexture(bmp)
-                        imageTexIds.add(texId)
-                        imageBitmaps.add(bmp)
-                    } else {
-                        imageTexIds.add(0)
-                        imageBitmaps.add(null)
-                    }
+                    bmp = BitmapFactory.decodeByteArray(imgBytes, 0, byteLength)
+                } else {
+                    val uri = imgObj.optString("uri", "")
+                    if (uri.isNotEmpty()) bmp = decodeUriImage(uri, baseDir)
+                }
+                if (bmp != null) {
+                    val texId = uploadGlbTexture(bmp, samplerForImage(i, gltfTexturesArr, samplers) ?: defaultSampler)
+                    imageTexIds.add(texId)
+                    imageBitmaps.add(bmp)
                 } else {
                     imageTexIds.add(0)
                     imageBitmaps.add(null)
@@ -244,6 +329,34 @@ class GlbLoader {
         } else {
             textureIds.addAll(imageTexIds)
             cpuTextureBitmaps.addAll(imageBitmaps)
+        }
+
+        // 1a. Phase 5: parse skins (joints + inverse bind matrices) with the joint budget.
+        val skins = ArrayList<GlbSkin>()
+        var jointBudgetExceeded = false
+        if (skinsArr != null && accessors != null && bufferViews != null && binBuffer != null) {
+            for (s in 0 until skinsArr.length()) {
+                val sObj = skinsArr.optJSONObject(s) ?: continue
+                val jointsArr = sObj.optJSONArray("joints") ?: continue
+                val rawCount = jointsArr.length()
+                if (rawCount > MAX_JOINTS) jointBudgetExceeded = true
+                val count = minOf(rawCount, MAX_JOINTS)
+                val joints = IntArray(count) { jointsArr.optInt(it, -1) }
+                val ibmAcc = sObj.optInt("inverseBindMatrices", -1)
+                val ibm = if (ibmAcc >= 0) {
+                    extractAccessorFloats(ibmAcc, accessors, bufferViews, binBuffer)
+                } else {
+                    FloatArray(count * 16).also { arr ->
+                        for (j in 0 until count) {
+                            arr[j * 16] = 1f; arr[j * 16 + 5] = 1f
+                            arr[j * 16 + 10] = 1f; arr[j * 16 + 15] = 1f
+                        }
+                    }
+                }
+                if (ibm.size >= count * 16) {
+                    skins.add(GlbSkin(joints, ibm.copyOf(count * 16)))
+                }
+            }
         }
 
         // 1b. Parse glTF 2.0 materials (pbrMetallicRoughness, normalTexture, occlusionTexture, emissiveTexture, emissiveFactor, doubleSided)
@@ -306,10 +419,23 @@ class GlbLoader {
 
         // 2. Build Meshes and GPU buffers
         val meshes = ArrayList<GlbMesh>()
+        var morphBudgetExceeded = false
         if (meshesArr != null && binBuffer != null && accessors != null && bufferViews != null) {
             for (m in 0 until meshesArr.length()) {
                 val meshObj = meshesArr.getJSONObject(m)
                 val prims = meshObj.optJSONArray("primitives") ?: continue
+                val defaultWeightsArr = meshObj.optJSONArray("weights")
+                val meshDefaultWeights = if (defaultWeightsArr != null) {
+                    FloatArray(defaultWeightsArr.length()) { defaultWeightsArr.optDouble(it, 0.0).toFloat() }
+                } else {
+                    FloatArray(0)
+                }
+                val targetNames = ArrayList<String>()
+                val extras = meshObj.optJSONObject("extras")
+                val namesArr = extras?.optJSONArray("targetNames")
+                if (namesArr != null) {
+                    for (nIdx in 0 until namesArr.length()) targetNames.add(namesArr.optString(nIdx, "target_$nIdx"))
+                }
                 for (p in 0 until prims.length()) {
                     val prim = prims.getJSONObject(p)
                     val attrs = prim.getJSONObject("attributes")
@@ -328,15 +454,54 @@ class GlbLoader {
                     }
                     val uvData = uvSets[0]
 
+                    // Phase 5: morph targets (POSITION deltas), budget-clipped to MAX_MORPH_TARGETS.
+                    val targetsArr = prim.optJSONArray("targets")
+                    val morphTargets = ArrayList<MorphTarget>()
+                    if (targetsArr != null && targetsArr.length() > 0) {
+                        if (targetsArr.length() > MAX_MORPH_TARGETS) morphBudgetExceeded = true
+                        val targetCount = minOf(targetsArr.length(), MAX_MORPH_TARGETS)
+                        for (t in 0 until targetCount) {
+                            val tObj = targetsArr.optJSONObject(t) ?: continue
+                            val targetPosAcc = tObj.optInt("POSITION", -1)
+                            val deltas = if (targetPosAcc >= 0) {
+                                extractAccessorFloats(targetPosAcc, accessors, bufferViews, binBuffer)
+                            } else {
+                                FloatArray(posData.size)
+                            }
+                            morphTargets.add(MorphTarget(deltas))
+                        }
+                    }
+
+                    // Phase 5: JOINTS_0 / WEIGHTS_0 for skinning.
+                    val jointsAcc = attrs.optInt("JOINTS_0", -1)
+                    val weightsAcc = attrs.optInt("WEIGHTS_0", -1)
+                    val jointsData = if (jointsAcc >= 0) {
+                        extractAccessorJoints(jointsAcc, accessors, bufferViews, binBuffer)
+                    } else null
+                    val weightsData = if (weightsAcc >= 0) {
+                        extractAccessorWeights(weightsAcc, accessors, bufferViews, binBuffer)
+                    } else null
+
                     val idxAccIdx = prim.optInt("indices", -1)
-                    val indicesData = if (idxAccIdx >= 0) extractAccessorIndices(idxAccIdx, accessors, bufferViews, binBuffer) else null
+                    val indicesInt = if (idxAccIdx >= 0) {
+                        extractAccessorIndicesInt(idxAccIdx, accessors, bufferViews, binBuffer)
+                    } else null
+                    val indicesShort = indicesInt?.let { arr ->
+                        if (arr.all { it in 0..0xFFFF }) ShortArray(arr.size) { arr[it].toShort() } else null
+                    }
 
                     val gpuMesh = uploadGpuMesh(
                         positions = posData,
                         normals = normData,
                         uvs = uvData,
                         uvSets = uvSets,
-                        indices = indicesData,
+                        indices = indicesShort,
+                        indicesInt = indicesInt,
+                        joints = jointsData,
+                        weights = weightsData,
+                        morphTargets = morphTargets,
+                        defaultMorphWeights = meshDefaultWeights,
+                        morphTargetNames = targetNames,
                         matIdx = prim.optInt("material", 0),
                         gltfMeshIdx = m,
                         primIdx = p
@@ -381,6 +546,14 @@ class GlbLoader {
                     scale[2] = sArr.getDouble(2).toFloat()
                 }
 
+                // Phase 5: matrix-authored node local transform (glTF 2.0 column-major matrix).
+                val matrixArr = nodeObj.optJSONArray("matrix")
+                val baseMatrix = if (matrixArr != null && matrixArr.length() >= 16) {
+                    FloatArray(16) { matrixArr.optDouble(it, 0.0).toFloat() }
+                } else {
+                    null
+                }
+
                 nodes.add(
                     GlbNode(
                         name = nodeName,
@@ -391,7 +564,9 @@ class GlbLoader {
                         baseScale = scale,
                         currentTranslation = trans.clone(),
                         currentRotation = rot.clone(),
-                        currentScale = scale.clone()
+                        currentScale = scale.clone(),
+                        skinIndex = nodeObj.optInt("skin", -1),
+                        baseMatrix = baseMatrix
                     )
                 )
             }
@@ -445,7 +620,18 @@ class GlbLoader {
             }
         }
 
-        return GlbModel(meshes, nodes, animations, textureIds, materials, cpuTextureBitmaps)
+        return GlbModel(
+            meshes = meshes,
+            nodes = nodes,
+            animations = animations,
+            textures = textureIds,
+            materials = materials,
+            cpuTextureBitmaps = cpuTextureBitmaps,
+            skins = skins,
+            samplers = samplers,
+            jointBudgetExceeded = jointBudgetExceeded,
+            morphBudgetExceeded = morphBudgetExceeded
+        )
     }
 
     private fun extractAccessorFloats(accIdx: Int, accessors: org.json.JSONArray, bufferViews: org.json.JSONArray, binBuffer: ByteBuffer): FloatArray {
@@ -457,64 +643,219 @@ class GlbLoader {
             "VEC2" -> 2
             "VEC3" -> 3
             "VEC4" -> 4
+            "MAT4" -> 16
             else -> 1
         }
-        val bvIdx = acc.getInt("bufferView")
-        val bv = bufferViews.getJSONObject(bvIdx)
-        val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-        val byteStride = bv.optInt("byteStride", 0)
-        val elemBytes = compCount * 4
-
         val totalFloats = count * compCount
         val out = FloatArray(totalFloats)
-        if (byteStride > elemBytes) {
-            for (elem in 0 until count) {
-                binBuffer.position(offset + elem * byteStride)
-                val base = elem * compCount
-                for (c in 0 until compCount) {
-                    out[base + c] = binBuffer.float
+        val bvIdx = acc.optInt("bufferView", -1)
+        if (bvIdx >= 0) {
+            val bv = bufferViews.getJSONObject(bvIdx)
+            val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+            val byteStride = bv.optInt("byteStride", 0)
+            val elemBytes = compCount * 4
+            if (byteStride > elemBytes) {
+                for (elem in 0 until count) {
+                    binBuffer.position(offset + elem * byteStride)
+                    val base = elem * compCount
+                    for (c in 0 until compCount) {
+                        out[base + c] = binBuffer.float
+                    }
+                }
+            } else {
+                binBuffer.position(offset)
+                for (i in 0 until totalFloats) {
+                    out[i] = binBuffer.float
                 }
             }
-        } else {
-            binBuffer.position(offset)
-            for (i in 0 until totalFloats) {
-                out[i] = binBuffer.float
-            }
         }
+        // Phase 5: sparse accessor overrides.
+        applySparseFloats(acc, out, count, compCount, bufferViews, binBuffer)
         return out
     }
 
-    private fun extractAccessorIndices(accIdx: Int, accessors: org.json.JSONArray, bufferViews: org.json.JSONArray, binBuffer: ByteBuffer): ShortArray {
-        val acc = accessors.getJSONObject(accIdx)
-        val count = acc.getInt("count")
-        val compType = acc.getInt("componentType") // 5121 = UNSIGNED_BYTE, 5123 = UNSIGNED_SHORT, 5125 = UNSIGNED_INT
-        val bvIdx = acc.getInt("bufferView")
+    private fun applySparseFloats(
+        acc: JSONObject,
+        out: FloatArray,
+        count: Int,
+        compCount: Int,
+        bufferViews: org.json.JSONArray,
+        binBuffer: ByteBuffer
+    ) {
+        val sparse = acc.optJSONObject("sparse") ?: return
+        val sparseCount = sparse.optInt("count", 0).coerceAtMost(count)
+        if (sparseCount <= 0) return
+        val indices = readSparseIndices(sparse, bufferViews, binBuffer) ?: return
+        val valuesObj = sparse.optJSONObject("values") ?: return
+        val valBvIdx = valuesObj.optInt("bufferView", -1)
+        if (valBvIdx < 0 || valBvIdx >= bufferViews.length()) return
+        val valBv = bufferViews.getJSONObject(valBvIdx)
+        val valOffset = valBv.optInt("byteOffset", 0) + valuesObj.optInt("byteOffset", 0)
+        val n = minOf(sparseCount, indices.size)
+        for (i in 0 until n) {
+            val target = indices[i]
+            if (target !in 0 until count) continue
+            binBuffer.position(valOffset + i * compCount * 4)
+            val base = target * compCount
+            for (c in 0 until compCount) {
+                out[base + c] = binBuffer.float
+            }
+        }
+    }
+
+    private fun readSparseIndices(
+        sparse: JSONObject,
+        bufferViews: org.json.JSONArray,
+        binBuffer: ByteBuffer
+    ): IntArray? {
+        val indicesObj = sparse.optJSONObject("indices") ?: return null
+        val count = sparse.optInt("count", 0)
+        if (count <= 0) return null
+        val bvIdx = indicesObj.optInt("bufferView", -1)
+        if (bvIdx < 0 || bvIdx >= bufferViews.length()) return null
         val bv = bufferViews.getJSONObject(bvIdx)
-        val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
-        val byteStride = bv.optInt("byteStride", 0)
+        val offset = bv.optInt("byteOffset", 0) + indicesObj.optInt("byteOffset", 0)
+        val compType = indicesObj.optInt("componentType", 5123)
         val elemBytes = when (compType) {
             5121 -> 1
             5125 -> 4
             else -> 2
         }
+        val out = IntArray(count)
+        binBuffer.position(offset)
+        for (i in 0 until count) {
+            out[i] = when (compType) {
+                5121 -> binBuffer.get().toInt() and 0xFF
+                5125 -> binBuffer.int
+                else -> binBuffer.short.toInt() and 0xFFFF
+            }
+            if (elemBytes < 4) {
+                // position() advanced exactly elemBytes for byte/short reads; nothing else to do.
+            }
+        }
+        return out
+    }
 
-        val out = ShortArray(count)
-        if (byteStride > elemBytes) {
-            for (i in 0 until count) {
-                binBuffer.position(offset + i * byteStride)
-                out[i] = when (compType) {
-                    5121 -> (binBuffer.get().toInt() and 0xFF).toShort()
-                    5125 -> binBuffer.int.toShort()
-                    else -> binBuffer.short
+    private fun extractAccessorIndicesInt(
+        accIdx: Int,
+        accessors: org.json.JSONArray,
+        bufferViews: org.json.JSONArray,
+        binBuffer: ByteBuffer
+    ): IntArray {
+        val acc = accessors.getJSONObject(accIdx)
+        val count = acc.getInt("count")
+        val compType = acc.getInt("componentType")
+        val out = IntArray(count)
+        val bvIdx = acc.optInt("bufferView", -1)
+        if (bvIdx >= 0) {
+            val bv = bufferViews.getJSONObject(bvIdx)
+            val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+            val byteStride = bv.optInt("byteStride", 0)
+            val elemBytes = when (compType) {
+                5121 -> 1
+                5125 -> 4
+                else -> 2
+            }
+            if (byteStride > elemBytes) {
+                for (i in 0 until count) {
+                    binBuffer.position(offset + i * byteStride)
+                    out[i] = readIndexValue(binBuffer, compType)
+                }
+            } else {
+                binBuffer.position(offset)
+                for (i in 0 until count) out[i] = readIndexValue(binBuffer, compType)
+            }
+        }
+        // Sparse indices override (values use the accessor component type).
+        val sparse = acc.optJSONObject("sparse")
+        if (sparse != null) {
+            val sparseCount = sparse.optInt("count", 0).coerceAtMost(count)
+            val idx = readSparseIndices(sparse, bufferViews, binBuffer)
+            val valuesObj = sparse.optJSONObject("values")
+            if (sparseCount > 0 && idx != null && valuesObj != null) {
+                val vBvIdx = valuesObj.optInt("bufferView", -1)
+                if (vBvIdx in 0 until bufferViews.length()) {
+                    val vBv = bufferViews.getJSONObject(vBvIdx)
+                    val vOff = vBv.optInt("byteOffset", 0) + valuesObj.optInt("byteOffset", 0)
+                    val elemBytes = when (compType) {
+                        5121 -> 1
+                        5125 -> 4
+                        else -> 2
+                    }
+                    val n = minOf(sparseCount, idx.size)
+                    for (i in 0 until n) {
+                        binBuffer.position(vOff + i * elemBytes)
+                        val target = idx[i]
+                        if (target in 0 until count) out[target] = readIndexValue(binBuffer, compType)
+                    }
                 }
             }
-        } else {
-            binBuffer.position(offset)
-            for (i in 0 until count) {
-                out[i] = when (compType) {
-                    5121 -> (binBuffer.get().toInt() and 0xFF).toShort()
-                    5125 -> binBuffer.int.toShort()
-                    else -> binBuffer.short
+        }
+        return out
+    }
+
+    private fun readIndexValue(buf: ByteBuffer, compType: Int): Int = when (compType) {
+        5121 -> buf.get().toInt() and 0xFF
+        5125 -> buf.int
+        else -> buf.short.toInt() and 0xFFFF
+    }
+
+    private fun extractAccessorJoints(
+        accIdx: Int,
+        accessors: org.json.JSONArray,
+        bufferViews: org.json.JSONArray,
+        binBuffer: ByteBuffer
+    ): IntArray {
+        val acc = accessors.getJSONObject(accIdx)
+        val count = acc.getInt("count")
+        val compType = acc.getInt("componentType")
+        val out = IntArray(count * 4)
+        val bvIdx = acc.optInt("bufferView", -1)
+        if (bvIdx < 0) return out
+        val bv = bufferViews.getJSONObject(bvIdx)
+        val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+        val byteStride = bv.optInt("byteStride", 0)
+        val elemBytes = if (compType == 5121) 4 else 8
+        for (v in 0 until count) {
+            binBuffer.position(offset + v * (if (byteStride > elemBytes) byteStride else elemBytes))
+            for (c in 0 until 4) {
+                out[v * 4 + c] = if (compType == 5121) {
+                    binBuffer.get().toInt() and 0xFF
+                } else {
+                    binBuffer.short.toInt() and 0xFFFF
+                }
+            }
+        }
+        return out
+    }
+
+    private fun extractAccessorWeights(
+        accIdx: Int,
+        accessors: org.json.JSONArray,
+        bufferViews: org.json.JSONArray,
+        binBuffer: ByteBuffer
+    ): FloatArray {
+        val acc = accessors.getJSONObject(accIdx)
+        val count = acc.getInt("count")
+        val compType = acc.getInt("componentType")
+        val out = FloatArray(count * 4)
+        val bvIdx = acc.optInt("bufferView", -1)
+        if (bvIdx < 0) return out
+        val bv = bufferViews.getJSONObject(bvIdx)
+        val offset = bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+        val byteStride = bv.optInt("byteStride", 0)
+        val elemBytes = when (compType) {
+            5121 -> 4
+            5123 -> 8
+            else -> 16
+        }
+        for (v in 0 until count) {
+            binBuffer.position(offset + v * (if (byteStride > elemBytes) byteStride else elemBytes))
+            for (c in 0 until 4) {
+                out[v * 4 + c] = when (compType) {
+                    5121 -> (binBuffer.get().toInt() and 0xFF) / 255f
+                    5123 -> (binBuffer.short.toInt() and 0xFFFF) / 65535f
+                    else -> binBuffer.float
                 }
             }
         }
@@ -527,6 +868,12 @@ class GlbLoader {
         uvs: FloatArray?,
         uvSets: List<FloatArray?> = emptyList(),
         indices: ShortArray?,
+        indicesInt: IntArray? = null,
+        joints: IntArray? = null,
+        weights: FloatArray? = null,
+        morphTargets: List<MorphTarget> = emptyList(),
+        defaultMorphWeights: FloatArray = FloatArray(0),
+        morphTargetNames: List<String> = emptyList(),
         matIdx: Int,
         gltfMeshIdx: Int = -1,
         primIdx: Int = 0
@@ -561,10 +908,17 @@ class GlbLoader {
             }
         }
 
-        val indexCount = indices?.size ?: vertCount
+        val indexCount = indicesInt?.size ?: indices?.size ?: vertCount
+        val useUint32 = indicesInt != null && indicesInt.any { it > 0xFFFF }
+        val indexType = if (useUint32) GLES30.GL_UNSIGNED_INT else GLES30.GL_UNSIGNED_SHORT
+        val hasSkinData = joints != null && weights != null &&
+            joints.size >= vertCount * 4 && weights.size >= vertCount * 4
+
         val vaos = IntArray(1)
         val vbos = IntArray(1)
         val ibos = IntArray(1)
+        var skinVbo = 0
+        var morphPositionVbo = 0
         try {
             GLES30.glGenVertexArrays(1, vaos, 0)
             GLES30.glGenBuffers(1, vbos, 0)
@@ -581,10 +935,6 @@ class GlbLoader {
 
                 val strideBytes = strideFloats * 4
 
-                // Location 0: Position (offset 0)
-                GLES30.glEnableVertexAttribArray(0)
-                GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
-
                 // Location 1: Normal (offset 12 bytes)
                 GLES30.glEnableVertexAttribArray(1)
                 GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, strideBytes, 3 * 4)
@@ -593,11 +943,57 @@ class GlbLoader {
                 GLES30.glEnableVertexAttribArray(2)
                 GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, strideBytes, 6 * 4)
 
-                if (indices != null && ibos[0] != 0) {
+                if (morphTargets.isNotEmpty()) {
+                    // Phase 5: separate dynamic position VBO so weighted deltas can be uploaded.
+                    val extra = IntArray(1)
+                    GLES30.glGenBuffers(1, extra, 0)
+                    morphPositionVbo = extra[0]
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, morphPositionVbo)
+                    val pb = ByteBuffer.allocateDirect(positions.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                    pb.put(positions).position(0)
+                    GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, positions.size * 4, pb, GLES30.GL_DYNAMIC_DRAW)
+                    GLES30.glEnableVertexAttribArray(0)
+                    GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 3 * 4, 0)
+                } else {
+                    // Location 0: Position (offset 0 of the interleaved VBO)
+                    GLES30.glEnableVertexAttribArray(0)
+                    GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
+                }
+
+                if (hasSkinData) {
+                    // Phase 5: interleaved JOINTS_0 (vec4) + WEIGHTS_0 (vec4) as 8 floats.
+                    val extra = IntArray(1)
+                    GLES30.glGenBuffers(1, extra, 0)
+                    skinVbo = extra[0]
+                    val skinData = FloatArray(vertCount * 8)
+                    for (v in 0 until vertCount) {
+                        for (c in 0 until 4) {
+                            skinData[v * 8 + c] = joints!![v * 4 + c].toFloat()
+                            skinData[v * 8 + 4 + c] = weights!![v * 4 + c]
+                        }
+                    }
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skinVbo)
+                    val sb = ByteBuffer.allocateDirect(skinData.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                    sb.put(skinData).position(0)
+                    GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, skinData.size * 4, sb, GLES30.GL_STATIC_DRAW)
+                    GLES30.glEnableVertexAttribArray(3)
+                    GLES30.glVertexAttribPointer(3, 4, GLES30.GL_FLOAT, false, 8 * 4, 0)
+                    GLES30.glEnableVertexAttribArray(4)
+                    GLES30.glVertexAttribPointer(4, 4, GLES30.GL_FLOAT, false, 8 * 4, 4 * 4)
+                }
+
+                if (ibos[0] != 0 && indexCount > 0) {
                     GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibos[0])
-                    val sb = ByteBuffer.allocateDirect(indices.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
-                    sb.put(indices).position(0)
-                    GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 2, sb, GLES30.GL_STATIC_DRAW)
+                    if (useUint32) {
+                        val intIndices = indicesInt!!
+                        val ib = ByteBuffer.allocateDirect(intIndices.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer()
+                        ib.put(intIndices).position(0)
+                        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, intIndices.size * 4, ib, GLES30.GL_STATIC_DRAW)
+                    } else if (indices != null) {
+                        val sb = ByteBuffer.allocateDirect(indices.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
+                        sb.put(indices).position(0)
+                        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 2, sb, GLES30.GL_STATIC_DRAW)
+                    }
                 }
 
                 GLES30.glBindVertexArray(0)
@@ -618,12 +1014,76 @@ class GlbLoader {
             cpuNormals = normals ?: FloatArray(0),
             cpuTexCoords = uvs ?: FloatArray(0),
             cpuTexCoordSets = List(4) { i -> uvSets.getOrNull(i) ?: FloatArray(0) },
+            cpuJoints = joints ?: IntArray(0),
+            cpuWeights = weights ?: FloatArray(0),
+            morphTargets = morphTargets,
+            defaultMorphWeights = defaultMorphWeights,
+            morphTargetNames = morphTargetNames,
+            morphPositionVbo = morphPositionVbo,
+            skinVbo = skinVbo,
+            indexType = indexType,
+            cpuIndicesInt = indicesInt,
             gltfMeshIndex = gltfMeshIdx,
             primitiveIndex = primIdx
         )
     }
 
-    private fun uploadGlbTexture(bitmap: Bitmap): Int {
+    private fun decodeUriImage(uri: String, baseDir: File?): Bitmap? {
+        return try {
+            if (uri.startsWith("data:")) {
+                val comma = uri.indexOf(',')
+                if (comma < 0) return null
+                val meta = uri.substring(0, comma)
+                val payload = uri.substring(comma + 1)
+                val bytes = if (meta.contains(";base64", ignoreCase = true)) {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } else {
+                    payload.toByteArray(Charsets.UTF_8)
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } else {
+                val file = File(baseDir ?: File("."), uri)
+                if (!file.isFile) null else BitmapFactory.decodeFile(file.absolutePath)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun samplerForImage(
+        imageIndex: Int,
+        texturesArr: org.json.JSONArray?,
+        samplers: List<GlbSampler>
+    ): GlbSampler? {
+        if (texturesArr == null) return null
+        for (t in 0 until texturesArr.length()) {
+            val tObj = texturesArr.optJSONObject(t) ?: continue
+            val source = tObj.optInt("source", t)
+            if (source == imageIndex) {
+                val sIdx = tObj.optInt("sampler", -1)
+                return samplers.getOrNull(sIdx)
+            }
+        }
+        return null
+    }
+
+    private fun mapGlFilter(value: Int, default: Int): Int = when (value) {
+        9728 -> GLES30.GL_NEAREST
+        9729 -> GLES30.GL_LINEAR
+        9984 -> GLES30.GL_NEAREST_MIPMAP_NEAREST
+        9985 -> GLES30.GL_LINEAR_MIPMAP_NEAREST
+        9986 -> GLES30.GL_NEAREST_MIPMAP_LINEAR
+        9987 -> GLES30.GL_LINEAR_MIPMAP_LINEAR
+        else -> default
+    }
+
+    private fun mapGlWrap(value: Int): Int = when (value) {
+        33071 -> GLES30.GL_CLAMP_TO_EDGE
+        33648 -> GLES30.GL_MIRRORED_REPEAT
+        else -> GLES30.GL_REPEAT
+    }
+
+    private fun uploadGlbTexture(bitmap: Bitmap, sampler: GlbSampler): Int {
         return try {
             val textures = IntArray(1)
             GLES30.glGenTextures(1, textures, 0)
@@ -631,10 +1091,10 @@ class GlbLoader {
             if (texId == 0) return 0
 
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, sampler.minFilter)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, sampler.magFilter)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, sampler.wrapS)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, sampler.wrapT)
 
             android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
