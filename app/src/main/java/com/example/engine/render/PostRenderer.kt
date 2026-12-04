@@ -1298,6 +1298,20 @@ class PostRenderer {
     var lastBoundLutTexId: Int = 0
         private set
 
+    /** R1.2: telemetry for the explicitly resolved custom-pass colour input. */
+    var lastResolvedInputSource: String? = null
+        private set
+    var lastResolvedInputTextureId: Int = 0
+        private set
+    var lastResolvedInputIsExternalOes: Boolean = false
+        private set
+
+    /** R1.2: telemetry for the resolved custom-pass write target. */
+    var lastResolvedWriteSource: String? = null
+        private set
+    var lastResolvedWriteFboId: Int = 0
+        private set
+
     var lastEffectiveGrainSeed: Float = 0f
         private set
 
@@ -1650,7 +1664,14 @@ class PostRenderer {
         regionMask: RegionMaskPass? = null,
         rtPool: RtPool? = null,
         textures: TextureCache? = null,
-        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT
+        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT,
+        // R1.2 explicit resource binding. `$camera` must be a sampleable 2D texture (the
+        // composition surface provides a camera-copy target); an external OES texture cannot bind
+        // to this shader's sampler2D. `$scene` writes go to sceneFboId when supplied.
+        cameraColorTextureId: Int = 0,
+        cameraColorTextureIsExternalOes: Boolean = false,
+        sceneColorTexId: Int = 0,
+        sceneFboId: Int = 0
     ): Boolean {
         val rawTemplate = passNode.templateId.removePrefix("pass.").removePrefix("post.")
         val effectName = normalizeEffectName(rawTemplate)
@@ -1699,30 +1720,69 @@ class PostRenderer {
             }
         }
 
-        // Resolve input scene texture and mask texture from passNode.parsedReads
+        // R1.2: resolve the declared reads explicitly. `$camera` is a sampleable 2D camera copy,
+        // `$scene` is the scene colour texture, named RTs come from the pool, and `$mask` is the
+        // side-channel mask. A declared colour read that resolves to 0 fails closed on GL instead
+        // of copying the write target (the old F6 defect).
         var inputSceneTexId = 0
+        var inputIsExternalOes = false
+        var inputSource: String? = null
         var skinMaskTexId = 0
-        if (rtPool != null) {
-            for (readRef in passNode.parsedReads) {
-                when (readRef.kind) {
-                    RenderTargetRef.TargetKind.NAMED_RT -> {
-                        val namedRt = rtPool.getNamedTarget(readRef.raw)
-                        if (namedRt != null && inputSceneTexId == 0) {
+        var declaredColorRead = false
+        for (readRef in passNode.parsedReads) {
+            when (readRef.kind) {
+                RenderTargetRef.TargetKind.CAMERA -> {
+                    declaredColorRead = true
+                    if (inputSceneTexId == 0) {
+                        inputSceneTexId = cameraColorTextureId
+                        inputIsExternalOes = cameraColorTextureIsExternalOes
+                        inputSource = readRef.raw
+                    }
+                }
+                RenderTargetRef.TargetKind.SCENE -> {
+                    declaredColorRead = true
+                    if (inputSceneTexId == 0) {
+                        inputSceneTexId = sceneColorTexId
+                        inputIsExternalOes = false
+                        inputSource = readRef.raw
+                    }
+                }
+                RenderTargetRef.TargetKind.NAMED_RT -> {
+                    declaredColorRead = true
+                    if (inputSceneTexId == 0) {
+                        val namedRt = rtPool?.getNamedTarget(readRef.raw)
+                        if (namedRt != null) {
                             inputSceneTexId = namedRt.texId
+                            inputSource = readRef.raw
                         }
                     }
-                    RenderTargetRef.TargetKind.MASK -> {
-                        val maskRt = rtPool.getNamedTarget(readRef.raw)
+                }
+                RenderTargetRef.TargetKind.MASK -> {
+                    if (skinMaskTexId == 0) {
+                        val maskRt = rtPool?.getNamedTarget(readRef.raw)
                         if (maskRt != null) {
                             skinMaskTexId = maskRt.texId
                         }
                     }
-                    else -> Unit
                 }
+                RenderTargetRef.TargetKind.OUTPUT -> Unit
             }
         }
+        lastResolvedInputSource = inputSource
+        lastResolvedInputTextureId = inputSceneTexId
+        lastResolvedInputIsExternalOes = inputIsExternalOes
+        lastResolvedWriteSource = passNode.parsedWrites.raw
+        lastResolvedWriteFboId = 0
 
         val glActive = hasActiveGlContext() && program != 0 && quadVao != 0
+        if (glActive && declaredColorRead && inputSceneTexId == 0) {
+            return false
+        }
+        if (glActive && inputIsExternalOes) {
+            // The allow-listed post shader samples a sampler2D. OES camera input is exposed to
+            // passes through the composition surface's 2D camera-copy target instead.
+            return false
+        }
         if (glActive) {
             val prevFbo = IntArray(1)
             GLES30.glGetIntegerv(GLES30.GL_DRAW_FRAMEBUFFER_BINDING, prevFbo, 0)
@@ -1732,7 +1792,14 @@ class PostRenderer {
             } else {
                 null
             }
-            val targetFbo = writeRt?.fboId ?: prevFbo[0]
+            val targetFbo = when (writeRef.kind) {
+                RenderTargetRef.TargetKind.NAMED_RT -> writeRt?.fboId ?: prevFbo[0]
+                RenderTargetRef.TargetKind.SCENE -> if (sceneFboId != 0) sceneFboId else prevFbo[0]
+                RenderTargetRef.TargetKind.OUTPUT -> prevFbo[0]
+                else -> writeRt?.fboId ?: prevFbo[0]
+            }
+            lastResolvedWriteSource = writeRef.raw
+            lastResolvedWriteFboId = targetFbo
             val targetW = writeRt?.width ?: (viewportWidth * effectiveScale).roundToInt().coerceAtLeast(1)
             val targetH = writeRt?.height ?: (viewportHeight * effectiveScale).roundToInt().coerceAtLeast(1)
 

@@ -1437,8 +1437,8 @@ class SnapParityAuditFixesUnitTest {
             assertTrue(renderGraph.sprites.lastComposedOverlayUvRect[0] >= 0.5f)
             assertTrue(renderGraph.sprites.lastComposedOverlayUvRect[1] < 0.05f)
 
-            // 7. Verify CPU OffscreenRenderer photo capture samples ONLY the active flipbook cell (Frame 1 = Pure GREEN)
-            //    instead of stamping all 4 colored quadrants (Red, Green, Blue, White) across the captured photo!
+            // 7. R2: `flipbook_overlay` is a display-only overlay, so still capture must exclude it.
+            //    The flipbook cell-sampling fix is verified on the live composition path.
             val basePhoto = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
             basePhoto.eraseColor(Color.argb(255, 0, 0, 0))
             val offscreen = com.example.engine.photo.OffscreenRenderer()
@@ -1449,16 +1449,28 @@ class SnapParityAuditFixesUnitTest {
                 evaluator = evaluator,
                 forceCpuFallback = true
             )
-            // Because flipbook_overlay covers the 64x64 photo with Frame 1 (pure Green 0, 255, 0),
-            // both top-left (8, 8) and bottom-right (56, 56) of the captured photo must be pure Green!
+            val pxCapture = photoOut.bitmap.getPixel(8, 8)
+            assertTrue(
+                "R2 Capture semantics must exclude the display-only overlay (green must not fill the capture)",
+                Color.green(pxCapture) < 128
+            )
+
+            // Live composition keeps the overlay. Because flipbook_overlay covers the 64x64 frame
+            // with Frame 1 (pure Green 0, 255, 0), both corners must be pure Green.
             // (Before Bug #4 fix, (8, 8) was Red and (56, 56) was White because the entire 2x2 sheet was drawn!)
-            val pxTopLeft = photoOut.bitmap.getPixel(8, 8)
-            val pxBottomRight = photoOut.bitmap.getPixel(56, 56)
-            assertEquals("Top-left of captured photo must sample Frame 1 Green, not Frame 0 Red", 0, Color.red(pxTopLeft))
-            assertEquals("Top-left of captured photo must sample Frame 1 Green", 255, Color.green(pxTopLeft))
-            assertEquals("Bottom-right of captured photo must sample Frame 1 Green, not Frame 3 White", 0, Color.red(pxBottomRight))
-            assertEquals("Bottom-right of captured photo must sample Frame 1 Green", 255, Color.green(pxBottomRight))
-            assertEquals("Bottom-right of captured photo must sample Frame 1 Green, not Frame 3 White", 0, Color.blue(pxBottomRight))
+            val liveOut = offscreen.renderCpuFallback(
+                baseBitmap = basePhoto,
+                effect = effect,
+                faceState = faceState,
+                evaluator = evaluator
+            )
+            val pxTopLeft = liveOut.bitmap.getPixel(8, 8)
+            val pxBottomRight = liveOut.bitmap.getPixel(56, 56)
+            assertEquals("Top-left of live composition must sample Frame 1 Green, not Frame 0 Red", 0, Color.red(pxTopLeft))
+            assertEquals("Top-left of live composition must sample Frame 1 Green", 255, Color.green(pxTopLeft))
+            assertEquals("Bottom-right of live composition must sample Frame 1 Green, not Frame 3 White", 0, Color.red(pxBottomRight))
+            assertEquals("Bottom-right of live composition must sample Frame 1 Green", 255, Color.green(pxBottomRight))
+            assertEquals("Bottom-right of live composition must sample Frame 1 Green, not Frame 3 White", 0, Color.blue(pxBottomRight))
 
             // 8. Verify Gap #5 Recheck fixes:
             //    (a) CapabilityRegistry registers 2D flipbook & particle feature tokens

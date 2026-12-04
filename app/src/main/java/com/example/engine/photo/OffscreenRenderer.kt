@@ -472,8 +472,12 @@ class OffscreenRenderer {
             sharedContextHandle = if (sharingRequested && sharedContext != null) sharedContext.nativeHandle else 0L
         }
 
-        // Documented CPU fallback for sprite/faceMesh/model effects or headless/incompatible devices
-        return renderCpuFallback(baseBitmap, effect, faceState, evaluator, tierMaxTexSize, tierConfig)
+        // Documented CPU fallback for sprite/faceMesh/model effects or headless/incompatible devices.
+        // R2: still capture is a Capture target, so display-only overlay nodes are excluded.
+        return renderCpuFallback(
+            baseBitmap, effect, faceState, evaluator, tierMaxTexSize, tierConfig,
+            renderOverlayNodes = false
+        )
     }
 
     private fun renderViaEglOffscreen(
@@ -526,7 +530,12 @@ class OffscreenRenderer {
                 viewportWidth = width,
                 viewportHeight = height,
                 frameContext = photoFrameCtx,
-                tierConfig = tierConfig
+                tierConfig = tierConfig,
+                // R2: still capture uses Capture-target semantics; overlay is display-only.
+                renderOverlayNodes = false,
+                // R1.2: explicit scene resources for custom `$scene` reads.
+                sceneFboId = fboId,
+                sceneColorTexId = fboColorTexId
             )
             GLES30.glFinish()
             photoStageOrderScratch.add("EFFECTS")
@@ -590,7 +599,12 @@ class OffscreenRenderer {
         faceState: FaceState,
         evaluator: SceneEvaluator,
         tierMaxTexSize: Int = 1024,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null
+        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        /**
+         * R2: still capture passes false so display-only overlay nodes never reach the Capture
+         * target. Direct/live scene composition keeps the default true.
+         */
+        renderOverlayNodes: Boolean = true
     ): OffscreenRenderOutput {
         val width = baseBitmap.width.coerceAtLeast(1)
         val height = baseBitmap.height.coerceAtLeast(1)
@@ -851,11 +865,12 @@ class OffscreenRenderer {
         }
         renderedNodes += appliedPostCount
 
-        photoStageOrderScratch.add("OVERLAY_NODES")
-        for (nodeIdx in overlayList) {
-            val node = nodes[nodeIdx]
-            val mat = node.materialId?.let { effect.materials[it] }
-                ?: node.tags.firstNotNullOfOrNull { effect.materials[it] }
+        if (renderOverlayNodes) {
+            photoStageOrderScratch.add("OVERLAY_NODES")
+            for (nodeIdx in overlayList) {
+                val node = nodes[nodeIdx]
+                val mat = node.materialId?.let { effect.materials[it] }
+                    ?: node.tags.firstNotNullOfOrNull { effect.materials[it] }
             val opacity = (effect.propertySlots.opacity[nodeIdx] * effect.propertySlots.visible[nodeIdx] * (mat?.opacity ?: 1f)).coerceIn(0f, 1f)
             if (opacity <= 0.001f) continue
             val dynFrame = effect.propertySlots.getDynamicParam(
@@ -919,6 +934,7 @@ class OffscreenRenderer {
             }
             renderedNodeIdsScratch.add(node.id)
             renderedNodes++
+        }
         }
 
         return OffscreenRenderOutput(

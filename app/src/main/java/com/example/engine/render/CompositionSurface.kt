@@ -71,6 +71,14 @@ interface CompositionSurface {
     var activeEffect: CompiledEffect?
 
     /**
+     * R2: true when this surface renders overlay nodes into a separate display-only target and
+     * excludes them from the Capture/Live scene target. Path B (SingleScene) is true; Path A's
+     * transparent overlay presents directly to FBO 0 and keeps the combined pass.
+     */
+    val separatesOverlayTarget: Boolean
+        get() = false
+
+    /**
      * Called on the GL thread when the surface/EGL context is created or recreated after context loss.
      */
     fun onSurfaceCreated(width: Int = 0, height: Int = 0)
@@ -461,7 +469,11 @@ abstract class BaseCompositionSurface(
                 viewportWidth = surfaceWidth,
                 viewportHeight = surfaceHeight,
                 governor = governor,
-                frameContext = frameCtx
+                frameContext = frameCtx,
+                renderOverlayNodes = !separatesOverlayTarget,
+                sceneFboId = sceneFboForPasses(),
+                sceneColorTexId = sceneColorTexForPasses(),
+                cameraColorTextureId = cameraColorTexForPasses()
             )
             onAfterRenderGraph(effect, effectiveFaceState)
         } else {
@@ -587,7 +599,11 @@ abstract class BaseCompositionSurface(
             viewportHeight = surfaceHeight,
             governor = governor,
             frameContext = frameCtx,
-            additionalInstances = instances.drop(1)
+            additionalInstances = instances.drop(1),
+            renderOverlayNodes = !separatesOverlayTarget,
+            sceneFboId = sceneFboForPasses(),
+            sceneColorTexId = sceneColorTexForPasses(),
+            cameraColorTextureId = cameraColorTexForPasses()
         )
         onAfterRenderGraph(effect, primaryFaceState)
     }
@@ -616,6 +632,11 @@ abstract class BaseCompositionSurface(
     protected abstract fun onInitSurfaceGlResources(isContextRecovery: Boolean)
     protected abstract fun executePass1Background(faceState: FaceState)
     protected open fun onAfterRenderGraph(effect: CompiledEffect?, faceState: FaceState) {}
+
+    /** R1.2 explicit pass-resource hooks: zero means "not available; declared reads fail closed". */
+    protected open fun sceneFboForPasses(): Int = 0
+    protected open fun sceneColorTexForPasses(): Int = 0
+    protected open fun cameraColorTexForPasses(): Int = 0
     protected abstract fun onReleaseSurfaceGlResources()
 }
 
@@ -737,6 +758,41 @@ class SingleSceneCompositionSurface(
     private var sceneDepthRbo: Int = 0
     private var sceneFboWidth: Int = 0
     private var sceneFboHeight: Int = 0
+
+    // R2: display-only Overlay target. Survives for the surface lifetime, cleared every frame,
+    // never fed to VideoRecorderPipeline and never used as the Capture target.
+    private var overlayFbo: Int = 0
+    private var overlayColorTex: Int = 0
+    private var overlayFboWidth: Int = 0
+    private var overlayFboHeight: Int = 0
+
+    // R1.2: 2D camera sample target for `$camera` custom-pass reads. The live input is usually an
+    // OES texture, which cannot bind to the allow-listed post shader's sampler2D.
+    private var cameraCopyFbo: Int = 0
+    private var cameraCopyTex: Int = 0
+    private var cameraCopyFboWidth: Int = 0
+    private var cameraCopyFboHeight: Int = 0
+
+    override val separatesOverlayTarget: Boolean = true
+
+    override fun sceneFboForPasses(): Int = sceneFbo
+    override fun sceneColorTexForPasses(): Int = sceneColorTex
+    override fun cameraColorTexForPasses(): Int = cameraCopyTex
+
+    val currentCameraCopyTexId: Int
+        get() = cameraCopyTex
+
+    val currentOverlayFboId: Int
+        get() = overlayFbo
+
+    val currentOverlayColorTexId: Int
+        get() = overlayColorTex
+
+    val currentOverlayFboWidth: Int
+        get() = overlayFboWidth
+
+    val currentOverlayFboHeight: Int
+        get() = overlayFboHeight
 
     val currentSceneFboId: Int
         get() = sceneFbo
@@ -942,35 +998,98 @@ class SingleSceneCompositionSurface(
         }
     }
 
+    /**
+     * R1.2: the scene target is pool-owned (`$scene`, RGBA8 + D24 renderbuffer) rather than a
+     * surface-local FBO. `RtPool` reuses it across frames and reallocates on resize/context loss.
+     */
     private fun ensureSceneFbo(width: Int, height: Int) {
         if (!hasActiveGlContext()) return
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
-        if (sceneFbo != 0 && sceneColorTex != 0 && sceneFboWidth == w && sceneFboHeight == h) {
+        val pooled = renderGraph.rtPool.getNamedTarget("\$scene")
+        if (sceneFbo != 0 && sceneColorTex != 0 &&
+            sceneFboWidth == w && sceneFboHeight == h &&
+            pooled?.fboId == sceneFbo && pooled.texId == sceneColorTex
+        ) {
             return
         }
         releaseSceneFbo()
         try {
-            val fbos = IntArray(1)
-            val texs = IntArray(1)
-            val rbos = IntArray(1)
-            GLES30.glGenFramebuffers(1, fbos, 0)
-            GLES30.glGenTextures(1, texs, 0)
-            GLES30.glGenRenderbuffers(1, rbos, 0)
-            sceneFbo = fbos[0]
-            sceneColorTex = texs[0]
-            sceneDepthRbo = rbos[0]
-            if (sceneFbo == 0 || sceneColorTex == 0) {
+            val target = renderGraph.rtPool.acquireNamed(
+                name = "\$scene",
+                baseWidth = w,
+                baseHeight = h,
+                format = RtPool.RtFormat.RGBA8,
+                scaleFactor = 1.0f,
+                withDepth = true,
+                resourceOwner = renderGraph.resourceOwner
+            )
+            if (target.fboId == 0 || target.texId == 0) {
                 releaseSceneFbo()
                 return
             }
-            renderGraph.resourceOwner.trackFramebuffer(sceneFbo)
-            renderGraph.resourceOwner.trackTexture(sceneColorTex)
-            if (sceneDepthRbo != 0) {
-                renderGraph.resourceOwner.trackRenderbuffer(sceneDepthRbo)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fboId)
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                renderGraph.rtPool.releaseNamed("\$scene", renderGraph.resourceOwner)
+                sceneFbo = 0
+                sceneColorTex = 0
+                sceneDepthRbo = 0
+                sceneFboWidth = 0
+                sceneFboHeight = 0
+                return
             }
+            sceneFbo = target.fboId
+            sceneColorTex = target.texId
+            sceneDepthRbo = target.depthRboId
+            sceneFboWidth = target.width
+            sceneFboHeight = target.height
+        } catch (_: Throwable) {
+            releaseSceneFbo()
+        }
+    }
 
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sceneColorTex)
+    private fun releaseSceneFbo() {
+        if (sceneFbo != 0 || sceneColorTex != 0) {
+            renderGraph.rtPool.releaseNamed("\$scene", renderGraph.resourceOwner)
+        }
+        sceneFbo = 0
+        sceneColorTex = 0
+        sceneDepthRbo = 0
+        sceneFboWidth = 0
+        sceneFboHeight = 0
+    }
+
+    /**
+     * R2: creates the display-only Overlay target at the surface (native display) resolution.
+     * It has colour only; overlay nodes are screen-space and do not participate in depth.
+     */
+    private fun ensureOverlayFbo(width: Int, height: Int) {
+        if (!hasActiveGlContext()) return
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        if (overlayFbo != 0 && overlayColorTex != 0 &&
+            overlayFboWidth == w && overlayFboHeight == h
+        ) {
+            return
+        }
+        releaseOverlayFbo()
+        try {
+            val fbos = IntArray(1)
+            val texs = IntArray(1)
+            GLES30.glGenFramebuffers(1, fbos, 0)
+            GLES30.glGenTextures(1, texs, 0)
+            overlayFbo = fbos[0]
+            overlayColorTex = texs[0]
+            if (overlayFbo == 0 || overlayColorTex == 0) {
+                releaseOverlayFbo()
+                return
+            }
+            renderGraph.resourceOwner.trackFramebuffer(overlayFbo)
+            renderGraph.resourceOwner.trackTexture(overlayColorTex)
+
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, overlayColorTex)
             GLES30.glTexImage2D(
                 GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
                 w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
@@ -981,58 +1100,108 @@ class SingleSceneCompositionSurface(
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneFbo)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, overlayFbo)
             GLES30.glFramebufferTexture2D(
                 GLES30.GL_FRAMEBUFFER,
                 GLES30.GL_COLOR_ATTACHMENT0,
                 GLES30.GL_TEXTURE_2D,
-                sceneColorTex,
+                overlayColorTex,
                 0
             )
-            if (sceneDepthRbo != 0) {
-                GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, sceneDepthRbo)
-                GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GlDepthFormat.INTERNAL_FORMAT, w, h)
-                GLES30.glFramebufferRenderbuffer(
-                    GLES30.GL_FRAMEBUFFER,
-                    GLES30.GL_DEPTH_ATTACHMENT,
-                    GLES30.GL_RENDERBUFFER,
-                    sceneDepthRbo
-                )
-                GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, 0)
-            }
             val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
-                releaseSceneFbo()
+                releaseOverlayFbo()
                 return
             }
-            sceneFboWidth = w
-            sceneFboHeight = h
+            overlayFboWidth = w
+            overlayFboHeight = h
         } catch (_: Throwable) {
-            releaseSceneFbo()
+            releaseOverlayFbo()
         }
     }
 
-    private fun releaseSceneFbo() {
-        if (sceneFbo != 0) {
-            renderGraph.resourceOwner.queueDeleteFramebuffer(sceneFbo)
-            sceneFbo = 0
+    private fun releaseOverlayFbo() {
+        if (overlayFbo != 0) {
+            renderGraph.resourceOwner.queueDeleteFramebuffer(overlayFbo)
+            overlayFbo = 0
         }
-        if (sceneColorTex != 0) {
-            renderGraph.resourceOwner.queueDeleteTexture(sceneColorTex)
-            sceneColorTex = 0
+        if (overlayColorTex != 0) {
+            renderGraph.resourceOwner.queueDeleteTexture(overlayColorTex)
+            overlayColorTex = 0
         }
-        if (sceneDepthRbo != 0) {
-            if (hasActiveGlContext()) {
-                try {
-                    GLES30.glDeleteRenderbuffers(1, intArrayOf(sceneDepthRbo), 0)
-                } catch (_: Throwable) {
-                }
+        overlayFboWidth = 0
+        overlayFboHeight = 0
+    }
+
+    /** R1.2: 2D copy of the live camera frame, exposed to custom passes as `$camera`. */
+    private fun ensureCameraCopyFbo(width: Int, height: Int) {
+        if (!hasActiveGlContext()) return
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        if (cameraCopyFbo != 0 && cameraCopyTex != 0 &&
+            cameraCopyFboWidth == w && cameraCopyFboHeight == h
+        ) {
+            return
+        }
+        releaseCameraCopyFbo()
+        try {
+            val fbos = IntArray(1)
+            val texs = IntArray(1)
+            GLES30.glGenFramebuffers(1, fbos, 0)
+            GLES30.glGenTextures(1, texs, 0)
+            cameraCopyFbo = fbos[0]
+            cameraCopyTex = texs[0]
+            if (cameraCopyFbo == 0 || cameraCopyTex == 0) {
+                releaseCameraCopyFbo()
+                return
             }
-            sceneDepthRbo = 0
+            renderGraph.resourceOwner.trackFramebuffer(cameraCopyFbo)
+            renderGraph.resourceOwner.trackTexture(cameraCopyTex)
+
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraCopyTex)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+                w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+            )
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, cameraCopyFbo)
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER,
+                GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D,
+                cameraCopyTex,
+                0
+            )
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                releaseCameraCopyFbo()
+                return
+            }
+            cameraCopyFboWidth = w
+            cameraCopyFboHeight = h
+        } catch (_: Throwable) {
+            releaseCameraCopyFbo()
         }
-        sceneFboWidth = 0
-        sceneFboHeight = 0
+    }
+
+    private fun releaseCameraCopyFbo() {
+        if (cameraCopyFbo != 0) {
+            renderGraph.resourceOwner.queueDeleteFramebuffer(cameraCopyFbo)
+            cameraCopyFbo = 0
+        }
+        if (cameraCopyTex != 0) {
+            renderGraph.resourceOwner.queueDeleteTexture(cameraCopyTex)
+            cameraCopyTex = 0
+        }
+        cameraCopyFboWidth = 0
+        cameraCopyFboHeight = 0
     }
 
     override fun onInitSurfaceGlResources(isContextRecovery: Boolean) {
@@ -1045,6 +1214,14 @@ class SingleSceneCompositionSurface(
             sceneDepthRbo = 0
             sceneFboWidth = 0
             sceneFboHeight = 0
+            overlayFbo = 0
+            overlayColorTex = 0
+            overlayFboWidth = 0
+            overlayFboHeight = 0
+            cameraCopyFbo = 0
+            cameraCopyTex = 0
+            cameraCopyFboWidth = 0
+            cameraCopyFboHeight = 0
             bgProgram2D = 0
             bgProgramOes = 0
             bgQuadVao = 0
@@ -1114,16 +1291,57 @@ class SingleSceneCompositionSurface(
 
         if (!hasActiveGlContext()) return
         ensureSceneFbo(surfaceWidth, surfaceHeight)
+        ensureCameraCopyFbo(surfaceWidth, surfaceHeight)
+
+        // R1.2: render the camera into a sampleable 2D copy first. `$camera` custom-pass reads
+        // use this texture; the scene target then receives a 1:1 copy so Path B output is unchanged.
+        if (cameraCopyFbo != 0) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, cameraCopyFbo)
+            GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+            GLES30.glColorMask(true, true, true, true)
+            GLES30.glClearColor(0f, 0f, 0f, 1f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            renderCameraBackgroundToCurrentFbo()
+        }
+
         if (sceneFbo != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneFbo)
             GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+            GLES30.glColorMask(true, true, true, true)
+            GLES30.glClearColor(0f, 0f, 0f, 1f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            if (cameraCopyTex != 0) {
+                drawCameraCopyToCurrentFbo()
+            } else {
+                renderCameraBackgroundToCurrentFbo()
+            }
         }
+    }
 
-        GLES30.glColorMask(true, true, true, true)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-
-        renderCameraBackgroundToCurrentFbo()
+    /** R1.2: copies the 2D camera sample target into the currently bound scene target. */
+    private fun drawCameraCopyToCurrentFbo() {
+        if (!hasActiveGlContext() || cameraCopyTex == 0 ||
+            bgProgram2D == 0 || bgQuadVao == 0
+        ) {
+            return
+        }
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glUseProgram(bgProgram2D)
+        GLES30.glUniformMatrix4fv(
+            GLES30.glGetUniformLocation(bgProgram2D, "uTexMatrix"), 1, false, identityMatrix16, 0
+        )
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(bgProgram2D, "uMirrorX"), 0)
+        // FBO textures have bottom-left origin; no Y flip.
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(bgProgram2D, "uIsExternalOes"), 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraCopyTex)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(bgProgram2D, "uCameraTex"), 0)
+        GLES30.glBindVertexArray(bgQuadVao)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
     }
 
     /**
@@ -1161,6 +1379,29 @@ class SingleSceneCompositionSurface(
     }
 
     override fun onAfterRenderGraph(effect: CompiledEffect?, faceState: FaceState) {
+        // R2: render overlay nodes into the display-only target after the capture/Live scene pass.
+        var overlayReady = false
+        if (hasActiveGlContext() && effect != null && effect.nodes.any { it.type == "overlay" }) {
+            ensureOverlayFbo(surfaceWidth, surfaceHeight)
+            if (overlayFbo != 0) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, overlayFbo)
+                GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+                GLES30.glColorMask(true, true, true, true)
+                GLES30.glClearColor(0f, 0f, 0f, 0f)
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                renderGraph.renderOverlayOnly(
+                    effect = effect,
+                    faceState = faceState,
+                    evaluator = sceneEvaluator,
+                    viewportWidth = surfaceWidth,
+                    viewportHeight = surfaceHeight
+                )
+                overlayReady = true
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+            }
+        }
+
         if (hasActiveGlContext() && sceneFbo != 0 && sceneColorTex != 0 && bgProgram2D != 0 && bgQuadVao != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
@@ -1195,6 +1436,10 @@ class SingleSceneCompositionSurface(
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
                 GLES30.glBindVertexArray(0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+
+                if (overlayReady) {
+                    drawOverlayTextureToCurrentFbo()
+                }
             }
         }
 
@@ -1235,9 +1480,39 @@ class SingleSceneCompositionSurface(
         }
     }
 
+    /**
+     * R2: composites the premultiplied Overlay target over the already-presented scene on FBO 0.
+     * The scene/Capture target never receives these pixels.
+     */
+    private fun drawOverlayTextureToCurrentFbo() {
+        if (!hasActiveGlContext() || bgProgram2D == 0 || bgQuadVao == 0 || overlayColorTex == 0) return
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glUseProgram(bgProgram2D)
+        GLES30.glUniformMatrix4fv(
+            GLES30.glGetUniformLocation(bgProgram2D, "uTexMatrix"), 1, false, identityMatrix16, 0
+        )
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(bgProgram2D, "uMirrorX"), 0)
+        // Overlay FBO textures use bottom-left origin, so no Y flip.
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(bgProgram2D, "uIsExternalOes"), 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, overlayColorTex)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(bgProgram2D, "uCameraTex"), 0)
+        GLES30.glBindVertexArray(bgQuadVao)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glDisable(GLES30.GL_BLEND)
+    }
+
     override fun onReleaseSurfaceGlResources() {
         cameraInputSurface?.detachFromGlContext()
         releaseSceneFbo()
+        releaseOverlayFbo()
+        releaseCameraCopyFbo()
         if (bgQuadVao != 0) {
             renderGraph.resourceOwner.queueDeleteVao(bgQuadVao)
             bgQuadVao = 0

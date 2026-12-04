@@ -768,6 +768,9 @@ object Compiler {
                     baseVisible = n.optBoolean("visible", true),
                     baseOpacity = n.optDouble("opacity", 1.0).toFloat(),
                     renderOrder = n.optInt("renderOrder", i),
+                    layer = n.optString("layer", com.example.engine.render.CompiledRenderResources.DEFAULT_LAYER)
+                        .trim()
+                        .ifEmpty { com.example.engine.render.CompiledRenderResources.DEFAULT_LAYER },
                     spriteAssetId = n.optString("asset", null)?.takeIf { it.isNotBlank() },
                     spriteWidthFW = wFw,
                     spriteHeightFW = hFw,
@@ -907,6 +910,9 @@ object Compiler {
         val maskDefs = com.example.engine.render.RegionMaskPass.compileMasksFromJson(
             masksObj = adapted.optJSONObject("masks")
         )
+        // R1.1: compile the optional Camera / Layer / Render-Target graph. Absence reproduces the
+        // implicit pre-R1 contract exactly.
+        val renderResources = RenderResourcesCompiler.compile(adapted)
         val propertySlots = PropertySlots(nodesList.size)
         val staticParamDefaults = HashMap<String, Float>()
         for (pNode in passGraph.passes) {
@@ -1436,7 +1442,8 @@ object Compiler {
             requiresIris = requiresIris,
             requestedBlendshapes = requestedBlendshapes,
             photoPolicy = photoPolicy,
-            lifecyclePolicy = lifecyclePolicy
+            lifecyclePolicy = lifecyclePolicy,
+            renderResources = renderResources
         )
     }
 

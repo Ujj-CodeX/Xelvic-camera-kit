@@ -97,8 +97,8 @@ def render(contract: list[tuple[str, str]], packages: list[dict]) -> str:
     out.append("")
     out.append(
         "This baseline records the **current implicit resource contract**: one perspective camera, "
-        "the `default` layer, and the `$scene` target. It does not yet contain `cameras[]`, "
-        "`renderTargets[]` or `layers[]`; those are R1 schema work. See "
+        "the `default` layer, and the `$scene` target. It does not yet contain a `renderGraph` "
+        "block; that is R1 schema work. See "
         "[`category8_r0_contract_lock.md`](category8_r0_contract_lock.md)."
     )
     out.append("")

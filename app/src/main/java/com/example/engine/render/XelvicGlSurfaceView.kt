@@ -977,7 +977,10 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                     viewportWidth = width,
                     viewportHeight = height,
                     governor = governor,
-                    frameContext = snapshotFrameCtx
+                    frameContext = snapshotFrameCtx,
+                    // R1.2: the snapshot FBO is the explicit `$scene` resource for this render.
+                    sceneFboId = fbos[0],
+                    sceneColorTexId = texs[0]
                 )
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
                 GLES30.glFinish()

@@ -366,8 +366,8 @@ class Phase0ContractLockUnitTest {
             "Reference-package behaviour drifted from the committed Phase 0 baseline " +
                 "(${file.path}). If the change is intended, regenerate the baseline and the " +
                 "docs/phase0_reference_baseline.md table.",
-            file.readText().trim(),
-            generated.trim()
+            file.readText().replace("\r\n", "\n").trim(),
+            generated.replace("\r\n", "\n").trim()
         )
     }
 

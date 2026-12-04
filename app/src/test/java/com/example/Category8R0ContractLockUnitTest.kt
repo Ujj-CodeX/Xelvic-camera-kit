@@ -524,8 +524,8 @@ class Category8R0ContractLockUnitTest {
             "Compiled render contract drifted from the committed Category 8 R0 baseline " +
                 "(${file.path}). If the change is intended, regenerate the baseline and " +
                 "docs/category8_r0_render_baseline.md.",
-            file.readText().trim(),
-            generated.trim()
+            file.readText().replace("\r\n", "\n").trim(),
+            generated.replace("\r\n", "\n").trim()
         )
     }
 

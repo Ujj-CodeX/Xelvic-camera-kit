@@ -11,11 +11,20 @@
 
 > **Reference caveat:** Snap's public documentation describes the Camera/Render Target *contract*, not LensCore's internal pass graph. This audit measures documented-capability parity, not internal architectural identity. That distinction is also made in `docs/categories/Xelvic SDK — Engineering Audit.txt:95`.
 
-> **Implementation status (2026-12-03):** **R0 (Contract Lock) implementation is in place.** See
-> [`category8_r0_contract_lock.md`](category8_r0_contract_lock.md) for the resource contracts and
-> the R1 migration map, and [`category8_r0_render_baseline.md`](category8_r0_render_baseline.md)
-> for the compiled-render baseline. R0 added documentation and baseline tests only; no rendering
-> behaviour changed and R1 has not started.
+> **Implementation status (2026-12-04):** **R0 and R1.1 complete; R2.1 implemented.**
+> R0: [`category8_r0_contract_lock.md`](category8_r0_contract_lock.md) and
+> [`category8_r0_render_baseline.md`](category8_r0_render_baseline.md).
+> R1.1: [`category8_r1_render_resources.md`](category8_r1_render_resources.md) adds the compiled
+> `renderGraph` Camera/Layer/Render-Target model, fail-closed validation, layer selection and
+> camera near/far.
+> R2.1: [`category8_r2_live_capture_overlay.md`](category8_r2_live_capture_overlay.md) separates
+> display-only overlay content from the Capture/Live scene; still capture excludes overlay.
+> R1.2a: [`category8_r1_2_resource_binding.md`](category8_r1_2_resource_binding.md) makes `$scene`
+> pool-owned (RGBA8+D24) and resolves `$camera`/`$scene`/`$rt` explicitly for custom passes.
+> R1.2b: [`category8_r1_2b_multi_camera.md`](category8_r1_2b_multi_camera.md) executes one scene
+> camera plus named-RT cameras with `$rt` → `$scene` chaining.
+> Capture resolution (R2.2), orthographic cameras, per-camera post/overlay, MSAA/TAA and
+> sampleable depth remain future phases and are rejected by the validator until then.
 
 ---
 

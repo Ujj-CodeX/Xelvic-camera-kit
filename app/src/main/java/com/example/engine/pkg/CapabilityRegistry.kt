@@ -81,6 +81,14 @@ object CapabilityRegistry {
         // Phase 6: shared-effect multi-face instancing (one selected effect, per-face runtime).
         // Per-face effect selection is intentionally not advertised.
         "runtime.multiFace@1",
+        // Category 8 R1.1: render layers and a single camera. Multi-camera execution, camera
+        // target binding, Live/Capture/Overlay splits and MSAA/TAA are deliberately NOT advertised
+        // until their phases land.
+        "render.layers@1",
+        "render.camera@1",
+        // R1.2b: one scene camera + named-RT cameras with RT chaining. Orthographic cameras and
+        // per-camera post/overlay remain unadvertised.
+        "render.multiCamera@1",
         "runtime.faceIndex@1",
         "behavior.clip@1",
         "behavior.map@1",

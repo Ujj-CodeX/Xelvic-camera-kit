@@ -60,6 +60,23 @@ Ownership rules:
   attachment, so no contract may require binding it as one.
 - `$output` is write-only. A pass may not read it in the same graph.
 
+**Schema placement (R1 refinement, decision D13).** The resource tables live under one optional
+top-level `renderGraph` object:
+
+```json
+"renderGraph": {
+  "layers": ["default", "ui"],
+  "renderTargets": [ ... ],
+  "cameras": [ ... ],
+  "scene": { "live": "$scene", "capture": "$scene", "overlay": "$scene" }
+}
+```
+
+R0 originally proposed separate top-level `layers`/`renderTargets`/`cameras`. That collides with the
+legacy top-level `layers` LOD metadata already used by `furry_glasses_filter` and
+`heart_mood_filter` (`xelvic-filter-rnd`/`xfilter-face-3d/1`), so R1 groups the new contract under
+`renderGraph`.
+
 ### 2.2 Camera contract
 
 | Field | Type / allowed values | Default | Current R0 status |
@@ -95,7 +112,7 @@ Semantics:
 | Field | Type | Default | Current R0 status |
 |---|---|---|---|
 | `name` | unique string | `"default"` | Implicit; all nodes effectively on `default` |
-| node `layer` | layer name | `"default"` | Not parsed; legacy `layer`/`layers` fields are accepted but ignored by the renderer |
+| node `layer` | layer name | `"default"` | Parsed by R1.1; top-level `layer`/`layers` remain legacy adapter input |
 
 Rules:
 
@@ -220,7 +237,7 @@ R2 introduces the split. R0 only records that `Overlay` is not a layer and not a
 
 | # | Invariant | Enforced by |
 |---|---|---|
-| I1 | Absent `cameras`/`renderTargets`/`layers` reproduce the R0 implicit contract exactly | R1 baseline test |
+| I1 | Absent `renderGraph` reproduces the R0 implicit contract exactly | R1 baseline test |
 | I2 | A pass writes exactly one target | R1 validator |
 | I3 | Reads resolve before writes; no read/write aliasing | R1 validator |
 | I4 | `$camera` is a sample source, never an FBO attachment | R1 renderer |
@@ -322,8 +339,8 @@ The capture procedure and storage location are an R1 release task; R0 locks the 
 
 | Order | File / type | Required R1 change | Why / risk |
 |---:|---|---|---|
-| 1 | `scene/CompiledEffect.kt` | Add compiled render-resource fields (`cameras`, `renderTargets`, `layers`, `sceneTargets`) with defaults that reproduce §3 | No behaviour change until the renderer consumes them |
-| 2 | `pkg/Compiler.kt`, `pkg/LegacyAdapters.kt` | Parse the optional blocks; map legacy `layer`/`layers`/`renderPlan` into the new model; default to one implicit camera/layer/target | Legacy fields are already allowed but ignored (`PackageValidator.kt:58-64`) |
+| 1 | `scene/CompiledEffect.kt`, `render/RenderResources.kt` | Add the compiled `renderGraph` model (`layers`, `renderTargets`, `cameras`, `scene`) with defaults that reproduce §3 | No behaviour change until the renderer consumes them |
+| 2 | `pkg/Compiler.kt`, `pkg/RenderResourcesCompiler.kt`, `pkg/LegacyAdapters.kt` | Parse the optional `renderGraph` block; default to one implicit camera/layer/target | Legacy `layer`/`layers` fields remain adapter input |
 | 3 | `pkg/PackageValidator.kt`, `pkg/CapabilityRegistry.kt` | Fail-closed validation: unknown refs/fields/formats/scales, cycles, RT count/byte budgets; advertise only implemented capabilities | New schema must not loosen the existing strict-field gate (`PackageValidator.kt:49-55`) |
 | 4 | `render/RtPool.kt` | Depth-texture option, format enum extension, budget accounting, scene-target ownership | `withDepth` exists but no call site uses it; depth is an RBO only |
 | 5 | `render/PassGraph.kt` | Keep canonical ids/templates; add default camera/target binding metadata; define `CAMERA_FRAME`/`FINAL_OUTPUT` ownership | `CAMERA_FRAME` is a no-op today; moving it changes clear/order semantics |
@@ -347,7 +364,7 @@ The capture procedure and storage location are an R1 release task; R0 locks the 
 
 ### 5.3 Compatibility rules R1 must honour
 
-- Absent `cameras`/`renderTargets`/`layers` → the §3 implicit contract, output-identical.
+- Absent `renderGraph` → the §3 implicit contract, output-identical.
 - Existing pass ids, stage kinds, templates and canonical order do not change.
 - Path A, Path B, video and still photo remain semantically identical.
 - `$camera` is never bound as an FBO attachment.
@@ -386,6 +403,7 @@ The capture procedure and storage location are an R1 release task; R0 locks the 
 | D10 | Node layer defaults to `default`; absent camera layers means `["default"]` | Backward-compatible |
 | D11 | RT and pass scale clamp to `[0.125, 1.0]` | Matches existing `PassGraph`/`RtPool` behaviour |
 | D12 | R0 adds no schema fields; the contract is documentation until R1 | Audit-only phase |
+| D13 | R1 hosts the resource tables under a single top-level `renderGraph` object, not top-level `layers`/`renderTargets`/`cameras` | Top-level `layers` already carries legacy LOD metadata in `xelvic-filter-rnd`/`xfilter-face-3d/1` manifests (`furry_glasses_filter`, `heart_mood_filter`); a single block avoids the collision and keeps strict-field validation |
 
 ---
 
@@ -425,6 +443,10 @@ test-only corrections. The corrected class passes **9/9** (`BUILD SUCCESSFUL`).
 | Focused Category 8 R0 (second run) | 9 tests, 1 failed (JVM GL-handle assumption), 8 passed |
 | Focused Category 8 R0 (after fixes) | **9/9 passed — BUILD SUCCESSFUL** |
 | Full JVM suite | Not yet run in this R0 record |
+
+During the first combined R0+R1 run, this class failed only because the committed baseline `.txt`
+had CRLF line endings while the generated string used LF. The comparison now normalizes both sides
+to LF; the baseline content is unchanged.
 
 ---
 

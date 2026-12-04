@@ -1,5 +1,6 @@
 package com.example.engine.scene
 
+import com.example.engine.render.CompiledRenderResources
 import com.example.engine.render.PassGraph
 import com.example.engine.render.RegionMaskPass
 
@@ -32,7 +33,12 @@ data class CompiledEffect(
     val requiresIris: Boolean = false,
     val requestedBlendshapes: Set<String> = emptySet(),
     val photoPolicy: CompiledPhotoPolicy = CompiledPhotoPolicy(),
-    val lifecyclePolicy: CompiledLifecyclePolicy = CompiledLifecyclePolicy()
+    val lifecyclePolicy: CompiledLifecyclePolicy = CompiledLifecyclePolicy(),
+    /**
+     * Category 8 R1.1 compiled Camera / Layer / Render-Target model. Defaults to the implicit
+     * pre-R1 contract (one perspective camera, `default` layer, `$scene` target).
+     */
+    val renderResources: CompiledRenderResources = CompiledRenderResources.defaultImplicit()
 ) {
     fun reset() {
         propertySlots.reset()
@@ -142,7 +148,12 @@ data class CompiledNode(
     /** Multiplier applied to expression-driven attenuation (jaw/eye) for the external mesh. */
     val faceMeshExpressionMultiplier: Float = 1f,
     // ---- Phase 5: glTF morph targets driven by signals ----
-    val morphBindings: List<MorphBinding> = emptyList()
+    val morphBindings: List<MorphBinding> = emptyList(),
+    /**
+     * Category 8 R1.1 render layer. Cameras with an explicit `renderGraph` select nodes by layer;
+     * the default keeps every existing package on the implicit `default` layer.
+     */
+    val layer: String = CompiledRenderResources.DEFAULT_LAYER
 ) {
     companion object {
         const val ROTATION_FOLLOW_FULL = "full"

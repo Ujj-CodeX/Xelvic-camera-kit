@@ -104,6 +104,11 @@ class RenderGraph {
     val lastRenderedNodeIds: List<String>
         get() = renderedNodeIdsScratch
 
+    // R1.2b: non-scene camera prepass telemetry.
+    private val prepassRenderedNodeIdsScratch = ArrayList<String>(MAX_SCENE_NODES)
+    val lastPrepassRenderedNodeIds: List<String>
+        get() = prepassRenderedNodeIdsScratch
+
     var lastFrameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT
         private set
 
@@ -332,9 +337,26 @@ class RenderGraph {
         governor: PerformanceGovernor? = null,
         frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT,
         tierConfig: TierPolicy.EffectiveTierConfig? = null,
-        additionalInstances: List<FaceRenderInstance> = emptyList()
+        additionalInstances: List<FaceRenderInstance> = emptyList(),
+        /**
+         * R2: when false, the `OVERLAY_NODES` stage is recorded but draws nothing. The composition
+         * surface renders those nodes into a separate display-only Overlay target instead.
+         */
+        renderOverlayNodes: Boolean = true,
+        /**
+         * R1.2 explicit resource binding. `sceneFboId`/`sceneColorTexId` identify the scene target;
+         * `cameraColorTextureId` is the sampleable 2D camera copy used by `$camera` reads. Zero
+         * means "not provided" and declared reads that need them fail closed on GL.
+         */
+        sceneFboId: Int = 0,
+        sceneColorTexId: Int = 0,
+        cameraColorTextureId: Int = 0,
+        cameraColorTextureIsExternalOes: Boolean = false
     ) {
         resourceOwner.bindGlThread()
+        if (sceneFboId != 0) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneFboId)
+        }
         this.viewportWidth = viewportWidth.coerceAtLeast(1)
         this.viewportHeight = viewportHeight.coerceAtLeast(1)
         this.lastFrameContext = frameContext
@@ -347,6 +369,7 @@ class RenderGraph {
         skippedPassNodeIdsScratch.clear()
         executedPassRecordsScratch.clear()
         renderedNodeIdsScratch.clear()
+        prepassRenderedNodeIdsScratch.clear()
         lastRenderedCameraPixelCount = 0
         lastRenderedOccluderCount = 0
         lastRenderedOpaqueCount = 0
@@ -368,6 +391,7 @@ class RenderGraph {
                 val n = effect.nodes[i]
                 if (i < evaluator.isNodeVisible.size &&
                     evaluator.isNodeVisible[i] &&
+                    isNodeOnActiveCameraLayer(n, effect) &&
                     (n.type == "post" || n.type == "overlay")
                 ) {
                     hasVisibleGlobalPostOrOverlay = true
@@ -395,11 +419,25 @@ class RenderGraph {
         val aspect = this.viewportWidth.toFloat() / this.viewportHeight.toFloat().coerceAtLeast(1f)
         val fovYViewDeg = projectionFaceState.projectionParams.visibleViewFovYDeg(aspect)
         lastUsedFovYViewDeg = fovYViewDeg
+        // R1.1: an explicit renderGraph camera owns near/far. The implicit camera keeps the
+        // per-face projection range so pre-R1 packages are byte-identical.
+        val activeCamera = effect.renderResources.sceneCamera
+        val usesExplicitCamera = !activeCamera.isImplicit
+        val projectionNear = if (usesExplicitCamera) {
+            activeCamera.near
+        } else {
+            projectionFaceState.projectionParams.near
+        }
+        val projectionFar = if (usesExplicitCamera) {
+            activeCamera.far
+        } else {
+            projectionFaceState.projectionParams.far
+        }
         FacePoseAdapter.createCameraProjection(
             fovYDeg = fovYViewDeg,
             aspectRatio = aspect,
-            near = projectionFaceState.projectionParams.near,
-            far = projectionFaceState.projectionParams.far,
+            near = projectionNear,
+            far = projectionFar,
             frontFacing = projectionFaceState.isFrontCamera,
             out = viewProjectionMatrix
         )
@@ -422,6 +460,33 @@ class RenderGraph {
         val govLatSegments = governor?.occluderLatSegments ?: 16
         val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
 
+        // R1.2b: non-scene cameras render their layer content into declared named RTs before the
+        // scene camera pass. A later custom pass on the scene camera can read those RTs.
+        val nonSceneCameras = effect.renderResources.nonSceneCameras
+        if (isFaceTracked && nonSceneCameras.isNotEmpty()) {
+            val savedVp = viewProjectionMatrix.copyOf()
+            val savedW = viewportWidth
+            val savedH = viewportHeight
+            for (camera in nonSceneCameras) {
+                renderCameraContent(
+                    camera = camera,
+                    effect = effect,
+                    faceState = faceState,
+                    evaluator = evaluator,
+                    tierOverride = tierOverride,
+                    tierTexMaxSize = tierTexMaxSize
+                )
+            }
+            System.arraycopy(savedVp, 0, viewProjectionMatrix, 0, 16)
+            this.viewportWidth = savedW
+            this.viewportHeight = savedH
+            GLES30.glBindFramebuffer(
+                GLES30.GL_FRAMEBUFFER,
+                if (sceneFboId != 0) sceneFboId else 0
+            )
+            GLES30.glViewport(0, 0, savedW, savedH)
+        }
+
         // Partition visible renderable nodes into camera-pixel, opaque, transparent (alpha lenses/props), post, and overlay arrays
         var cameraPixelCount = 0
         var opaqueCount = 0
@@ -432,6 +497,7 @@ class RenderGraph {
             val node = nodes[i]
             if (!evaluator.isNodeVisible[i]) continue
             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
             when (node.type) {
                 "occluder", "group" -> Unit
@@ -693,6 +759,7 @@ class RenderGraph {
                         val node = nodes[i]
                         if (node.type == "occluder" && evaluator.isNodeVisible[i]) {
                             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+                            if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
                             val worldOffset = i * 16
                             Matrix.multiplyMM(nodeMvp, 0, viewProjectionMatrix, 0, evaluator.worldMatrices, worldOffset)
@@ -830,26 +897,30 @@ class RenderGraph {
                 }
                 PassStageKind.OVERLAY_NODES -> {
                     passOrderScratch.add(RenderPass.OVERLAY_NODES)
-                    for (a in 1 until overlayCount) {
-                        val keyIdx = overlayIndices[a]
-                        val keyOrder = nodes[keyIdx].renderOrder
-                        var b = a - 1
-                        while (b >= 0) {
-                            val cmpIdx = overlayIndices[b]
-                            if (nodes[cmpIdx].renderOrder <= keyOrder) break
-                            overlayIndices[b + 1] = cmpIdx
-                            b--
+                    if (renderOverlayNodes) {
+                        for (a in 1 until overlayCount) {
+                            val keyIdx = overlayIndices[a]
+                            val keyOrder = nodes[keyIdx].renderOrder
+                            var b = a - 1
+                            while (b >= 0) {
+                                val cmpIdx = overlayIndices[b]
+                                if (nodes[cmpIdx].renderOrder <= keyOrder) break
+                                overlayIndices[b + 1] = cmpIdx
+                                b--
+                            }
+                            overlayIndices[b + 1] = keyIdx
                         }
-                        overlayIndices[b + 1] = keyIdx
+                        for (k in 0 until overlayCount) {
+                            val idx = overlayIndices[k]
+                            renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+                            renderedNodeIdsScratch.add(nodes[idx].id)
+                        }
+                        // Overlay nodes are screen-space (`SpriteRenderer.renderOverlay` ignores the
+                        // face MVP/anchor), so they are a single full-frame pass, not per face.
+                        lastRenderedOverlayCount = overlayCount
+                    } else {
+                        lastRenderedOverlayCount = 0
                     }
-                    for (k in 0 until overlayCount) {
-                        val idx = overlayIndices[k]
-                        renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
-                        renderedNodeIdsScratch.add(nodes[idx].id)
-                    }
-                    // Overlay nodes are screen-space (`SpriteRenderer.renderOverlay` ignores the
-                    // face MVP/anchor), so they are a single full-frame pass, not per face.
-                    lastRenderedOverlayCount = overlayCount
                 }
                 PassStageKind.FINAL_OUTPUT -> {
                     passOrderScratch.add(RenderPass.FINAL_OUTPUT)
@@ -868,7 +939,11 @@ class RenderGraph {
                         regionMask = regionMask,
                         rtPool = rtPool,
                         textures = textures,
-                        frameContext = frameContext
+                        frameContext = frameContext,
+                        cameraColorTextureId = cameraColorTextureId,
+                        cameraColorTextureIsExternalOes = cameraColorTextureIsExternalOes,
+                        sceneColorTexId = sceneColorTexId,
+                        sceneFboId = sceneFboId
                     )
                     if (executedCustom) {
                         lastRenderedPostCount = post.lastExecutedPasses.size
@@ -895,6 +970,247 @@ class RenderGraph {
 
         // Return temporary frame targets to the pool without freeing GL allocations
         rtPool.endFrame()
+    }
+
+    /**
+     * R2: renders only the `OVERLAY_NODES` stage into the caller-bound display-only Overlay target.
+     *
+     * Called after [render] with `renderOverlayNodes = false` for the capture/Live scene target, so
+     * overlay content never reaches the recorded Capture target. The caller binds and clears the
+     * Overlay FBO and sets its viewport; this method appends rendered ids to [lastRenderedNodeIds]
+     * and updates [lastRenderedOverlayCount] without disturbing the main-pass counters.
+     */
+    fun renderOverlayOnly(
+        effect: CompiledEffect,
+        faceState: FaceState,
+        evaluator: SceneEvaluator,
+        viewportWidth: Int = this.viewportWidth,
+        viewportHeight: Int = this.viewportHeight,
+        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        governor: PerformanceGovernor? = null
+    ): Int {
+        resourceOwner.bindGlThread()
+        this.viewportWidth = viewportWidth.coerceAtLeast(1)
+        this.viewportHeight = viewportHeight.coerceAtLeast(1)
+
+        val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
+            ?: TierPolicy.applyEffectiveTier(
+                effect = effect,
+                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                governorMaxTextureSize = 1024
+            )
+        val tierOverride = effect.tierOverrides[effectiveTier.tierId]
+        val tierTexMaxSize = effectiveTier.textureMaxSize
+
+        val nodes = effect.nodes
+        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        var count = 0
+        for (i in 0 until nodeCount) {
+            val node = nodes[i]
+            if (node.type != "overlay") continue
+            if (i >= evaluator.isNodeVisible.size || !evaluator.isNodeVisible[i]) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!isNodeOnActiveCameraLayer(node, effect)) continue
+            overlayIndices[count++] = i
+        }
+        if (count == 0) {
+            lastRenderedOverlayCount = 0
+            return 0
+        }
+
+        // Overlay nodes are a single screen-space pass; order by renderOrder.
+        for (a in 1 until count) {
+            val keyIdx = overlayIndices[a]
+            val keyOrder = nodes[keyIdx].renderOrder
+            var b = a - 1
+            while (b >= 0) {
+                val cmpIdx = overlayIndices[b]
+                if (nodes[cmpIdx].renderOrder <= keyOrder) break
+                overlayIndices[b + 1] = cmpIdx
+                b--
+            }
+            overlayIndices[b + 1] = keyIdx
+        }
+        for (k in 0 until count) {
+            val idx = overlayIndices[k]
+            renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+            renderedNodeIdsScratch.add(nodes[idx].id)
+        }
+        lastRenderedOverlayCount = count
+        return count
+    }
+
+    /**
+     * R1.2b: renders one non-scene camera's layer content into its declared named RT. Only
+     * camera-pixel, occluder, opaque and transparent stages run here; post/overlay/final and
+     * custom passes stay on the scene camera so they execute once and can read these RTs.
+     */
+    private fun renderCameraContent(
+        camera: CompiledCamera,
+        effect: CompiledEffect,
+        faceState: FaceState,
+        evaluator: SceneEvaluator,
+        tierOverride: TierOverride?,
+        tierTexMaxSize: Int
+    ) {
+        val normalized = camera.targetId.removePrefix("\$rt:")
+        val declared = effect.renderResources.renderTargets[normalized]
+        val target = rtPool.acquireNamed(
+            name = "\$rt:$normalized",
+            baseWidth = viewportWidth,
+            baseHeight = viewportHeight,
+            format = RtPool.RtFormat.RGBA8,
+            scaleFactor = declared?.resolutionScale ?: 1.0f,
+            withDepth = declared == null || declared.depthBuffer != DepthBufferMode.FORCE_OFF,
+            resourceOwner = resourceOwner
+        )
+        if (target.fboId == 0 || target.width <= 0 || target.height <= 0) return
+        val tw = target.width
+        val th = target.height
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fboId)
+        GLES30.glViewport(0, 0, tw, th)
+        GLES30.glColorMask(true, true, true, true)
+        when (declared?.clearColor ?: ClearColorMode.NONE) {
+            ClearColorMode.COLOR -> {
+                val c = declared?.clearColorValue ?: floatArrayOf(0f, 0f, 0f, 1f)
+                GLES30.glClearColor(c[0], c[1], c[2], c[3])
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            }
+            ClearColorMode.NONE -> Unit
+            else -> {
+                GLES30.glClearColor(0f, 0f, 0f, 0f)
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            }
+        }
+        if (camera.clearDepth && (declared == null || declared.depthBuffer != DepthBufferMode.FORCE_OFF)) {
+            GLES30.glDepthMask(true)
+            GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+        }
+
+        this.viewportWidth = tw
+        this.viewportHeight = th
+        val aspect = tw.toFloat() / th.toFloat().coerceAtLeast(1f)
+        val fov = faceState.projectionParams.visibleViewFovYDeg(aspect)
+        FacePoseAdapter.createCameraProjection(
+            fovYDeg = fov,
+            aspectRatio = aspect,
+            near = camera.near,
+            far = camera.far,
+            frontFacing = faceState.isFrontCamera,
+            out = viewProjectionMatrix
+        )
+
+        val nodes = effect.nodes
+        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        var cameraPixelCount = 0
+        var opaqueCount = 0
+        var transparentCount = 0
+        for (i in 0 until nodeCount) {
+            val node = nodes[i]
+            if (!evaluator.isNodeVisible[i]) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (node.layer !in camera.layers) continue
+            when (node.type) {
+                "faceMesh", "eyeColor", "recolor" -> cameraPixelIndices[cameraPixelCount++] = i
+                "occluder", "post", "overlay", "group" -> Unit
+                else -> {
+                    val mat = ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
+                    if (mat?.blend == "opaque") {
+                        opaqueIndices[opaqueCount++] = i
+                    } else {
+                        transparentIndices[transparentCount++] = i
+                    }
+                }
+            }
+        }
+
+        if (cameraPixelCount > 0) {
+            regionMask.renderRegionsToHalfResFbo(
+                faceState = faceState,
+                viewportWidth = tw,
+                viewportHeight = th,
+                resourceOwner = resourceOwner
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fboId)
+            GLES30.glViewport(0, 0, tw, th)
+            for (k in 0 until cameraPixelCount) {
+                val idx = cameraPixelIndices[k]
+                renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+                prepassRenderedNodeIdsScratch.add(nodes[idx].id)
+            }
+        }
+
+        occluder.beginPass(frontFacing = faceState.isFrontCamera)
+        for (i in 0 until nodeCount) {
+            val node = nodes[i]
+            if (node.type != "occluder" || !evaluator.isNodeVisible[i]) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (node.layer !in camera.layers) continue
+            val worldOffset = i * 16
+            Matrix.multiplyMM(
+                nodeMvp, 0, viewProjectionMatrix, 0, evaluator.worldMatrices, worldOffset
+            )
+            val nodeLatSegs = node.occluderSegments?.getOrNull(0) ?: 16
+            when (node.occluderShape) {
+                "ellipsoid" -> occluder.renderEllipsoid(
+                    nodeMvp, materials.programOccluder, nodeLatSegs
+                )
+                "faceMesh" -> occluder.renderFaceMesh(
+                    faceState = faceState,
+                    viewProjectionMatrix = viewProjectionMatrix,
+                    program = materials.programOccluder,
+                    pushBackFW = node.pushBackFW,
+                    viewportAspect = aspect
+                )
+                "box", "noseBridge" -> occluder.renderBox(nodeMvp, materials.programOccluder)
+                "customMesh" -> {
+                    val customAsset = node.modelAssetId?.let { effect.assets[it] }
+                    if (customAsset != null) {
+                        occluder.renderCustomMesh(
+                            assetPath = customAsset.localPath,
+                            mvpMatrix = nodeMvp,
+                            program = materials.programOccluder,
+                            resourceOwner = resourceOwner
+                        )
+                    }
+                }
+                else -> occluder.renderEllipsoid(
+                    nodeMvp, materials.programOccluder, nodeLatSegs
+                )
+            }
+            prepassRenderedNodeIdsScratch.add(node.id)
+        }
+        occluder.endPass()
+
+        for (k in 0 until opaqueCount) {
+            val idx = opaqueIndices[k]
+            renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+            prepassRenderedNodeIdsScratch.add(nodes[idx].id)
+        }
+
+        for (a in 1 until transparentCount) {
+            val keyIdx = transparentIndices[a]
+            val keyOrder = nodes[keyIdx].renderOrder
+            val keyZ = evaluator.worldMatrices[keyIdx * 16 + 14]
+            var b = a - 1
+            while (b >= 0) {
+                val cmpIdx = transparentIndices[b]
+                val cmpOrder = nodes[cmpIdx].renderOrder
+                val cmpZ = evaluator.worldMatrices[cmpIdx * 16 + 14]
+                val shouldSwap = (cmpOrder > keyOrder) || (cmpOrder == keyOrder && cmpZ < keyZ)
+                if (!shouldSwap) break
+                transparentIndices[b + 1] = cmpIdx
+                b--
+            }
+            transparentIndices[b + 1] = keyIdx
+        }
+        for (k in 0 until transparentCount) {
+            val idx = transparentIndices[k]
+            renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+            prepassRenderedNodeIdsScratch.add(nodes[idx].id)
+        }
+        GLES30.glViewport(0, 0, tw, th)
     }
 
     private fun resolveMaterialOpacity(mat: CompiledMaterial?, effect: CompiledEffect): Float {
@@ -927,6 +1243,7 @@ class RenderGraph {
             if (node.type != "faceMesh" && node.type != "eyeColor" && node.type != "recolor") continue
             if (!instance.evaluator.isNodeVisible[i]) continue
             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
             instanceNodeIndices[count++] = i
         }
         if (count == 0) return 0
@@ -962,6 +1279,7 @@ class RenderGraph {
             if (!isStageRenderableNode(node.type)) continue
             if (!instance.evaluator.isNodeVisible[i]) continue
             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
             val material = ModelRenderer.resolvePrimaryModelMaterial(node, instance.effect.materials)
             val opaque = material?.blend == "opaque"
             if (opaque == transparent) continue
@@ -992,6 +1310,7 @@ class RenderGraph {
             val node = nodes[i]
             if (node.type != "occluder" || !instance.evaluator.isNodeVisible[i]) continue
             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
 
             val worldOffset = i * 16
             Matrix.multiplyMM(
@@ -1032,6 +1351,15 @@ class RenderGraph {
             count++
         }
         return count
+    }
+
+    /**
+     * R1.1 layer selection: a node renders only when its layer is selected by the effect's primary
+     * camera. The implicit default camera selects `default`, and every existing node defaults to
+     * `default`, so pre-R1 packages are unaffected.
+     */
+    private fun isNodeOnActiveCameraLayer(node: CompiledNode, effect: CompiledEffect): Boolean {
+        return node.layer in effect.renderResources.sceneCamera.layers
     }
 
     private fun isStageRenderableNode(type: String): Boolean {

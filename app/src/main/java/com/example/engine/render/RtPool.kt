@@ -182,6 +182,18 @@ class RtPool {
     }
 
     /**
+     * R1.2: releases one persistent named target (e.g. `$scene`) without touching other targets.
+     * Used when a composition surface owns a pool-backed scene target across frames.
+     */
+    fun releaseNamed(name: String, resourceOwner: GlResourceOwner? = null) {
+        val target = namedTargets.remove(normalizeTargetName(name)) ?: return
+        deleteTargetGlResources(target, resourceOwner)
+        if (resourceOwner != null && resourceOwner.isOnGlThread()) {
+            resourceOwner.drainPendingDeletions()
+        }
+    }
+
+    /**
      * Marks all temporary render targets as free at the end of a frame without freeing GL memory.
      */
     fun endFrame() {

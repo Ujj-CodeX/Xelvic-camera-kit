@@ -5,7 +5,9 @@ import com.example.engine.scene.BehaviorRegistry
 import com.example.engine.scene.CompiledNode
 import com.example.engine.scene.ExpressionFunctionRegistry
 import com.example.engine.scene.ExpressionVM
+import com.example.engine.render.CompiledRenderResources
 import com.example.engine.render.NodeRendererRegistry
+import com.example.engine.render.RenderGraphContract
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -51,7 +53,7 @@ object PackageValidator {
         "schema", "id", "name", "version", "description", "preview",
         "requires", "assets", "params", "anchors", "materials", "lighting",
         "nodes", "passes", "masks", "signals", "behaviors", "lifecycle", "tiers", "minTier", "photo", "budgets",
-        "compatibility"
+        "compatibility", "renderGraph"
     )
 
     // Legacy allowed top-level fields for backward compatibility adapters
@@ -190,6 +192,15 @@ object PackageValidator {
                 }
             }
         }
+
+        // Category 8 R1.1: optional Camera / Layer / Render-Target graph. Fail closed on unknown
+        // fields, undeclared references and features that the runtime does not execute yet.
+        val renderGraphValidation = validateRenderGraph(
+            manifestJson = manifestJson,
+            schema = schema,
+            declaredAssetIds = declaredAssetIds
+        )
+        if (!renderGraphValidation.isValid) return renderGraphValidation
 
         // Validate materials
         val materialsObj = manifestJson.optJSONObject("materials")
@@ -582,6 +593,464 @@ object PackageValidator {
         }
 
         return ValidationResult.success()
+    }
+
+    /**
+     * Category 8 R1.1 validation for the optional `renderGraph` block.
+     *
+     * Fails closed on unknown fields, undeclared layer/target references, and any declared
+     * capability the current runtime does not execute (multi-camera, orthographic projection,
+     * MSAA/TAA, depth textures, Live/Capture/Overlay splits). The supported subset is exactly the
+     * implicit pre-R1 behaviour plus layer selection and a single camera's near/far range.
+     */
+    private fun validateRenderGraph(
+        manifestJson: JSONObject,
+        schema: String,
+        declaredAssetIds: Set<String>
+    ): ValidationResult {
+        val hasRenderGraph = manifestJson.has("renderGraph") && !manifestJson.isNull("renderGraph")
+        if (hasRenderGraph && manifestJson.opt("renderGraph") !is JSONObject) {
+            return ValidationResult.fail("renderGraph must be an object")
+        }
+        val root = manifestJson.optJSONObject("renderGraph")
+        val nodes = manifestJson.optJSONArray("nodes")
+
+        if (root == null) {
+            if (schema == "xfilter/3" && nodes != null) {
+                for (i in 0 until nodes.length()) {
+                    val node = nodes.optJSONObject(i) ?: continue
+                    val layerRaw = node.opt("layer")
+                    if (layerRaw != null && layerRaw !is String) {
+                        return ValidationResult.fail("Node '${node.optString("id", "node_$i")}' layer must be a string")
+                    }
+                    val layer = node.optString("layer", "").trim()
+                    if (layer.isNotEmpty() && layer != CompiledRenderResources.DEFAULT_LAYER) {
+                        return ValidationResult.fail(
+                            "Node '${node.optString("id", "node_$i")}' uses layer '$layer' but the package declares no renderGraph.layers"
+                        )
+                    }
+                }
+            }
+            return ValidationResult.success()
+        }
+
+        if (schema != "xfilter/3") {
+            return ValidationResult.fail("renderGraph is only supported by schema xfilter/3")
+        }
+
+        for (key in root.keys()) {
+            if (key !in RenderGraphContract.ROOT_FIELDS) {
+                return ValidationResult.fail("Unknown renderGraph field '$key'")
+            }
+        }
+
+        // ---- Layers -------------------------------------------------------------------------
+        val declaredLayers = linkedSetOf(CompiledRenderResources.DEFAULT_LAYER)
+        var explicitDefaultLayerSeen = false
+        if (root.has("layers") && !root.isNull("layers")) {
+            val layersArr = root.optJSONArray("layers")
+                ?: return ValidationResult.fail("renderGraph.layers must be an array of strings")
+            if (layersArr.length() > RenderGraphContract.MAX_LAYERS) {
+                return ValidationResult.fail(
+                    "renderGraph.layers count (${layersArr.length()}) exceeds cap of ${RenderGraphContract.MAX_LAYERS}"
+                )
+            }
+            for (i in 0 until layersArr.length()) {
+                val raw = layersArr.opt(i)
+                if (raw !is String) {
+                    return ValidationResult.fail("renderGraph.layers[$i] must be a string")
+                }
+                val name = raw.trim()
+                if (name.isEmpty()) {
+                    return ValidationResult.fail("renderGraph.layers[$i] must not be empty")
+                }
+                if (name == CompiledRenderResources.DEFAULT_LAYER) {
+                    if (explicitDefaultLayerSeen) {
+                        return ValidationResult.fail("renderGraph.layers[$i] duplicates layer '$name'")
+                    }
+                    explicitDefaultLayerSeen = true
+                    continue
+                }
+                if (!declaredLayers.add(name)) {
+                    return ValidationResult.fail("renderGraph.layers[$i] duplicates layer '$name'")
+                }
+            }
+        }
+
+        // ---- Render targets -----------------------------------------------------------------
+        val targetIds = linkedSetOf(CompiledRenderResources.SCENE_TARGET)
+        val targetFormats = HashMap<String, String>()
+        targetFormats[CompiledRenderResources.SCENE_TARGET] = "rgba8"
+        var explicitSceneTargetSeen = false
+        if (root.has("renderTargets") && !root.isNull("renderTargets")) {
+            val rtArr = root.optJSONArray("renderTargets")
+                ?: return ValidationResult.fail("renderGraph.renderTargets must be an array of objects")
+            if (rtArr.length() > RenderGraphContract.MAX_RENDER_TARGETS) {
+                return ValidationResult.fail(
+                    "renderGraph.renderTargets count (${rtArr.length()}) exceeds cap of ${RenderGraphContract.MAX_RENDER_TARGETS}"
+                )
+            }
+            for (i in 0 until rtArr.length()) {
+                val rt = rtArr.optJSONObject(i)
+                    ?: return ValidationResult.fail("renderGraph.renderTargets[$i] must be an object")
+                val prefix = "renderGraph.renderTargets[$i]"
+                for (key in rt.keys()) {
+                    if (key !in RenderGraphContract.RENDER_TARGET_FIELDS) {
+                        return ValidationResult.fail("$prefix has unknown field '$key'")
+                    }
+                }
+                val id = rt.optString("id", "").trim()
+                if (id.isEmpty()) return ValidationResult.fail("$prefix.id is required")
+                if (id == CompiledRenderResources.SCENE_TARGET) {
+                    if (explicitSceneTargetSeen) {
+                        return ValidationResult.fail("$prefix.id duplicates render target '$id'")
+                    }
+                    explicitSceneTargetSeen = true
+                } else if (!targetIds.add(id)) {
+                    return ValidationResult.fail("$prefix.id duplicates render target '$id'")
+                }
+                if (!targetFormats.containsKey(id)) targetFormats[id] = "rgba8"
+
+                if (rt.has("resolutionScale") && !rt.isNull("resolutionScale")) {
+                    val raw = rt.opt("resolutionScale") as? Number
+                        ?: return ValidationResult.fail("$prefix.resolutionScale must be a number")
+                    val scale = raw.toDouble()
+                    if (!scale.isFinite() || scale < RenderGraphContract.MIN_RESOLUTION_SCALE ||
+                        scale > RenderGraphContract.MAX_RESOLUTION_SCALE
+                    ) {
+                        return ValidationResult.fail(
+                            "$prefix.resolutionScale must be in " +
+                                "[${RenderGraphContract.MIN_RESOLUTION_SCALE}, ${RenderGraphContract.MAX_RESOLUTION_SCALE}]"
+                        )
+                    }
+                }
+                if (rt.has("format") && !rt.isNull("format")) {
+                    val format = rt.optString("format", "").trim()
+                    when {
+                        isEnumToken(format, "rgba8", "r8") -> {
+                            targetFormats[id] = RenderGraphContract.normalizeEnumToken(format)
+                        }
+                        isEnumToken(format, "rgba16f", "rg16f") -> return ValidationResult.fail(
+                            "$prefix.format '$format' is not available in this runtime (R6)"
+                        )
+                        else -> return ValidationResult.fail(
+                            "$prefix.format has unsupported value '$format' (allowed: rgba8, r8)"
+                        )
+                    }
+                }
+                if (rt.has("depthBuffer") && !rt.isNull("depthBuffer")) {
+                    val mode = rt.optString("depthBuffer", "").trim()
+                    if (!isEnumToken(mode, "auto", "forceOn", "forceOff")) {
+                        return ValidationResult.fail(
+                            "$prefix.depthBuffer has unsupported value '$mode' (allowed: auto, forceOn, forceOff)"
+                        )
+                    }
+                }
+                if (rt.has("clearColor") && !rt.isNull("clearColor")) {
+                    val mode = rt.optString("clearColor", "").trim()
+                    if (!isEnumToken(mode, "none", "background", "color", "texture")) {
+                        return ValidationResult.fail(
+                            "$prefix.clearColor has unsupported value '$mode' (allowed: none, background, color, texture)"
+                        )
+                    }
+                }
+                colorValueError(rt, "clearColorValue", "$prefix.clearColorValue")?.let {
+                    return ValidationResult.fail(it)
+                }
+                assetReferenceError(rt, "clearColorTexture", "$prefix.clearColorTexture", declaredAssetIds)?.let {
+                    return ValidationResult.fail(it)
+                }
+                assetReferenceError(rt, "maskTexture", "$prefix.maskTexture", declaredAssetIds)?.let {
+                    return ValidationResult.fail(it)
+                }
+                if (rt.has("antialiasing") && !rt.isNull("antialiasing")) {
+                    val aa = rt.optString("antialiasing", "").trim()
+                    when {
+                        isEnumToken(aa, "disabled") -> Unit
+                        isEnumToken(aa, "msaa", "taa") -> return ValidationResult.fail(
+                            "$prefix.antialiasing '$aa' is not available in this runtime (R3/R5)"
+                        )
+                        else -> return ValidationResult.fail(
+                            "$prefix.antialiasing has unsupported value '$aa' (allowed: disabled)"
+                        )
+                    }
+                }
+                if (rt.has("msaaSamples") && !rt.isNull("msaaSamples")) {
+                    val samples = (rt.opt("msaaSamples") as? Number)?.toInt()
+                        ?: return ValidationResult.fail("$prefix.msaaSamples must be 2 or 4")
+                    if (samples != 2 && samples != 4) {
+                        return ValidationResult.fail("$prefix.msaaSamples must be 2 or 4")
+                    }
+                }
+                if (rt.has("antialiasingQuality") && !rt.isNull("antialiasingQuality")) {
+                    val quality = rt.optString("antialiasingQuality", "").trim()
+                    if (!isEnumToken(quality, "low", "medium", "ultra")) {
+                        return ValidationResult.fail(
+                            "$prefix.antialiasingQuality has unsupported value '$quality' (allowed: low, medium, ultra)"
+                        )
+                    }
+                }
+                if (rt.has("msaaStrategy") && !rt.isNull("msaaStrategy")) {
+                    val strategy = rt.optString("msaaStrategy", "").trim()
+                    if (!isEnumToken(strategy, "always", "whenRequired")) {
+                        return ValidationResult.fail(
+                            "$prefix.msaaStrategy has unsupported value '$strategy' (allowed: always, whenRequired)"
+                        )
+                    }
+                }
+                if (rt.optBoolean("depthTexture", false)) {
+                    return ValidationResult.fail("$prefix.depthTexture is not available in this runtime (R4)")
+                }
+                if (rt.optBoolean("stencil", false)) {
+                    return ValidationResult.fail("$prefix.stencil is not available in this runtime (R4)")
+                }
+                if (rt.optBoolean("generateMipmaps", false)) {
+                    return ValidationResult.fail("$prefix.generateMipmaps is not available in this runtime")
+                }
+            }
+        }
+
+        // ---- Cameras ------------------------------------------------------------------------
+        if (root.has("cameras") && !root.isNull("cameras")) {
+            val camArr = root.optJSONArray("cameras")
+                ?: return ValidationResult.fail("renderGraph.cameras must be an array of objects")
+            if (camArr.length() > RenderGraphContract.MAX_CAMERAS) {
+                return ValidationResult.fail(
+                    "renderGraph.cameras count (${camArr.length()}) exceeds the R1.2b limit of " +
+                        "${RenderGraphContract.MAX_CAMERAS}"
+                )
+            }
+            var sceneCameraCount = 0
+            val cameraIds = HashSet<String>()
+            for (i in 0 until camArr.length()) {
+                val cam = camArr.optJSONObject(i)
+                    ?: return ValidationResult.fail("renderGraph.cameras[$i] must be an object")
+                val prefix = "renderGraph.cameras[$i]"
+                for (key in cam.keys()) {
+                    if (key !in RenderGraphContract.CAMERA_FIELDS) {
+                        return ValidationResult.fail("$prefix has unknown field '$key'")
+                    }
+                }
+                val id = cam.optString("id", "").trim()
+                if (id.isEmpty()) return ValidationResult.fail("$prefix.id is required")
+                if (!cameraIds.add(id)) return ValidationResult.fail("$prefix.id duplicates camera '$id'")
+
+                if (cam.has("type") && !cam.isNull("type")) {
+                    val type = cam.optString("type", "").trim()
+                    when {
+                        isEnumToken(type, "perspective") -> Unit
+                        isEnumToken(type, "orthographic") -> return ValidationResult.fail(
+                            "$prefix.type 'orthographic' is not available in this runtime (deferred)"
+                        )
+                        else -> return ValidationResult.fail(
+                            "$prefix.type has unsupported value '$type' (allowed: perspective)"
+                        )
+                    }
+                }
+                if (cam.has("layers") && !cam.isNull("layers")) {
+                    val layersArr = cam.optJSONArray("layers")
+                        ?: return ValidationResult.fail("$prefix.layers must be an array of strings")
+                    for (j in 0 until layersArr.length()) {
+                        val raw = layersArr.opt(j)
+                        if (raw !is String) {
+                            return ValidationResult.fail("$prefix.layers[$j] must be a string")
+                        }
+                        val name = raw.trim()
+                        if (name.isEmpty()) {
+                            return ValidationResult.fail("$prefix.layers[$j] must not be empty")
+                        }
+                        if (name !in declaredLayers) {
+                            return ValidationResult.fail(
+                                "$prefix.layers[$j] references undeclared layer '$name'"
+                            )
+                        }
+                    }
+                }
+                val target = cam.optString("target", CompiledRenderResources.SCENE_TARGET).trim()
+                    .ifEmpty { CompiledRenderResources.SCENE_TARGET }
+                val targetKey = if (target == CompiledRenderResources.SCENE_TARGET) {
+                    CompiledRenderResources.SCENE_TARGET
+                } else {
+                    target.removePrefix("\$rt:")
+                }
+                if (targetKey !in targetIds) {
+                    return ValidationResult.fail(
+                        "$prefix.target '$target' references an undeclared render target"
+                    )
+                }
+                if (targetFormats[targetKey] == "r8") {
+                    return ValidationResult.fail(
+                        "$prefix.target '$target' must be an rgba8 colour target, not r8"
+                    )
+                }
+                if (target == CompiledRenderResources.SCENE_TARGET) {
+                    sceneCameraCount++
+                }
+                if (cam.optString("depthTarget", "").trim().isNotEmpty()) {
+                    return ValidationResult.fail("$prefix.depthTarget is not available in this runtime (R1.2)")
+                }
+
+                val nearRaw = if (cam.has("near") && !cam.isNull("near")) cam.opt("near") else null
+                val farRaw = if (cam.has("far") && !cam.isNull("far")) cam.opt("far") else null
+                val near = when (nearRaw) {
+                    null -> 0.1
+                    is Number -> nearRaw.toDouble()
+                    else -> return ValidationResult.fail("$prefix.near must be a number")
+                }
+                val far = when (farRaw) {
+                    null -> 10.0
+                    is Number -> farRaw.toDouble()
+                    else -> return ValidationResult.fail("$prefix.far must be a number")
+                }
+                if (!near.isFinite() || near <= 0.0) {
+                    return ValidationResult.fail("$prefix.near must be finite and > 0")
+                }
+                if (!far.isFinite() || far <= near) {
+                    return ValidationResult.fail("$prefix.far must be finite and > near")
+                }
+
+                if (cam.has("depthMode") && !cam.isNull("depthMode")) {
+                    val mode = cam.optString("depthMode", "").trim()
+                    when {
+                        isEnumToken(mode, "regular") -> Unit
+                        isEnumToken(mode, "log", "logarithmic") -> return ValidationResult.fail(
+                            "$prefix.depthMode '$mode' is not available in this runtime (R4)"
+                        )
+                        else -> return ValidationResult.fail(
+                            "$prefix.depthMode has unsupported value '$mode' (allowed: regular)"
+                        )
+                    }
+                }
+                if (cam.has("clearColor") && !cam.isNull("clearColor")) {
+                    val mode = cam.optString("clearColor", "").trim()
+                    if (target == CompiledRenderResources.SCENE_TARGET) {
+                        if (!isEnumToken(mode, "background")) {
+                            return ValidationResult.fail(
+                                "$prefix.clearColor '$mode' is not available for the scene camera (R2); " +
+                                    "use 'background'"
+                            )
+                        }
+                    } else if (!isEnumToken(mode, "none", "color")) {
+                        return ValidationResult.fail(
+                            "$prefix.clearColor '$mode' is not available for a non-scene camera; " +
+                                "use 'none' or 'color'"
+                        )
+                    }
+                }
+                colorValueError(cam, "clearColorValue", "$prefix.clearColorValue")?.let {
+                    return ValidationResult.fail(it)
+                }
+                if (cam.optString("clearColorTexture", "").trim().isNotEmpty()) {
+                    return ValidationResult.fail("$prefix.clearColorTexture is not available in this runtime (R2)")
+                }
+                if (cam.has("clearDepth") && !cam.optBoolean("clearDepth", true)) {
+                    return ValidationResult.fail("$prefix.clearDepth=false is not available in this runtime (R2)")
+                }
+                if (cam.has("deviceProperty") && !cam.isNull("deviceProperty")) {
+                    val property = cam.optString("deviceProperty", "").trim()
+                    if (!isEnumToken(property, "none")) {
+                        return ValidationResult.fail(
+                            "$prefix.deviceProperty '$property' is not available in this runtime (R1.2)"
+                        )
+                    }
+                }
+                if (cam.optString("maskTexture", "").trim().isNotEmpty()) {
+                    return ValidationResult.fail("$prefix.maskTexture is not available in this runtime (R1.2)")
+                }
+                if (cam.has("mipmapLevel") && cam.optInt("mipmapLevel", 0) != 0) {
+                    return ValidationResult.fail("$prefix.mipmapLevel is not available in this runtime")
+                }
+                if (cam.has("oitLayers") && !cam.isNull("oitLayers")) {
+                    val oit = cam.optJSONArray("oitLayers")
+                        ?: return ValidationResult.fail("$prefix.oitLayers must be an array of strings")
+                    if (oit.length() > 0) {
+                        return ValidationResult.fail("$prefix.oitLayers is not available in this runtime (R6)")
+                    }
+                }
+                if (cam.optBoolean("rayTracing", false)) {
+                    return ValidationResult.fail("$prefix.rayTracing is out of scope")
+                }
+            }
+            if (camArr.length() > 0 && sceneCameraCount != 1) {
+                return ValidationResult.fail(
+                    "renderGraph.cameras must contain exactly one camera targeting " +
+                        "'${CompiledRenderResources.SCENE_TARGET}' (found $sceneCameraCount)"
+                )
+            }
+        }
+
+        // ---- Scene output roles -------------------------------------------------------------
+        if (root.has("scene") && !root.isNull("scene")) {
+            val scene = root.optJSONObject("scene")
+                ?: return ValidationResult.fail("renderGraph.scene must be an object")
+            for (key in scene.keys()) {
+                if (key !in RenderGraphContract.SCENE_FIELDS) {
+                    return ValidationResult.fail("renderGraph.scene has unknown field '$key'")
+                }
+            }
+            for (key in RenderGraphContract.SCENE_FIELDS) {
+                val ref = scene.optString(key, "").trim()
+                if (ref.isNotEmpty() && ref != CompiledRenderResources.SCENE_TARGET) {
+                    return ValidationResult.fail(
+                        "renderGraph.scene.$key '$ref' is not available in this runtime (R2); use " +
+                            "'${CompiledRenderResources.SCENE_TARGET}'"
+                    )
+                }
+            }
+        }
+
+        // ---- Node layer references ----------------------------------------------------------
+        if (nodes != null) {
+            for (i in 0 until nodes.length()) {
+                val node = nodes.optJSONObject(i) ?: continue
+                val layerRaw = node.opt("layer")
+                if (layerRaw != null && layerRaw !is String) {
+                    return ValidationResult.fail("Node '${node.optString("id", "node_$i")}' layer must be a string")
+                }
+                val layer = node.optString("layer", "").trim()
+                if (layer.isNotEmpty() && layer !in declaredLayers) {
+                    return ValidationResult.fail(
+                        "Node '${node.optString("id", "node_$i")}' references undeclared layer '$layer'"
+                    )
+                }
+            }
+        }
+
+        return ValidationResult.success()
+    }
+
+    private fun isEnumToken(raw: String, vararg allowed: String): Boolean {
+        val token = RenderGraphContract.normalizeEnumToken(raw)
+        return allowed.any { RenderGraphContract.normalizeEnumToken(it) == token }
+    }
+
+    private fun colorValueError(obj: JSONObject, key: String, field: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val arr = obj.optJSONArray(key) ?: return "$field must be an array of 4 numbers"
+        if (arr.length() != 4) return "$field must be an array of 4 numbers"
+        for (i in 0 until 4) {
+            val value = (arr.opt(i) as? Number)?.toDouble()
+                ?: return "$field[$i] must be a finite number in 0..1"
+            if (!value.isFinite() || value < 0.0 || value > 1.0) {
+                return "$field[$i] must be a finite number in 0..1"
+            }
+        }
+        return null
+    }
+
+    private fun assetReferenceError(
+        obj: JSONObject,
+        key: String,
+        field: String,
+        declaredAssetIds: Set<String>
+    ): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val id = obj.optString(key, "").trim()
+        if (id.isEmpty()) return null
+        if (declaredAssetIds.isNotEmpty() && id !in declaredAssetIds) {
+            return "$field references unknown asset '$id'"
+        }
+        return null
     }
 
     /**
