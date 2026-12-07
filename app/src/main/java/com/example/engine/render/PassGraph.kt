@@ -24,6 +24,7 @@ data class RenderTargetRef(
     enum class TargetKind {
         CAMERA,
         SCENE,
+        DEPTH,
         MASK,
         NAMED_RT,
         OUTPUT
@@ -32,6 +33,7 @@ data class RenderTargetRef(
     companion object {
         const val TARGET_CAMERA = "\$camera"
         const val TARGET_SCENE = "\$scene"
+        const val TARGET_DEPTH = "\$depth"
         const val TARGET_OUTPUT = "\$output"
         const val PREFIX_MASK = "\$mask:"
         const val PREFIX_RT = "\$rt:"
@@ -41,6 +43,7 @@ data class RenderTargetRef(
             return when {
                 trimmed == TARGET_CAMERA -> RenderTargetRef(TARGET_CAMERA, TargetKind.CAMERA, "camera")
                 trimmed == TARGET_SCENE -> RenderTargetRef(TARGET_SCENE, TargetKind.SCENE, "scene")
+                trimmed == TARGET_DEPTH -> RenderTargetRef(TARGET_DEPTH, TargetKind.DEPTH, "depth")
                 trimmed == TARGET_OUTPUT -> RenderTargetRef(TARGET_OUTPUT, TargetKind.OUTPUT, "output")
                 trimmed.startsWith(PREFIX_MASK) -> {
                     val id = trimmed.removePrefix(PREFIX_MASK).ifEmpty { "default" }

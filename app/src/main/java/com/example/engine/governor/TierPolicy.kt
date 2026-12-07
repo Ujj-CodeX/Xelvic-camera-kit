@@ -19,7 +19,8 @@ object TierPolicy {
         val textureMaxSize: Int,
         val disabledPasses: Set<String> = emptySet(),
         val passScaleOverrides: Map<String, Float> = emptyMap(),
-        val paramOverrides: Map<String, Float> = emptyMap()
+        val paramOverrides: Map<String, Float> = emptyMap(),
+        val disableMsaa: Boolean = false
     )
 
     private val TIER_ORDER = listOf(
@@ -125,7 +126,8 @@ object TierPolicy {
             textureMaxSize = override.textureMaxSize.coerceAtMost(governorMaxTextureSize),
             disabledPasses = override.disabledPasses,
             passScaleOverrides = override.passScaleOverrides,
-            paramOverrides = override.paramOverrides
+            paramOverrides = override.paramOverrides,
+            disableMsaa = override.disableMsaa
         )
     }
 

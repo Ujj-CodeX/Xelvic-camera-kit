@@ -206,6 +206,10 @@ object RenderResourcesCompiler {
         if (!far.isFinite() || far <= near) {
             throw IllegalArgumentException("$fieldPrefix.far must be finite and > near")
         }
+        val orthographicSize = optFloat(obj, "orthographicSize", 1.0f)
+        if (!orthographicSize.isFinite() || orthographicSize <= 0f) {
+            throw IllegalArgumentException("$fieldPrefix.orthographicSize must be finite and > 0")
+        }
 
         val oitArr = obj.optJSONArray("oitLayers")
         val oitLayers = LinkedHashSet<String>()
@@ -235,7 +239,8 @@ object RenderResourcesCompiler {
             renderOrder = obj.optInt("renderOrder", 0),
             near = near,
             far = far,
-            depthMode = parseEnum(obj.optString("depthMode"), "$fieldPrefix.depthMode", DepthMode.REGULAR),
+            orthographicSize = orthographicSize,
+            depthMode = parseDepthMode(obj.optString("depthMode"), "$fieldPrefix.depthMode"),
             clearColor = parseEnum(
                 obj.optString("clearColor"), "$fieldPrefix.clearColor", defaultClearColor
             ),
@@ -263,6 +268,18 @@ object RenderResourcesCompiler {
             overlayTargetId = scene.optString("overlay", CompiledRenderResources.SCENE_TARGET)
                 .trim().ifEmpty { CompiledRenderResources.SCENE_TARGET }
         )
+    }
+
+    /** R4c: accepts both `log` and `logarithmic` spellings for [DepthMode.LOGARITHMIC]. */
+    private fun parseDepthMode(raw: String?, field: String): DepthMode {
+        if (raw.isNullOrBlank()) return DepthMode.REGULAR
+        return when (RenderGraphContract.normalizeEnumToken(raw)) {
+            "regular" -> DepthMode.REGULAR
+            "log", "logarithmic" -> DepthMode.LOGARITHMIC
+            else -> throw IllegalArgumentException(
+                "$field has unsupported value '$raw' (allowed: regular, log, logarithmic)"
+            )
+        }
     }
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, field: String, default: T): T {

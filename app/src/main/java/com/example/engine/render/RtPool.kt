@@ -54,7 +54,11 @@ class RtPool {
         val depthRboId: Int,
         val byteSize: Long,
         var inUse: Boolean = true,
-        var isNamed: Boolean = false
+        var isNamed: Boolean = false,
+        /** R4: sampleable depth texture handle (0 when depth is a renderbuffer or absent). */
+        val depthTexId: Int = 0,
+        /** R4: depth attachment uses D24S8 and the depth/stencil attachment point. */
+        val stencil: Boolean = false
     )
 
     private val namedTargets = LinkedHashMap<String, PooledRenderTarget>(16)
@@ -97,6 +101,8 @@ class RtPool {
         format: RtFormat = RtFormat.RGBA8,
         scaleFactor: Float = 1.0f,
         withDepth: Boolean = false,
+        depthTexture: Boolean = false,
+        stencil: Boolean = false,
         resourceOwner: GlResourceOwner? = null
     ): PooledRenderTarget {
         val targetW = computeScaledDimension(baseWidth, scaleFactor)
@@ -108,7 +114,9 @@ class RtPool {
             if (existing.width == targetW &&
                 existing.height == targetH &&
                 existing.format == format &&
-                existing.withDepth == withDepth
+                existing.withDepth == withDepth &&
+                (existing.depthTexId != 0) == (withDepth && depthTexture) &&
+                existing.stencil == (withDepth && stencil)
             ) {
                 existing.inUse = true
                 cacheHitCount++
@@ -126,6 +134,8 @@ class RtPool {
             format = format,
             scaleFactor = scaleFactor.coerceIn(0.125f, 1.0f),
             withDepth = withDepth,
+            depthTexture = depthTexture,
+            stencil = stencil,
             isNamed = true,
             resourceOwner = resourceOwner
         )
@@ -228,12 +238,15 @@ class RtPool {
         format: RtFormat,
         scaleFactor: Float,
         withDepth: Boolean,
+        depthTexture: Boolean = false,
+        stencil: Boolean = false,
         isNamed: Boolean,
         resourceOwner: GlResourceOwner?
     ): PooledRenderTarget {
         allocationCount++
         val slotId = nextSlotId++
-        val depthBytes = if (withDepth) width.toLong() * height.toLong() * GlDepthFormat.BYTES_PER_PIXEL.toLong() else 0L
+        val depthBytesPerPixel = if (stencil) GlDepthFormat.STENCIL_BYTES_PER_PIXEL else GlDepthFormat.BYTES_PER_PIXEL
+        val depthBytes = if (withDepth) width.toLong() * height.toLong() * depthBytesPerPixel.toLong() else 0L
         val colorBytes = width.toLong() * height.toLong() * format.bytesPerPixel.toLong()
         val totalBytes = colorBytes + depthBytes
 
@@ -245,7 +258,12 @@ class RtPool {
             val fbo = fbos[0]
             val tex = texs[0]
             var rbo = 0
-            if (withDepth) {
+            var depthTex = 0
+            if (withDepth && depthTexture) {
+                val depthTexs = IntArray(1)
+                GLES30.glGenTextures(1, depthTexs, 0)
+                depthTex = depthTexs[0]
+            } else if (withDepth) {
                 val rbos = IntArray(1)
                 GLES30.glGenRenderbuffers(1, rbos, 0)
                 rbo = rbos[0]
@@ -256,6 +274,9 @@ class RtPool {
                 resourceOwner?.trackTexture(tex)
                 if (rbo != 0) {
                     resourceOwner?.trackRenderbuffer(rbo)
+                }
+                if (depthTex != 0) {
+                    resourceOwner?.trackTexture(depthTex)
                 }
 
                 val prevDrawFbo = IntArray(1)
@@ -292,14 +313,43 @@ class RtPool {
                     0
                 )
 
-                if (rbo != 0) {
+                if (depthTex != 0) {
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, depthTex)
+                    val depthInternal = if (stencil) {
+                        GlDepthFormat.STENCIL_INTERNAL_FORMAT
+                    } else {
+                        GlDepthFormat.INTERNAL_FORMAT
+                    }
+                    val depthFormat = if (stencil) GLES30.GL_DEPTH_STENCIL else GLES30.GL_DEPTH_COMPONENT
+                    val depthType = if (stencil) GLES30.GL_UNSIGNED_INT_24_8 else GLES30.GL_UNSIGNED_INT
+                    GLES30.glTexImage2D(
+                        GLES30.GL_TEXTURE_2D, 0, depthInternal, width, height, 0,
+                        depthFormat, depthType, null
+                    )
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                    GLES30.glFramebufferTexture2D(
+                        GLES30.GL_FRAMEBUFFER,
+                        if (stencil) GLES30.GL_DEPTH_STENCIL_ATTACHMENT else GLES30.GL_DEPTH_ATTACHMENT,
+                        GLES30.GL_TEXTURE_2D,
+                        depthTex,
+                        0
+                    )
+                } else if (rbo != 0) {
                     val prevRbo = IntArray(1)
                     GLES30.glGetIntegerv(GLES30.GL_RENDERBUFFER_BINDING, prevRbo, 0)
                     GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rbo)
-                    GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GlDepthFormat.INTERNAL_FORMAT, width, height)
+                    GLES30.glRenderbufferStorage(
+                        GLES30.GL_RENDERBUFFER,
+                        if (stencil) GlDepthFormat.STENCIL_INTERNAL_FORMAT else GlDepthFormat.INTERNAL_FORMAT,
+                        width,
+                        height
+                    )
                     GLES30.glFramebufferRenderbuffer(
                         GLES30.GL_FRAMEBUFFER,
-                        GLES30.GL_DEPTH_ATTACHMENT,
+                        if (stencil) GLES30.GL_DEPTH_STENCIL_ATTACHMENT else GLES30.GL_DEPTH_ATTACHMENT,
                         GLES30.GL_RENDERBUFFER,
                         rbo
                     )
@@ -323,7 +373,9 @@ class RtPool {
                     depthRboId = rbo,
                     byteSize = totalBytes,
                     inUse = true,
-                    isNamed = isNamed
+                    isNamed = isNamed,
+                    depthTexId = depthTex,
+                    stencil = stencil
                 )
             }
         }
@@ -331,9 +383,11 @@ class RtPool {
         // Headless JVM test environment fallback: assign deterministic virtual handles and track in GlResourceOwner
         val vFbo = nextVirtualHandle++
         val vTex = nextVirtualHandle++
-        val vRbo = if (withDepth) nextVirtualHandle++ else 0
+        val vDepthTex = if (withDepth && depthTexture) nextVirtualHandle++ else 0
+        val vRbo = if (withDepth && !depthTexture) nextVirtualHandle++ else 0
         resourceOwner?.trackFramebuffer(vFbo)
         resourceOwner?.trackTexture(vTex)
+        if (vDepthTex != 0) resourceOwner?.trackTexture(vDepthTex)
         if (vRbo != 0) {
             resourceOwner?.trackRenderbuffer(vRbo)
         }
@@ -351,7 +405,9 @@ class RtPool {
             depthRboId = vRbo,
             byteSize = totalBytes,
             inUse = true,
-            isNamed = isNamed
+            isNamed = isNamed,
+            depthTexId = vDepthTex,
+            stencil = stencil
         )
     }
 
@@ -359,6 +415,7 @@ class RtPool {
         if (resourceOwner != null) {
             if (target.fboId != 0) resourceOwner.queueDeleteFramebuffer(target.fboId)
             if (target.texId != 0) resourceOwner.queueDeleteTexture(target.texId)
+            if (target.depthTexId != 0) resourceOwner.queueDeleteTexture(target.depthTexId)
             if (target.depthRboId != 0) {
                 resourceOwner.untrackRenderbuffer(target.depthRboId)
                 if (hasActiveGlContext()) {

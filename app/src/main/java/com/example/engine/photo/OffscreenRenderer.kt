@@ -27,6 +27,7 @@ import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.GlbLoader
 import com.example.engine.render.GlDepthFormat
+import com.example.engine.render.MsaaPolicy
 import com.example.engine.render.RenderGraph
 import com.example.engine.render.SpriteRenderer
 import com.example.engine.scene.CompiledEffect
@@ -65,6 +66,31 @@ class OffscreenRenderer {
         private const val TAG = "OffscreenRenderer"
         private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
         private const val DEFAULT_MAX_OFFSCREEN_DIMENSION = 2560
+
+        /** R3.1: clamps the policy sample request to the device's `GL_MAX_SAMPLES` (1 = disabled). */
+        internal fun effectiveStillSamples(requested: Int, maxSamples: Int): Int {
+            if (requested < MsaaPolicy.MIN_SAMPLES || maxSamples < MsaaPolicy.MIN_SAMPLES) return 1
+            return requested.coerceAtMost(maxSamples)
+        }
+
+        private const val VS_BASE_PHOTO = """#version 300 es
+            layout(location = 0) in vec2 aPosition;
+            out vec2 vUv;
+            void main() {
+                vUv = aPosition * 0.5 + 0.5;
+                gl_Position = vec4(aPosition, 0.0, 1.0);
+            }
+        """
+
+        private const val FS_BASE_PHOTO = """#version 300 es
+            precision mediump float;
+            in vec2 vUv;
+            uniform sampler2D uTexture;
+            out vec4 fragColor;
+            void main() {
+                fragColor = texture(uTexture, vUv);
+            }
+        """
     }
 
     enum class RenderBackend {
@@ -86,7 +112,12 @@ class OffscreenRenderer {
         val backendUsed: RenderBackend,
         val renderedNodeCount: Int,
         val sharingReport: SharingReport,
-        val allocatedOverlayBytes: Long
+        val allocatedOverlayBytes: Long,
+        /**
+         * R3.1: effective still-capture MSAA sample count. `1` means AA is disabled — including
+         * every CPU-fallback result, which must never claim MSAA parity.
+         */
+        val msaaSamples: Int = 1
     )
 
     val renderGraph = RenderGraph()
@@ -120,6 +151,26 @@ class OffscreenRenderer {
     private var fboDepthRboId: Int = 0
     private var fboWidth: Int = 0
     private var fboHeight: Int = 0
+
+    // R3.1: still-capture MSAA draw target; `fboId` is the single-sample resolve destination.
+    private var msaaFboId: Int = 0
+    private var msaaColorRboId: Int = 0
+    private var msaaDepthRboId: Int = 0
+    private var msaaWidth: Int = 0
+    private var msaaHeight: Int = 0
+    private var msaaSamples: Int = 1
+
+    /** R3.1 telemetry: effective still-capture samples (1 = disabled). */
+    var lastStillMsaaSamples: Int = 1
+        private set
+    var lastStillMsaaApplied: Boolean = false
+        private set
+
+    // R3.1: fullscreen blit program used to seed the MSAA draw target from the base photo.
+    private var basePhotoProgram: Int = 0
+    private var basePhotoVao: Int = 0
+    private var basePhotoVbo: Int = 0
+    private var basePhotoTexLoc: Int = -1
 
     // Pre-allocated matrix scratch arrays for background worker thread
     private val viewProjMatrix = FloatArray(16)
@@ -328,17 +379,21 @@ class OffscreenRenderer {
         }
     }
 
-    private fun ensureOffscreenFbo(width: Int, height: Int): Boolean {
+    private fun ensureOffscreenFbo(width: Int, height: Int, requestedSamples: Int): Boolean {
         renderGraph.resourceOwner.bindGlThread()
         if (fboId != 0 && fboWidth == width && fboHeight == height) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
             val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-            return status == GLES30.GL_FRAMEBUFFER_COMPLETE
+            if (status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                // R3.1: the resolve target is reusable; (re)build the MSAA draw target if needed.
+                ensureStillMsaa(width, height, requestedSamples)
+                return true
+            }
         }
 
         releaseFbo()
 
-        return try {
+        val singleSampleReady = try {
             val fbos = IntArray(1)
             val texs = IntArray(1)
             val rbos = IntArray(1)
@@ -408,9 +463,131 @@ class OffscreenRenderer {
             releaseFbo()
             false
         }
+        if (singleSampleReady) ensureStillMsaa(width, height, requestedSamples)
+        return singleSampleReady
+    }
+
+    /**
+     * R3.1: builds the multisample still-capture draw target. `fboId`/`fboColorTexId` stay the
+     * single-sample resolve/readback target, mirroring the live R3 path. Returns false and disables
+     * MSAA when the device/sample count cannot satisfy the request — the still then renders
+     * single-sample instead of silently claiming AA.
+     */
+    private fun ensureStillMsaa(width: Int, height: Int, requestedSamples: Int): Boolean {
+        if (requestedSamples < MsaaPolicy.MIN_SAMPLES) {
+            releaseStillMsaa()
+            lastStillMsaaApplied = false
+            lastStillMsaaSamples = 1
+            return false
+        }
+        val maxSamples = try {
+            val out = IntArray(1)
+            GLES30.glGetIntegerv(GLES30.GL_MAX_SAMPLES, out, 0)
+            out[0]
+        } catch (_: Throwable) {
+            0
+        }
+        val samples = effectiveStillSamples(requestedSamples, maxSamples)
+        if (samples < MsaaPolicy.MIN_SAMPLES) {
+            releaseStillMsaa()
+            lastStillMsaaApplied = false
+            lastStillMsaaSamples = 1
+            return false
+        }
+        if (msaaFboId != 0 && msaaSamples == samples && msaaWidth == width && msaaHeight == height) {
+            lastStillMsaaApplied = true
+            lastStillMsaaSamples = samples
+            return true
+        }
+
+        releaseStillMsaa()
+        try {
+            val fbos = IntArray(1)
+            val rbos = IntArray(2)
+            GLES30.glGenFramebuffers(1, fbos, 0)
+            GLES30.glGenRenderbuffers(2, rbos, 0)
+            msaaFboId = fbos[0]
+            msaaColorRboId = rbos[0]
+            msaaDepthRboId = rbos[1]
+            if (msaaFboId == 0 || msaaColorRboId == 0) {
+                releaseStillMsaa()
+                lastStillMsaaApplied = false
+                lastStillMsaaSamples = 1
+                return false
+            }
+            renderGraph.resourceOwner.trackFramebuffer(msaaFboId)
+            renderGraph.resourceOwner.trackRenderbuffer(msaaColorRboId)
+            if (msaaDepthRboId != 0) renderGraph.resourceOwner.trackRenderbuffer(msaaDepthRboId)
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, msaaFboId)
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, msaaColorRboId)
+            GLES30.glRenderbufferStorageMultisample(
+                GLES30.GL_RENDERBUFFER, samples, GLES30.GL_RGBA8, width, height
+            )
+            GLES30.glFramebufferRenderbuffer(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_RENDERBUFFER, msaaColorRboId
+            )
+            if (msaaDepthRboId != 0) {
+                GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, msaaDepthRboId)
+                GLES30.glRenderbufferStorageMultisample(
+                    GLES30.GL_RENDERBUFFER, samples, GlDepthFormat.INTERNAL_FORMAT, width, height
+                )
+                GLES30.glFramebufferRenderbuffer(
+                    GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
+                    GLES30.GL_RENDERBUFFER, msaaDepthRboId
+                )
+            }
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, 0)
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                releaseStillMsaa()
+                lastStillMsaaApplied = false
+                lastStillMsaaSamples = 1
+                return false
+            }
+            msaaWidth = width
+            msaaHeight = height
+            msaaSamples = samples
+            lastStillMsaaApplied = true
+            lastStillMsaaSamples = samples
+            return true
+        } catch (_: Throwable) {
+            releaseStillMsaa()
+            lastStillMsaaApplied = false
+            lastStillMsaaSamples = 1
+            return false
+        }
+    }
+
+    private fun releaseStillMsaa() {
+        try {
+            if (msaaFboId != 0) {
+                renderGraph.resourceOwner.queueDeleteFramebuffer(msaaFboId)
+                msaaFboId = 0
+            }
+            if (msaaColorRboId != 0) {
+                renderGraph.resourceOwner.untrackRenderbuffer(msaaColorRboId)
+                GLES30.glDeleteRenderbuffers(1, intArrayOf(msaaColorRboId), 0)
+                msaaColorRboId = 0
+            }
+            if (msaaDepthRboId != 0) {
+                renderGraph.resourceOwner.untrackRenderbuffer(msaaDepthRboId)
+                GLES30.glDeleteRenderbuffers(1, intArrayOf(msaaDepthRboId), 0)
+                msaaDepthRboId = 0
+            }
+        } catch (_: Throwable) {
+            msaaFboId = 0
+            msaaColorRboId = 0
+            msaaDepthRboId = 0
+        }
+        msaaWidth = 0
+        msaaHeight = 0
+        msaaSamples = 1
     }
 
     private fun releaseFbo() {
+        releaseStillMsaa()
         try {
             if (fboId != 0) {
                 GLES30.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
@@ -437,6 +614,122 @@ class OffscreenRenderer {
     }
 
     /**
+     * R3.1: seeds the multisample target with the base photo. The bitmap is uploaded into
+     * `fboColorTexId` (the resolve texture) first, then blitted with a fullscreen quad so the
+     * multisample colour attachment receives the correct bottom-left orientation before effects.
+     */
+    private fun drawBasePhotoQuad(textureId: Int, width: Int, height: Int) {
+        if (!ensureBasePhotoResources()) return
+        GLES30.glViewport(0, 0, width, height)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        // The triangle strip's second triangle is clockwise; culling must be off for a full quad.
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glDepthMask(false)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glUseProgram(basePhotoProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+        if (basePhotoTexLoc >= 0) GLES30.glUniform1i(basePhotoTexLoc, 0)
+        GLES30.glBindVertexArray(basePhotoVao)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glDepthMask(true)
+    }
+
+    private fun ensureBasePhotoResources(): Boolean {
+        if (basePhotoProgram != 0 && basePhotoVao != 0) return true
+        return try {
+            val program = createOffscreenProgram(VS_BASE_PHOTO, FS_BASE_PHOTO)
+            if (program == 0) return false
+            val vaos = IntArray(1)
+            val vbos = IntArray(1)
+            GLES30.glGenVertexArrays(1, vaos, 0)
+            GLES30.glGenBuffers(1, vbos, 0)
+            if (vaos[0] == 0 || vbos[0] == 0) {
+                GLES30.glDeleteProgram(program)
+                return false
+            }
+            basePhotoProgram = program
+            basePhotoVao = vaos[0]
+            basePhotoVbo = vbos[0]
+            renderGraph.resourceOwner.trackProgram(basePhotoProgram)
+            renderGraph.resourceOwner.trackVao(basePhotoVao)
+            renderGraph.resourceOwner.trackBuffer(basePhotoVbo)
+
+            val quad = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+            val buffer = ByteBuffer.allocateDirect(quad.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+            buffer.put(quad)
+            buffer.position(0)
+            GLES30.glBindVertexArray(basePhotoVao)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, basePhotoVbo)
+            GLES30.glBufferData(
+                GLES30.GL_ARRAY_BUFFER, quad.size * 4, buffer, GLES30.GL_STATIC_DRAW
+            )
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
+            GLES30.glBindVertexArray(0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+            basePhotoTexLoc = GLES30.glGetUniformLocation(basePhotoProgram, "uTexture")
+            true
+        } catch (_: Throwable) {
+            releaseBasePhotoResources()
+            false
+        }
+    }
+
+    private fun releaseBasePhotoResources() {
+        if (basePhotoProgram != 0) {
+            renderGraph.resourceOwner.queueDeleteProgram(basePhotoProgram)
+            basePhotoProgram = 0
+        }
+        if (basePhotoVao != 0) {
+            renderGraph.resourceOwner.queueDeleteVao(basePhotoVao)
+            basePhotoVao = 0
+        }
+        if (basePhotoVbo != 0) {
+            renderGraph.resourceOwner.queueDeleteBuffer(basePhotoVbo)
+            basePhotoVbo = 0
+        }
+        basePhotoTexLoc = -1
+    }
+
+    private fun createOffscreenProgram(vsSource: String, fsSource: String): Int {
+        val vs = compileOffscreenShader(GLES30.GL_VERTEX_SHADER, vsSource)
+        val fs = compileOffscreenShader(GLES30.GL_FRAGMENT_SHADER, fsSource)
+        if (vs == 0 || fs == 0) return 0
+        val program = GLES30.glCreateProgram()
+        GLES30.glAttachShader(program, vs)
+        GLES30.glAttachShader(program, fs)
+        GLES30.glLinkProgram(program)
+        val linked = IntArray(1)
+        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linked, 0)
+        GLES30.glDeleteShader(vs)
+        GLES30.glDeleteShader(fs)
+        if (linked[0] == 0) {
+            GLES30.glDeleteProgram(program)
+            return 0
+        }
+        return program
+    }
+
+    private fun compileOffscreenShader(type: Int, source: String): Int {
+        val shader = GLES30.glCreateShader(type)
+        GLES30.glShaderSource(shader, source)
+        GLES30.glCompileShader(shader)
+        val compiled = IntArray(1)
+        GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, compiled, 0)
+        if (compiled[0] == 0) {
+            GLES30.glDeleteShader(shader)
+            return 0
+        }
+        return shader
+    }
+
+    /**
      * Renders the evaluated `CompiledEffect` onto a copy of `baseBitmap` using either the owned
      * EGL offscreen FBO pipeline or the documented CPU fallback when EGL/FBO hardware is unavailable
      * or `forceCpuFallback` is requested.
@@ -460,7 +753,8 @@ class OffscreenRenderer {
 
         if (!forceCpuFallback) {
             val eglReady = initEglContext(width, height, sharedContext)
-            if (eglReady && ensureOffscreenFbo(width, height)) {
+            val requestedSamples = resolveStillSamples(effect, tierConfig)
+            if (eglReady && ensureOffscreenFbo(width, height, requestedSamples)) {
                 val eglResult = renderViaEglOffscreen(baseBitmap, effect, faceState, evaluator, width, height, tierMaxTexSize, tierConfig)
                 if (eglResult != null) {
                     return eglResult
@@ -473,11 +767,30 @@ class OffscreenRenderer {
         }
 
         // Documented CPU fallback for sprite/faceMesh/model effects or headless/incompatible devices.
+        // R3.1: the software rasterizer has no MSAA; report AA disabled instead of faking parity.
+        lastStillMsaaApplied = false
+        lastStillMsaaSamples = 1
         // R2: still capture is a Capture target, so display-only overlay nodes are excluded.
         return renderCpuFallback(
             baseBitmap, effect, faceState, evaluator, tierMaxTexSize, tierConfig,
             renderOverlayNodes = false
         )
+    }
+
+    /**
+     * R3.1: same sample policy as the live/video R3 path — `MsaaPolicy.resolveSamples` with the
+     * effective tier's `disableMsaa` (explicit tier config when supplied, otherwise resolved).
+     */
+    private fun resolveStillSamples(
+        effect: CompiledEffect,
+        tierConfig: TierPolicy.EffectiveTierConfig?
+    ): Int {
+        val tierDisablesMsaa = tierConfig?.disableMsaa ?: TierPolicy.resolveEffectiveTier(
+            effect = effect,
+            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+            governorMaxTextureSize = 1024
+        ).disableMsaa
+        return MsaaPolicy.resolveSamples(effect, tierDisablesMsaa)
     }
 
     private fun renderViaEglOffscreen(
@@ -510,8 +823,25 @@ class OffscreenRenderer {
             if (flippedBaseBmp !== baseBitmap && !flippedBaseBmp.isRecycled) {
                 flippedBaseBmp.recycle()
             }
-            GLES30.glDepthMask(true)
-            GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+            // R3.1: only take the multisample path when the base-photo blit is available; otherwise
+            // render single-sample rather than lose the camera background.
+            val useMsaa = msaaFboId != 0 && ensureBasePhotoResources()
+            if (!useMsaa) {
+                lastStillMsaaApplied = false
+                lastStillMsaaSamples = 1
+            }
+            if (useMsaa) {
+                // Draw the base photo into the multisample target, then run effects there.
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, msaaFboId)
+                GLES30.glViewport(0, 0, width, height)
+                GLES30.glClearColor(0f, 0f, 0f, 0f)
+                GLES30.glDepthMask(true)
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+                drawBasePhotoQuad(fboColorTexId, width, height)
+            } else {
+                GLES30.glDepthMask(true)
+                GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+            }
             photoStageOrderScratch.add("BASE_PHOTO_FBO")
 
             // 2. Render scene effects & GPU PostRenderer (once) directly inside the FBO over the base photo
@@ -535,8 +865,13 @@ class OffscreenRenderer {
                 renderOverlayNodes = false,
                 // R1.2: explicit scene resources for custom `$scene` reads.
                 sceneFboId = fboId,
-                sceneColorTexId = fboColorTexId
+                sceneColorTexId = fboColorTexId,
+                // R3.1: render into the multisample target and resolve into `fboId`.
+                sceneMsaaFboId = if (useMsaa) msaaFboId else 0,
+                sceneMsaaSamples = if (useMsaa) msaaSamples else 1
             )
+            // Resolve even when tier policy skipped the post/overlay stages, then read `fboId`.
+            renderGraph.resolveSceneMsaaIfNeeded()
             GLES30.glFinish()
             photoStageOrderScratch.add("EFFECTS")
             renderedNodeIdsScratch.addAll(renderGraph.lastRenderedNodeIds)
@@ -545,7 +880,8 @@ class OffscreenRenderer {
                 photoStageOrderScratch.add("POST_ONCE")
             }
 
-            // 3. Read back the finished FBO (no CPU double application of PostRenderer!)
+            // 3. Read back the resolved single-sample FBO (no CPU double application of PostRenderer!)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
             val pixelBuf = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
             GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixelBuf)
             pixelBuf.rewind()
@@ -567,7 +903,8 @@ class OffscreenRenderer {
                 backendUsed = RenderBackend.EGL_OFFSCREEN,
                 renderedNodeCount = visibleRenderNodes,
                 sharingReport = getSharingReport(),
-                allocatedOverlayBytes = overlayBytes
+                allocatedOverlayBytes = overlayBytes,
+                msaaSamples = if (useMsaa) msaaSamples else 1
             )
         } catch (t: Throwable) {
             Log.w(TAG, "EGL FBO render failed (${t.message}), switching to documented CPU fallback")
@@ -629,7 +966,8 @@ class OffscreenRenderer {
                 backendUsed = RenderBackend.CPU_FALLBACK,
                 renderedNodeCount = 0,
                 sharingReport = getSharingReport(),
-                allocatedOverlayBytes = 0L
+                allocatedOverlayBytes = 0L,
+                msaaSamples = 1
             )
         }
 
@@ -942,7 +1280,9 @@ class OffscreenRenderer {
             backendUsed = RenderBackend.CPU_FALLBACK,
             renderedNodeCount = renderedNodes,
             sharingReport = getSharingReport(),
-            allocatedOverlayBytes = transientAllocatedBytes
+            allocatedOverlayBytes = transientAllocatedBytes,
+            // R3.1: the CPU rasterizer has no MSAA; never report fake parity.
+            msaaSamples = 1
         )
     }
 
@@ -1969,6 +2309,7 @@ class OffscreenRenderer {
             if (disp != null && disp != EGL14.EGL_NO_DISPLAY) {
                 makeCurrent()
                 releaseFbo()
+                releaseBasePhotoResources()
                 renderGraph.release()
                 EGL14.eglMakeCurrent(
                     disp,

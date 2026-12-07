@@ -453,7 +453,8 @@ class Category8R0ContractLockUnitTest {
         assertEquals(
             setOf(
                 "colorGrade", "blur", "skinSoften", "bilateral", "softFocus",
-                "warp", "colorMatrix", "vignette", "lut", "grain", "sharpen"
+                "warp", "colorMatrix", "vignette", "lut", "grain", "sharpen",
+                "depthFade"
             ),
             PostRenderer.SUPPORTED_EFFECTS
         )

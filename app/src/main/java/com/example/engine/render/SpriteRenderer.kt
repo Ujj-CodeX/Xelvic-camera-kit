@@ -832,7 +832,10 @@ class SpriteRenderer {
         // only used for the flipbook half-texel inset. Kept separate so SceneEvaluator (which reads
         // the compiled asset) and the GL draw agree on the aspect ratio.
         layoutTexWidth: Int = texWidth,
-        layoutTexHeight: Int = texHeight
+        layoutTexHeight: Int = texHeight,
+        // R4c: bind the logarithmic-depth program variant's uniforms (no-op for linear).
+        logDepthEnabled: Boolean = false,
+        logDepthFarScale: Float = 0f
     ) {
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
@@ -877,6 +880,7 @@ class SpriteRenderer {
         GLES30.glFrontFace(frontFaceMode)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glUseProgram(program)
+        MaterialRegistry.applyLogDepthUniforms(program, logDepthEnabled, logDepthFarScale)
         val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         val uColorLoc = GLES30.glGetUniformLocation(program, "uColor")
         val uHasTexLoc = GLES30.glGetUniformLocation(program, "uHasTexture")

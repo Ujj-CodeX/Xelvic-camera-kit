@@ -162,7 +162,10 @@ class ModelRenderer {
         occlusionMapTexId: Int = 0,
         emissiveMapTexId: Int = 0,
         allMaterials: Map<String, CompiledMaterial> = emptyMap(),
-        signalSlots: FloatArray? = null
+        signalSlots: FloatArray? = null,
+        // R4c: select the logarithmic-depth program variants and bind uLogDepthFC.
+        logDepthEnabled: Boolean = false,
+        logDepthFarScale: Float = 0f
     ) {
         lastDrawnPrimitiveCount = 0
         lastResolvedSubnodeMaterials.clear()
@@ -247,12 +250,22 @@ class ModelRenderer {
             lastBoundTemplate = effectiveTemplate
 
             val prog = when (effectiveTemplate) {
-                "pbr@1" -> if (programs.programPbr != 0) programs.programPbr else programs.programLambert
-                "lambert@1" -> programs.programLambert
-                else -> programs.programUnlit
+                "pbr@1" -> when {
+                    programs.programPbr != 0 ->
+                        if (logDepthEnabled && programs.programPbrLog != 0) programs.programPbrLog else programs.programPbr
+                    logDepthEnabled && programs.programLambertLog != 0 -> programs.programLambertLog
+                    else -> programs.programLambert
+                }
+                "lambert@1" ->
+                    if (logDepthEnabled && programs.programLambertLog != 0) programs.programLambertLog
+                    else programs.programLambert
+                else ->
+                    if (logDepthEnabled && programs.programUnlitLog != 0) programs.programUnlitLog
+                    else programs.programUnlit
             }
             try {
                 GLES30.glUseProgram(prog)
+                MaterialRegistry.applyLogDepthUniforms(prog, logDepthEnabled, logDepthFarScale)
             } catch (_: Throwable) {
             }
 

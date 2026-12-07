@@ -925,7 +925,10 @@ class FaceMeshRenderer {
         cameraTextureId: Int = 0,
         scale: Float = 1f,
         expressionMultiplier: Float = 1f,
-        viewportAspect: Float = 9f / 16f
+        viewportAspect: Float = 9f / 16f,
+        // R4c: bind the logarithmic-depth program variant's uniforms (no-op for linear).
+        logDepthEnabled: Boolean = false,
+        logDepthFarScale: Float = 0f
     ) {
         val clampedOpacity = opacity.coerceIn(0f, 1f)
         val parsedBlend = BlendMode.fromString(blendMode)
@@ -991,6 +994,7 @@ class FaceMeshRenderer {
         }
 
         GLES30.glUseProgram(program)
+        MaterialRegistry.applyLogDepthUniforms(program, logDepthEnabled, logDepthFarScale)
         val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         val uOpacityLoc = GLES30.glGetUniformLocation(program, "uOpacity")
         val uHasMaskLoc = GLES30.glGetUniformLocation(program, "uHasMask")
@@ -1107,7 +1111,10 @@ class FaceMeshRenderer {
         blendMode: String = "alpha",
         cull: Boolean = false,
         cameraTextureId: Int = 0,
-        partsMask: Int = FaceMeshParts.ALL
+        partsMask: Int = FaceMeshParts.ALL,
+        // R4c: bind the logarithmic-depth program variant's uniforms (no-op for linear).
+        logDepthEnabled: Boolean = false,
+        logDepthFarScale: Float = 0f
     ) {
         val clampedOpacity = opacity.coerceIn(0f, 1f)
         val parsedBlend = BlendMode.fromString(blendMode)
@@ -1165,6 +1172,7 @@ class FaceMeshRenderer {
         }
 
         GLES30.glUseProgram(program)
+        MaterialRegistry.applyLogDepthUniforms(program, logDepthEnabled, logDepthFarScale)
         val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         val uOpacityLoc = GLES30.glGetUniformLocation(program, "uOpacity")
         val uHasMaskLoc = GLES30.glGetUniformLocation(program, "uHasMask")

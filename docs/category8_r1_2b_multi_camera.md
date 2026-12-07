@@ -29,7 +29,8 @@ scene camera ($scene):
 - RT chaining is expressed by a custom pass on the scene camera:
   `reads: ["$rt:ui_rt"], writes: "$scene"`.
 - Post/overlay execute once on the scene camera; per-camera post/overlay is not implemented.
-- Non-scene prepass renders the primary tracked face only.
+- Non-scene prepass renders every visible shared-effect face (primary + additional instances) as
+  of R1.3c ([`category8_r1_3c_additional_face_prepass.md`](category8_r1_3c_additional_face_prepass.md)).
 
 ### Example
 

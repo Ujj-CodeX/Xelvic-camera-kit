@@ -19,12 +19,40 @@
 > camera near/far.
 > R2.1: [`category8_r2_live_capture_overlay.md`](category8_r2_live_capture_overlay.md) separates
 > display-only overlay content from the Capture/Live scene; still capture excludes overlay.
+> R2.1: [`category8_r2_live_capture_overlay.md`](category8_r2_live_capture_overlay.md) separates
+> display-only overlay content from the Capture/Live scene; still capture excludes overlay.
+> R2.2: [`category8_r2_2_capture_resolution.md`](category8_r2_2_capture_resolution.md) renders the
+> Capture target at the encoder resolution independent of the display surface.
+> R3: [`category8_r3_msaa.md`](category8_r3_msaa.md) adds 2×/4× MSAA on the `$scene` target with
+> multisample resolve before post/presentation, 3D-only `whenRequired`, and tier demotion.
+> R3.1: [`category8_r3_1_still_photo_msaa.md`](category8_r3_1_still_photo_msaa.md) applies the same
+> policy to the owned-EGL still path (multisample draw FBO → single-sample resolve → readback) and
+> reports AA disabled explicitly on the CPU fallback.
+> R4a: [`category8_r4_depth_earlyz.md`](category8_r4_depth_earlyz.md) adds sampleable D24/D24S8 depth
+> on `$scene`, `depthBuffer` forceOn/Off, `$depth` pass reads and front-to-back opaque sorting.
+> R4b: [`category8_r4b_depth_fade.md`](category8_r4b_depth_fade.md) adds the allow-listed
+> `post.depthFade@1` depth-consuming effect and records the Early-Z opaque-path audit.
 > R1.2a: [`category8_r1_2_resource_binding.md`](category8_r1_2_resource_binding.md) makes `$scene`
 > pool-owned (RGBA8+D24) and resolves `$camera`/`$scene`/`$rt` explicitly for custom passes.
 > R1.2b: [`category8_r1_2b_multi_camera.md`](category8_r1_2b_multi_camera.md) executes one scene
 > camera plus named-RT cameras with `$rt` → `$scene` chaining.
-> Capture resolution (R2.2), orthographic cameras, per-camera post/overlay, MSAA/TAA and
-> sampleable depth remain future phases and are rejected by the validator until then.
+> R1.3: [`category8_r1_3_orthographic.md`](category8_r1_3_orthographic.md) adds orthographic
+> cameras (`orthographicSize`, per-camera projection for the scene camera and named-RT prepass,
+> `render.orthographic@1`).
+> R1.3b: [`category8_r1_3b_per_camera_post.md`](category8_r1_3b_per_camera_post.md) runs a
+> non-scene camera's layer-filtered post nodes after its content into its own target, with a
+> per-target-size PostRenderer ping-pong cache; per-camera overlay/custom passes stay deferred.
+> R1.3c: [`category8_r1_3c_additional_face_prepass.md`](category8_r1_3c_additional_face_prepass.md)
+> renders every visible shared-effect face into each named-RT camera target, per-face masks/
+> geometry/occluders and layer filtering, capped at two faces.
+> Device gates: [`category8_device_golden_gates.md`](category8_device_golden_gates.md) registers the
+> R2.1→R4b device checks (`DeviceGoldenGates` + CI tests) with the runbook and result template.
+> R4c: [`category8_r4c_log_depth_alpha_test.md`](category8_r4c_log_depth_alpha_test.md) adds
+> shader-wide logarithmic-depth variants for every depth writer (unlit/lambert/pbr/faceTexture/
+> occluder), validates `depthMode: log` on the `$scene` camera with the canonical graph, and splits
+> `OPAQUE_NODES` into discard-free `opaqueCore` followed by discard-based `opaqueMask`.
+> Per-camera overlay/custom passes, TAA and OIT remain future phases and are rejected by the
+> validator until then.
 
 ---
 

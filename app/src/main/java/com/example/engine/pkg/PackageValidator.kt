@@ -599,9 +599,9 @@ object PackageValidator {
      * Category 8 R1.1 validation for the optional `renderGraph` block.
      *
      * Fails closed on unknown fields, undeclared layer/target references, and any declared
-     * capability the current runtime does not execute (multi-camera, orthographic projection,
-     * MSAA/TAA, depth textures, Live/Capture/Overlay splits). The supported subset is exactly the
-     * implicit pre-R1 behaviour plus layer selection and a single camera's near/far range.
+     * capability the current runtime does not execute (TAA, per-camera post/overlay, Live/Capture/
+     * Overlay splits). R1.3 executes perspective and orthographic cameras, layer selection,
+     * per-camera targets, near/far and `orthographicSize`.
      */
     private fun validateRenderGraph(
         manifestJson: JSONObject,
@@ -767,11 +767,31 @@ object PackageValidator {
                     val aa = rt.optString("antialiasing", "").trim()
                     when {
                         isEnumToken(aa, "disabled") -> Unit
-                        isEnumToken(aa, "msaa", "taa") -> return ValidationResult.fail(
-                            "$prefix.antialiasing '$aa' is not available in this runtime (R3/R5)"
+                        isEnumToken(aa, "msaa") -> {
+                            if (id != CompiledRenderResources.SCENE_TARGET) {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing MSAA is only supported on the " +
+                                        "'${CompiledRenderResources.SCENE_TARGET}' target in R3"
+                                )
+                            }
+                            if (targetFormats[id] == "r8") {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing MSAA requires an rgba8 colour target"
+                                )
+                            }
+                            val passesArr = manifestJson.optJSONArray("passes")
+                            if (passesArr != null && passesArr.length() > 0) {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing MSAA is only supported with the canonical " +
+                                        "pass graph; custom 'passes' are not supported in R3"
+                                )
+                            }
+                        }
+                        isEnumToken(aa, "taa") -> return ValidationResult.fail(
+                            "$prefix.antialiasing 'taa' is not available in this runtime (R5)"
                         )
                         else -> return ValidationResult.fail(
-                            "$prefix.antialiasing has unsupported value '$aa' (allowed: disabled)"
+                            "$prefix.antialiasing has unsupported value '$aa' (allowed: disabled, msaa)"
                         )
                     }
                 }
@@ -799,10 +819,25 @@ object PackageValidator {
                     }
                 }
                 if (rt.optBoolean("depthTexture", false)) {
-                    return ValidationResult.fail("$prefix.depthTexture is not available in this runtime (R4)")
+                    if (id != CompiledRenderResources.SCENE_TARGET) {
+                        return ValidationResult.fail(
+                            "$prefix.depthTexture is only supported on the " +
+                                "'${CompiledRenderResources.SCENE_TARGET}' target in R4"
+                        )
+                    }
+                    if (isEnumToken(rt.optString("antialiasing", ""), "msaa")) {
+                        return ValidationResult.fail(
+                            "$prefix.depthTexture cannot be combined with MSAA in R4"
+                        )
+                    }
                 }
                 if (rt.optBoolean("stencil", false)) {
-                    return ValidationResult.fail("$prefix.stencil is not available in this runtime (R4)")
+                    if (id != CompiledRenderResources.SCENE_TARGET) {
+                        return ValidationResult.fail(
+                            "$prefix.stencil is only supported on the " +
+                                "'${CompiledRenderResources.SCENE_TARGET}' target in R4"
+                        )
+                    }
                 }
                 if (rt.optBoolean("generateMipmaps", false)) {
                     return ValidationResult.fail("$prefix.generateMipmaps is not available in this runtime")
@@ -835,15 +870,15 @@ object PackageValidator {
                 if (id.isEmpty()) return ValidationResult.fail("$prefix.id is required")
                 if (!cameraIds.add(id)) return ValidationResult.fail("$prefix.id duplicates camera '$id'")
 
+                var isOrthographic = false
                 if (cam.has("type") && !cam.isNull("type")) {
                     val type = cam.optString("type", "").trim()
                     when {
                         isEnumToken(type, "perspective") -> Unit
-                        isEnumToken(type, "orthographic") -> return ValidationResult.fail(
-                            "$prefix.type 'orthographic' is not available in this runtime (deferred)"
-                        )
+                        isEnumToken(type, "orthographic") -> isOrthographic = true
                         else -> return ValidationResult.fail(
-                            "$prefix.type has unsupported value '$type' (allowed: perspective)"
+                            "$prefix.type has unsupported value '$type' " +
+                                "(allowed: perspective, orthographic)"
                         )
                     }
                 }
@@ -908,16 +943,50 @@ object PackageValidator {
                 if (!far.isFinite() || far <= near) {
                     return ValidationResult.fail("$prefix.far must be finite and > near")
                 }
+                if (cam.has("orthographicSize") && !cam.isNull("orthographicSize")) {
+                    val raw = cam.opt("orthographicSize") as? Number
+                        ?: return ValidationResult.fail("$prefix.orthographicSize must be a number")
+                    val size = raw.toDouble()
+                    if (!size.isFinite() || size <= 0.0) {
+                        return ValidationResult.fail(
+                            "$prefix.orthographicSize must be finite and > 0"
+                        )
+                    }
+                    if (!isOrthographic) {
+                        return ValidationResult.fail(
+                            "$prefix.orthographicSize is only supported for orthographic cameras"
+                        )
+                    }
+                }
 
                 if (cam.has("depthMode") && !cam.isNull("depthMode")) {
                     val mode = cam.optString("depthMode", "").trim()
                     when {
                         isEnumToken(mode, "regular") -> Unit
-                        isEnumToken(mode, "log", "logarithmic") -> return ValidationResult.fail(
-                            "$prefix.depthMode '$mode' is not available in this runtime (R4)"
-                        )
+                        isEnumToken(mode, "log", "logarithmic") -> {
+                            // R4c: log depth is shader-wide, so it is scoped to the scene camera and
+                            // the canonical 9-stage graph. Custom pass graphs and named RT cameras
+                            // would mix depth encodings.
+                            if (target != CompiledRenderResources.SCENE_TARGET) {
+                                return ValidationResult.fail(
+                                    "$prefix.depthMode '$mode' is only supported on the " +
+                                        "'${CompiledRenderResources.SCENE_TARGET}' target"
+                                )
+                            }
+                            if ((manifestJson.optJSONArray("passes")?.length() ?: 0) > 0) {
+                                return ValidationResult.fail(
+                                    "$prefix.depthMode '$mode' is only supported with the canonical " +
+                                        "pass graph; custom 'passes' are not supported in R4c"
+                                )
+                            }
+                            if (isOrthographic) {
+                                return ValidationResult.fail(
+                                    "$prefix.depthMode '$mode' is not supported for orthographic cameras"
+                                )
+                            }
+                        }
                         else -> return ValidationResult.fail(
-                            "$prefix.depthMode has unsupported value '$mode' (allowed: regular)"
+                            "$prefix.depthMode has unsupported value '$mode' (allowed: regular, log)"
                         )
                     }
                 }
@@ -976,6 +1045,41 @@ object PackageValidator {
                     "renderGraph.cameras must contain exactly one camera targeting " +
                         "'${CompiledRenderResources.SCENE_TARGET}' (found $sceneCameraCount)"
                 )
+            }
+
+            // R1.3 executes per-camera post only. Overlay nodes remain scene-camera/display-only,
+            // so an overlay on a layer the scene camera does not select would be silently skipped.
+            val sceneCameraLayers = LinkedHashSet<String>()
+            for (i in 0 until camArr.length()) {
+                val cam = camArr.optJSONObject(i) ?: continue
+                val target = cam.optString("target", CompiledRenderResources.SCENE_TARGET)
+                    .trim().ifEmpty { CompiledRenderResources.SCENE_TARGET }
+                if (target != CompiledRenderResources.SCENE_TARGET) continue
+                val layersArr = cam.optJSONArray("layers")
+                if (layersArr != null) {
+                    for (j in 0 until layersArr.length()) {
+                        val name = (layersArr.opt(j) as? String)?.trim()
+                        if (!name.isNullOrEmpty()) sceneCameraLayers.add(name)
+                    }
+                }
+                break
+            }
+            if (sceneCameraLayers.isEmpty()) {
+                sceneCameraLayers.add(CompiledRenderResources.DEFAULT_LAYER)
+            }
+            if (nodes != null) {
+                for (i in 0 until nodes.length()) {
+                    val node = nodes.optJSONObject(i) ?: continue
+                    if (!node.optString("type", "").trim().equals("overlay", ignoreCase = true)) continue
+                    val nodeLayer = node.optString("layer", CompiledRenderResources.DEFAULT_LAYER)
+                        .trim().ifEmpty { CompiledRenderResources.DEFAULT_LAYER }
+                    if (nodeLayer !in sceneCameraLayers) {
+                        return ValidationResult.fail(
+                            "Node '${node.optString("id", "node_$i")}' overlay layer '$nodeLayer' " +
+                                "is not selected by the scene camera; per-camera overlay is deferred (R1.3)"
+                        )
+                    }
+                }
             }
         }
 

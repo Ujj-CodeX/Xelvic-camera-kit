@@ -69,6 +69,10 @@ class OccluderPass {
 
     private val delScratch = IntArray(1)
 
+    // R4c: logarithmic-depth state for this pass (log program + uLogDepthFC).
+    private var logDepthEnabled: Boolean = false
+    private var logDepthFarScale: Float = 0f
+
     var lastFrontFaceMode: Int = GLES30.GL_CCW
         private set
 
@@ -319,7 +323,13 @@ class OccluderPass {
     }
 
     @JvmOverloads
-    fun beginPass(frontFacing: Boolean = false) {
+    fun beginPass(
+        frontFacing: Boolean = false,
+        logDepthEnabled: Boolean = false,
+        logDepthFarScale: Float = 0f
+    ) {
+        this.logDepthEnabled = logDepthEnabled
+        this.logDepthFarScale = logDepthFarScale
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
         lastFrontFaceDuring = frontFaceMode
@@ -377,6 +387,7 @@ class OccluderPass {
         if (mesh.vao == 0) return
 
         GLES30.glUseProgram(program)
+        MaterialRegistry.applyLogDepthUniforms(program, logDepthEnabled, logDepthFarScale)
         val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, mvpMatrix, 0)
 
@@ -389,6 +400,7 @@ class OccluderPass {
         if (boxVao == 0) return
 
         GLES30.glUseProgram(program)
+        MaterialRegistry.applyLogDepthUniforms(program, logDepthEnabled, logDepthFarScale)
         val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, mvpMatrix, 0)
 
@@ -530,6 +542,7 @@ class OccluderPass {
         if (program == 0) return
 
         GLES30.glUseProgram(program)
+        MaterialRegistry.applyLogDepthUniforms(program, logDepthEnabled, logDepthFarScale)
         val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         for (mesh in model.meshes) {
             if (mesh.vao == 0 || mesh.indexCount <= 0) continue

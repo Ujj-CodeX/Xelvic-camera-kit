@@ -381,7 +381,7 @@ class MaterialRegistry {
         """
 
         // Face Texture Shaders (faceTexture@1 — README Section 5.8, 11.4 & 21 Step 8)
-        private const val VS_FACE_TEXTURE = """#version 300 es
+        internal const val VS_FACE_TEXTURE = """#version 300 es
             layout(location = 0) in vec3 aPosition;
             layout(location = 1) in vec2 aTexCoord;
             layout(location = 2) in float aRegionMask;
@@ -399,7 +399,7 @@ class MaterialRegistry {
             }
         """
 
-        private const val FS_FACE_TEXTURE = """#version 300 es
+        internal const val FS_FACE_TEXTURE = """#version 300 es
             precision mediump float;
             in vec2 vTexCoord;
             in float vRegionMask;
@@ -491,7 +491,7 @@ class MaterialRegistry {
         """
 
         // Occluder (Depth-only) Shaders
-        private const val VS_OCCLUDER = """#version 300 es
+        internal const val VS_OCCLUDER = """#version 300 es
             layout(location = 0) in vec3 aPosition;
             uniform mat4 uMVP;
             void main() {
@@ -499,7 +499,7 @@ class MaterialRegistry {
             }
         """
 
-        private const val FS_OCCLUDER = """#version 300 es
+        internal const val FS_OCCLUDER = """#version 300 es
             precision lowp float;
             out vec4 fragColor;
             void main() {
@@ -515,6 +515,86 @@ class MaterialRegistry {
                 template == "occluder@1" ||
                 template == "recolor@1" ||
                 template == "pixel.recolor@1"
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // R4c — logarithmic depth shader variants
+        //
+        // Every depth-writing shader (unlit/lambert/pbr/faceTexture/occluder) gets an opt-in log
+        // variant generated from its linear source. The linear constants above stay byte-identical,
+        // so preview/video/photo output is unchanged when `depthMode` is `regular`.
+        //
+        // The variant:
+        //  - forwards `gl_Position.w` (perspective view distance) as a highp varying,
+        //  - writes `gl_FragDepth = log2(1 + viewDistance) / log2(1 + far)`.
+        //
+        // Writing gl_FragDepth disables Early-Z; that is the documented trade-off and only the log
+        // program is affected. `uLogDepthFC` is the precomputed `1 / log2(1 + far)`.
+        // -----------------------------------------------------------------------------------------
+
+        /** Precomputed shader scale `1 / log2(1 + far)` for `gl_FragDepth`. */
+        fun logDepthFarScale(far: Float): Float {
+            val safeFar = far.coerceAtLeast(1.0001f)
+            return (1.0 / (kotlin.math.ln(1.0 + safeFar) / kotlin.math.ln(2.0))).toFloat()
+        }
+
+        /** CPU mirror of the shader formula, clamped to the [0,1] depth range. */
+        fun logDepthValue(viewDistance: Float, far: Float): Float {
+            val d = viewDistance.coerceAtLeast(0f)
+            val log2Distance = (kotlin.math.ln(1.0 + d) / kotlin.math.ln(2.0)).toFloat()
+            return (log2Distance * logDepthFarScale(far)).coerceIn(0f, 1f)
+        }
+
+        /** Injects the log-depth varying/assignment into a vertex shader source. */
+        fun buildLogDepthVertexShader(source: String): String {
+            val withDecl = source.replaceFirst(
+                "#version 300 es",
+                "#version 300 es\nout highp float vLogViewDepth;"
+            )
+            val mainClose = withDecl.lastIndexOf('}')
+            if (mainClose < 0) return withDecl
+            return buildString {
+                append(withDecl, 0, mainClose)
+                append("    vLogViewDepth = gl_Position.w;\n")
+                append(withDecl, mainClose, withDecl.length)
+            }
+        }
+
+        /** Injects the log-depth uniforms/varying and `gl_FragDepth` write into a fragment shader. */
+        fun buildLogDepthFragmentShader(source: String): String {
+            val withDecl = source.replaceFirst(
+                "#version 300 es",
+                "#version 300 es\n" +
+                    "in highp float vLogViewDepth;\n" +
+                    "uniform mediump int uLogDepthEnabled;\n" +
+                    "uniform highp float uLogDepthFC;"
+            )
+            val mainClose = withDecl.lastIndexOf('}')
+            if (mainClose < 0) return withDecl
+            return buildString {
+                append(withDecl, 0, mainClose)
+                append("    if (uLogDepthEnabled == 1) {\n")
+                append("        highp float logDepth = log2(1.0 + max(vLogViewDepth, 0.0)) * uLogDepthFC;\n")
+                append("        gl_FragDepth = clamp(logDepth, 0.0, 1.0);\n")
+                append("    }\n")
+                append(withDecl, mainClose, withDecl.length)
+            }
+        }
+
+        /**
+         * Binds the log-depth uniforms. A no-op for linear programs (the parameters do not exist),
+         * so callers may invoke this unconditionally with `enabled = false`.
+         */
+        fun applyLogDepthUniforms(program: Int, enabled: Boolean, farScale: Float) {
+            if (program == 0) return
+            try {
+                val enabledLoc = GLES30.glGetUniformLocation(program, "uLogDepthEnabled")
+                if (enabledLoc != -1) GLES30.glUniform1i(enabledLoc, if (enabled) 1 else 0)
+                val fcLoc = GLES30.glGetUniformLocation(program, "uLogDepthFC")
+                if (fcLoc != -1) GLES30.glUniform1f(fcLoc, if (enabled) farScale else 0f)
+            } catch (_: Throwable) {
+                // Headless JVM test environment
+            }
         }
 
         /**
@@ -894,18 +974,50 @@ class MaterialRegistry {
     var programFaceTexture = 0; private set
     var programOccluder = 0; private set
 
+    // R4c: logarithmic-depth program variants. Zero when log depth is unavailable/unsupported.
+    var programUnlitLog = 0; private set
+    var programLambertLog = 0; private set
+    var programPbrLog = 0; private set
+    var programFaceTextureLog = 0; private set
+    var programOccluderLog = 0; private set
+
     fun init() {
         programUnlit = 0
         programLambert = 0
         programPbr = 0
         programFaceTexture = 0
         programOccluder = 0
+        programUnlitLog = 0
+        programLambertLog = 0
+        programPbrLog = 0
+        programFaceTextureLog = 0
+        programOccluderLog = 0
         try {
             programUnlit = createProgram(VS_UNLIT, FS_UNLIT)
             programLambert = createProgram(VS_LAMBERT, FS_LAMBERT)
             programPbr = createProgram(VS_PBR, FS_PBR)
             programFaceTexture = createProgram(VS_FACE_TEXTURE, FS_FACE_TEXTURE)
             programOccluder = createProgram(VS_OCCLUDER, FS_OCCLUDER)
+            programUnlitLog = createProgram(
+                buildLogDepthVertexShader(VS_UNLIT),
+                buildLogDepthFragmentShader(FS_UNLIT)
+            )
+            programLambertLog = createProgram(
+                buildLogDepthVertexShader(VS_LAMBERT),
+                buildLogDepthFragmentShader(FS_LAMBERT)
+            )
+            programPbrLog = createProgram(
+                buildLogDepthVertexShader(VS_PBR),
+                buildLogDepthFragmentShader(FS_PBR)
+            )
+            programFaceTextureLog = createProgram(
+                buildLogDepthVertexShader(VS_FACE_TEXTURE),
+                buildLogDepthFragmentShader(FS_FACE_TEXTURE)
+            )
+            programOccluderLog = createProgram(
+                buildLogDepthVertexShader(VS_OCCLUDER),
+                buildLogDepthFragmentShader(FS_OCCLUDER)
+            )
         } catch (_: Throwable) {
             // Headless JVM test environment
         }
@@ -913,7 +1025,11 @@ class MaterialRegistry {
 
     fun release() {
         try {
-            val progs = intArrayOf(programUnlit, programLambert, programPbr, programFaceTexture, programOccluder)
+            val progs = intArrayOf(
+                programUnlit, programLambert, programPbr, programFaceTexture, programOccluder,
+                programUnlitLog, programLambertLog, programPbrLog, programFaceTextureLog,
+                programOccluderLog
+            )
             for (p in progs) {
                 if (p != 0) GLES30.glDeleteProgram(p)
             }
@@ -924,6 +1040,11 @@ class MaterialRegistry {
         programPbr = 0
         programFaceTexture = 0
         programOccluder = 0
+        programUnlitLog = 0
+        programLambertLog = 0
+        programPbrLog = 0
+        programFaceTextureLog = 0
+        programOccluderLog = 0
     }
 
     private fun createProgram(vsCode: String, fsCode: String): Int {

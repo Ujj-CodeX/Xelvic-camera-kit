@@ -561,6 +561,38 @@ object FacePoseAdapter {
     }
 
     /**
+     * R1.3: orthographic projection for 2D/UI cameras.
+     *
+     * [size] is the vertical world-space extent; the horizontal extent is `size * aspect`. Depth
+     * uses the same near/far range as perspective, and the front-camera X mirror is applied exactly
+     * once (`proj[0] < 0`) so [glFrontFaceForCamera] remains the single winding authority.
+     */
+    fun createOrthographicProjection(
+        size: Float,
+        aspectRatio: Float,
+        near: Float = ProjectionParams.DEFAULT_NEAR,
+        far: Float = 10.0f,
+        frontFacing: Boolean = true,
+        out: FloatArray = FloatArray(16)
+    ): FloatArray {
+        val safeSize = if (size.isFinite() && size > 0f) size else 1f
+        val safeAspect = aspectRatio.coerceAtLeast(0.01f)
+        val safeNear = if (near.isFinite() && near > 0f) near else ProjectionParams.DEFAULT_NEAR
+        val safeFar = if (far.isFinite() && far > safeNear) far else safeNear + 1f
+        val halfHeight = safeSize * 0.5f
+        val halfWidth = halfHeight * safeAspect
+
+        java.util.Arrays.fill(out, 0f)
+        // left/right = ±size*aspect/2, top/bottom = ±size/2; symmetric bounds -> no offset terms.
+        out[0] = if (frontFacing) -(1f / halfWidth) else (1f / halfWidth)
+        out[5] = 1f / halfHeight
+        out[10] = -2f / (safeFar - safeNear)
+        out[14] = -(safeFar + safeNear) / (safeFar - safeNear)
+        out[15] = 1f
+        return out
+    }
+
+    /**
      * Returns the OpenGL front-face winding order matching [createCameraProjection]:
      * - Rear camera (`frontFacing == false`): `proj[0] > 0`, standard counter-clockwise (`GL_CCW`)
      *   triangles remain counter-clockwise in NDC -> returns `GLES30.GL_CCW`.

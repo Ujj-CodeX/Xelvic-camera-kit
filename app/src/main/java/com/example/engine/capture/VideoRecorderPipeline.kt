@@ -132,6 +132,13 @@ class VideoRecorderPipeline {
     var activeConfig: RecordingConfig? = null
         private set
 
+    /** R2.2: actual encoder-aligned capture dimensions for the active recording. */
+    val captureWidth: Int
+        get() = encoderWidth
+
+    val captureHeight: Int
+        get() = encoderHeight
+
     @Volatile
     var lastError: String? = null
         private set

@@ -54,6 +54,9 @@ class PostRenderer {
     )
 
     companion object {
+        /** R1.3: scene + up to three named-RT cameras each get a ping-pong pair by size. */
+        private const val MAX_PING_PONG_TARGETS = 4
+
         /**
          * Original Step 10 allow-listed set preserved for backward compatibility with `PostProcessingStep10UnitTest`.
          */
@@ -78,7 +81,8 @@ class PostRenderer {
             "vignette",
             "lut",
             "grain",
-            "sharpen"
+            "sharpen",
+            "depthFade"
         )
 
         private val SKIN_SOFTEN_PARAM_SPECS = mapOf(
@@ -156,6 +160,13 @@ class PostRenderer {
                 "radius" to ParamSpec(defaultValue = 1.0f, minValue = 0.0f, maxValue = 4.0f),
                 "threshold" to ParamSpec(defaultValue = 0.02f, minValue = 0.0f, maxValue = 1.0f),
                 "intensity" to ParamSpec(defaultValue = 1.0f, minValue = 0.0f, maxValue = 1.0f)
+            ),
+            // R4b: depth-consuming allow-listed effect. `near`/`far` are normalized depth values.
+            "depthFade" to mapOf(
+                "near" to ParamSpec(defaultValue = 0.0f, minValue = 0.0f, maxValue = 1.0f),
+                "far" to ParamSpec(defaultValue = 1.0f, minValue = 0.01f, maxValue = 1.0f),
+                "amount" to ParamSpec(defaultValue = 0.6f, minValue = 0.0f, maxValue = 1.0f),
+                "intensity" to ParamSpec(defaultValue = 1.0f, minValue = 0.0f, maxValue = 1.0f)
             )
         )
 
@@ -165,7 +176,9 @@ class PostRenderer {
 
         private val ALLOWED_POST_NODE_FIELDS: Set<String> = setOf(
             "id", "type", "effect", "params", "visible", "opacity", "renderOrder", "tags", "parent", "mask", "region",
-            "asset", "lut", "map"
+            "asset", "lut", "map",
+            // R1.3: post nodes may be assigned to a camera layer for per-camera execution.
+            "layer"
         )
 
         fun normalizeEffectName(effectName: String): String = effectName.trim().removeSuffix("@1")
@@ -964,6 +977,10 @@ class PostRenderer {
             uniform sampler2D uLutTex;
             uniform int uHasLutTex;
             uniform vec4 uLutParams; // x=gridSize, y=tilesPerRow, z=texWidth, w=texHeight
+            uniform sampler2D uDepthTex;
+            uniform int uHasDepthTex;
+            uniform float uDepthNear;
+            uniform float uDepthFar;
             uniform vec2 uTexelSize;
             uniform vec2 uRawTexelSize;
             uniform int uEffectType; // 0=colorGrade, 1=blur, 2=skinSoften/bilateral, 3=softFocus, 4=warp, 5=colorMatrix, 6=vignette, 7=lut, 8=grain, 9=sharpen
@@ -1266,6 +1283,13 @@ class PostRenderer {
                     float hpMag = length(highPass);
                     float coring = smoothstep(uThreshold, uThreshold + 0.04, hpMag);
                     res = clamp(orig + highPass * (clamp(uAmount, 0.0, 1.0) * 1.6 * coring), 0.0, 1.0);
+                } else if (uEffectType == 10) {
+                    // R4b depth-consuming pass: darken fragments beyond uDepthFar.
+                    if (uHasDepthTex == 1) {
+                        float sceneDepth = texture(uDepthTex, vTexCoord).r;
+                        float fade = smoothstep(uDepthNear, max(uDepthFar, uDepthNear + 0.0001), sceneDepth);
+                        res = mix(orig, vec3(0.0), fade * clamp(uAmount, 0.0, 1.0));
+                    }
                 }
 
                 float effMix = clamp(uIntensity * maskW, 0.0, 1.0);
@@ -1281,6 +1305,11 @@ class PostRenderer {
     private var pingPongTex = 0
     private var fboWidth = 0
     private var fboHeight = 0
+
+    // R1.3: one ping-pong pair per distinct target size (scene + up to 3 named RTs), so sequential
+    // per-camera post never reallocates every frame. Access-ordered for LRU eviction.
+    private data class PingPongTarget(val fbo: Int, val tex: Int)
+    private val pingPongTargets = LinkedHashMap<Long, PingPongTarget>(4, 0.75f, true)
 
     private val executedPassesScratch = ArrayList<ExecutedPostPass>(8)
     val lastExecutedPasses: List<ExecutedPostPass>
@@ -1312,6 +1341,12 @@ class PostRenderer {
     var lastResolvedWriteFboId: Int = 0
         private set
 
+    /** R4: telemetry for `$depth` reads. */
+    var lastResolvedDepthSource: String? = null
+        private set
+    var lastResolvedDepthTextureId: Int = 0
+        private set
+
     var lastEffectiveGrainSeed: Float = 0f
         private set
 
@@ -1324,6 +1359,7 @@ class PostRenderer {
         pingPongTex = 0
         fboWidth = 0
         fboHeight = 0
+        pingPongTargets.clear()
         if (!hasActiveGlContext()) return
         try {
             program = createProgram(VS_POST, FS_POST)
@@ -1372,9 +1408,21 @@ class PostRenderer {
         val h = height.coerceAtLeast(1)
         if (pingPongFbo != 0 && fboWidth == w && fboHeight == h) return
 
-        releasePingPongFbo(resourceOwner)
+        val key = pingPongKey(w, h)
+        val cached = pingPongTargets[key]
+        if (cached != null) {
+            // Reuse the pair owned by this target size; no per-frame reallocation.
+            pingPongFbo = cached.fbo
+            pingPongTex = cached.tex
+            fboWidth = w
+            fboHeight = h
+            return
+        }
+
         fboWidth = w
         fboHeight = h
+        pingPongFbo = 0
+        pingPongTex = 0
         if (!hasActiveGlContext()) return
 
         try {
@@ -1412,7 +1460,35 @@ class PostRenderer {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, prevTex2D[0])
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, prevDrawFbo[0])
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, prevReadFbo[0])
+            if (pingPongFbo != 0 && pingPongTex != 0) {
+                pingPongTargets[key] = PingPongTarget(pingPongFbo, pingPongTex)
+                trimPingPongTargets(resourceOwner)
+            }
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun pingPongKey(width: Int, height: Int): Long =
+        (width.toLong() shl 32) or (height.toLong() and 0xffffffffL)
+
+    private fun trimPingPongTargets(resourceOwner: GlResourceOwner?) {
+        while (pingPongTargets.size > MAX_PING_PONG_TARGETS) {
+            val eldestKey = pingPongTargets.keys.firstOrNull() ?: break
+            val evicted = pingPongTargets.remove(eldestKey) ?: break
+            deletePingPongTarget(evicted, resourceOwner)
+        }
+    }
+
+    private fun deletePingPongTarget(target: PingPongTarget, resourceOwner: GlResourceOwner?) {
+        if (resourceOwner != null) {
+            resourceOwner.queueDeleteFramebuffer(target.fbo)
+            resourceOwner.queueDeleteTexture(target.tex)
+        } else if (hasActiveGlContext()) {
+            try {
+                GLES30.glDeleteFramebuffers(1, intArrayOf(target.fbo), 0)
+                GLES30.glDeleteTextures(1, intArrayOf(target.tex), 0)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -1621,6 +1697,8 @@ class PostRenderer {
         }
 
         if (glActive) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
@@ -1671,6 +1749,7 @@ class PostRenderer {
         cameraColorTextureId: Int = 0,
         cameraColorTextureIsExternalOes: Boolean = false,
         sceneColorTexId: Int = 0,
+        sceneDepthTexId: Int = 0,
         sceneFboId: Int = 0
     ): Boolean {
         val rawTemplate = passNode.templateId.removePrefix("pass.").removePrefix("post.")
@@ -1729,6 +1808,7 @@ class PostRenderer {
         var inputSource: String? = null
         var skinMaskTexId = 0
         var declaredColorRead = false
+        var declaredDepthRead = false
         for (readRef in passNode.parsedReads) {
             when (readRef.kind) {
                 RenderTargetRef.TargetKind.CAMERA -> {
@@ -1746,6 +1826,11 @@ class PostRenderer {
                         inputIsExternalOes = false
                         inputSource = readRef.raw
                     }
+                }
+                RenderTargetRef.TargetKind.DEPTH -> {
+                    declaredDepthRead = true
+                    lastResolvedDepthSource = readRef.raw
+                    lastResolvedDepthTextureId = sceneDepthTexId
                 }
                 RenderTargetRef.TargetKind.NAMED_RT -> {
                     declaredColorRead = true
@@ -1773,9 +1858,16 @@ class PostRenderer {
         lastResolvedInputIsExternalOes = inputIsExternalOes
         lastResolvedWriteSource = passNode.parsedWrites.raw
         lastResolvedWriteFboId = 0
+        if (!declaredDepthRead) {
+            lastResolvedDepthSource = null
+            lastResolvedDepthTextureId = 0
+        }
 
         val glActive = hasActiveGlContext() && program != 0 && quadVao != 0
         if (glActive && declaredColorRead && inputSceneTexId == 0) {
+            return false
+        }
+        if (glActive && declaredDepthRead && sceneDepthTexId == 0) {
             return false
         }
         if (glActive && inputIsExternalOes) {
@@ -1824,10 +1916,13 @@ class PostRenderer {
                 skinMaskTexId = skinMaskTexId,
                 lutTexId = lutTexId,
                 lutLayout = lutLayout,
+                depthTexId = sceneDepthTexId,
                 faceState = faceState,
                 regionMask = regionMask
             )
 
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
@@ -1862,6 +1957,7 @@ class PostRenderer {
         skinMaskTexId: Int,
         lutTexId: Int = 0,
         lutLayout: IntArray = intArrayOf(64, 8, 512, 512),
+        depthTexId: Int = 0,
         faceState: FaceState,
         regionMask: RegionMaskPass? = null
     ) {
@@ -1961,6 +2057,22 @@ class PostRenderer {
             if (uLutParams >= 0) GLES30.glUniform4f(uLutParams, 64f, 8f, 512f, 512f)
         }
 
+        val uDepthTex = GLES30.glGetUniformLocation(program, "uDepthTex")
+        val uHasDepthTex = GLES30.glGetUniformLocation(program, "uHasDepthTex")
+        val uDepthNear = GLES30.glGetUniformLocation(program, "uDepthNear")
+        val uDepthFar = GLES30.glGetUniformLocation(program, "uDepthFar")
+        if (depthTexId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, depthTexId)
+            if (uDepthTex >= 0) GLES30.glUniform1i(uDepthTex, 3)
+            if (uHasDepthTex >= 0) GLES30.glUniform1i(uHasDepthTex, 1)
+            if (uDepthNear >= 0) GLES30.glUniform1f(uDepthNear, params["near"] ?: 0f)
+            if (uDepthFar >= 0) GLES30.glUniform1f(uDepthFar, params["far"] ?: 1f)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        } else if (uHasDepthTex >= 0) {
+            GLES30.glUniform1i(uHasDepthTex, 0)
+        }
+
         val effectTypeInt = when (effectName) {
             "colorGrade" -> 0
             "blur" -> 1
@@ -1972,6 +2084,7 @@ class PostRenderer {
             "lut" -> 7
             "grain" -> 8
             "sharpen" -> 9
+            "depthFade" -> 10
             else -> 0
         }
         val specs = EFFECT_PARAM_SPECS[effectName]
@@ -2036,6 +2149,8 @@ class PostRenderer {
         }
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
@@ -3045,15 +3160,14 @@ class PostRenderer {
     }
 
     private fun releasePingPongFbo(resourceOwner: GlResourceOwner? = null) {
-        if (resourceOwner != null) {
-            if (pingPongFbo != 0) resourceOwner.queueDeleteFramebuffer(pingPongFbo)
-            if (pingPongTex != 0) resourceOwner.queueDeleteTexture(pingPongTex)
-        } else if (hasActiveGlContext()) {
-            try {
-                if (pingPongFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(pingPongFbo), 0)
-                if (pingPongTex != 0) GLES30.glDeleteTextures(1, intArrayOf(pingPongTex), 0)
-            } catch (_: Throwable) {
-            }
+        // Defensive: a pair created but not yet cached (or a failed allocation).
+        val activeCached = pingPongFbo != 0 && pingPongTargets.values.any { it.fbo == pingPongFbo }
+        for (target in pingPongTargets.values) {
+            deletePingPongTarget(target, resourceOwner)
+        }
+        pingPongTargets.clear()
+        if (pingPongFbo != 0 && !activeCached) {
+            deletePingPongTarget(PingPongTarget(pingPongFbo, pingPongTex), resourceOwner)
         }
         pingPongFbo = 0
         pingPongTex = 0

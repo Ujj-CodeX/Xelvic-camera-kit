@@ -82,7 +82,8 @@ legacy top-level `layers` LOD metadata already used by `furry_glasses_filter` an
 | Field | Type / allowed values | Default | Current R0 status |
 |---|---|---|---|
 | `id` | unique string | implicit `__implicit_camera` | No camera objects exist |
-| `type` | `perspective` \| `orthographic` | `perspective` | Perspective only, fixed in `RenderGraph.kt:394-405` |
+| `type` | `perspective` \| `orthographic` | `perspective` | Both executed as of R1.3 ([`category8_r1_3_orthographic.md`](category8_r1_3_orthographic.md)) |
+| `orthographicSize` | float > 0 (ortho only) | `1.0` | Executed as of R1.3; vertical world extent |
 | `layers` | set of layer names | `["default"]` | No layer filter; every visible node is rendered |
 | `target` | RT id | `$scene` | One caller-owned scene FBO |
 | `depthTarget` | RT id or null | null (use `target` depth) | No depth target |

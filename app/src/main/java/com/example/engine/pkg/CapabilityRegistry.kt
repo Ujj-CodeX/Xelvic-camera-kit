@@ -40,6 +40,9 @@ object CapabilityRegistry {
         "post.lut@1",
         "post.grain@1",
         "post.sharpen@1",
+        // R4b: depth-consuming allow-listed effect.
+        "post.depthFade@1",
+        "pass.depthFade@1",
         "material.unlit@1",
         "material.lambert@1",
         "material.pbr@1",
@@ -86,9 +89,18 @@ object CapabilityRegistry {
         // until their phases land.
         "render.layers@1",
         "render.camera@1",
-        // R1.2b: one scene camera + named-RT cameras with RT chaining. Orthographic cameras and
-        // per-camera post/overlay remain unadvertised.
+        // R1.2b: one scene camera + named-RT cameras with RT chaining. Per-camera post/overlay
+        // remains unadvertised.
         "render.multiCamera@1",
+        // R1.3: orthographic cameras on the scene or named-RT cameras.
+        "render.orthographic@1",
+        // R3: per-target MSAA on the `$scene` target (canonical graph).
+        "render.msaa@1",
+        // R4: sampleable scene depth and D24S8.
+        "render.depthTexture@1",
+        "render.depthStencil@1",
+        // R4c: logarithmic log-depth shader variants (scene camera, canonical graph).
+        "render.logDepth@1",
         "runtime.faceIndex@1",
         "behavior.clip@1",
         "behavior.map@1",

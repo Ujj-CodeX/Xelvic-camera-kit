@@ -1297,7 +1297,8 @@ object Compiler {
                 textureMaxSize = t.optInt("textureMaxSize", 1024),
                 disabledPasses = disPasses,
                 passScaleOverrides = scaleOverrides,
-                paramOverrides = paramOverridesMap
+                paramOverrides = paramOverridesMap,
+                disableMsaa = t.optBoolean("disableMsaa", false)
             )
         }
 

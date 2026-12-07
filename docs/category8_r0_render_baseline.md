@@ -20,7 +20,7 @@ This baseline records the **current implicit resource contract**: one perspectiv
 | `rt.formats` | `RGBA8:4B,R8:1B` |
 | `rt.scales` | `FULL:1.0000,HALF:0.5000,QUARTER:0.2500` |
 | `depth.format` | `GL_DEPTH_COMPONENT24 depth.bytesPerPixel=4` |
-| `post.effects` | `bilateral,blur,colorGrade,colorMatrix,grain,lut,sharpen,skinSoften,softFocus,vignette,warp` |
+| `post.effects` | `bilateral,blur,colorGrade,colorMatrix,depthFade,grain,lut,sharpen,skinSoften,softFocus,vignette,warp` |
 
 ## Reference packages (11)
 

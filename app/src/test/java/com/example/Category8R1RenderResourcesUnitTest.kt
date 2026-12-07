@@ -207,20 +207,22 @@ class Category8R1RenderResourcesUnitTest {
 
     @Test
     fun validator_rejectsFeaturesTheRuntimeDoesNotExecute() {
+        // R1.3 executes perspective and orthographic; an unknown projection still fails.
         assertFails(
-            baseManifest(renderGraph = """{ "cameras": [ { "id": "c", "type": "orthographic" } ] }"""),
-            "orthographic"
+            baseManifest(renderGraph = """{ "cameras": [ { "id": "c", "type": "fisheye" } ] }"""),
+            "type"
         )
         assertFails(
-            baseManifest(renderGraph = """{ "renderTargets": [ { "id": "x", "antialiasing": "msaa" } ] }"""),
-            "not available in this runtime (R3/R5)"
+            baseManifest(renderGraph = """{ "renderTargets": [ { "id": "x", "antialiasing": "taa" } ] }"""),
+            "(R5)"
         )
         assertFails(
             baseManifest(renderGraph = """{ "renderTargets": [ { "id": "x", "depthTexture": true } ] }"""),
             "depthTexture"
         )
+        // R4c executes `log`/`logarithmic` (canonical graph + `$scene`); an unknown mode still fails.
         assertFails(
-            baseManifest(renderGraph = """{ "cameras": [ { "id": "c", "depthMode": "logarithmic" } ] }"""),
+            baseManifest(renderGraph = """{ "cameras": [ { "id": "c", "depthMode": "exponential" } ] }"""),
             "depthMode"
         )
         assertFails(

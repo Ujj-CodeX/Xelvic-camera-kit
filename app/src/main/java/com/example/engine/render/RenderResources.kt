@@ -24,10 +24,13 @@ package com.example.engine.render
  * `docs/category8_r1_render_resources.md`.
  */
 
-/** Projection type of a camera. R1.1 executes [PERSPECTIVE] only. */
+/** Projection type of a camera. R1.3 executes both [PERSPECTIVE] and [ORTHOGRAPHIC]. */
 enum class CameraType { PERSPECTIVE, ORTHOGRAPHIC }
 
-/** Depth precision mode. R1.1 executes [REGULAR] only. */
+/**
+ * Depth precision mode. R4c executes both [REGULAR] and [LOGARITHMIC]; log mode is accepted only
+ * on the `$scene` camera with the canonical pass graph (see `docs/category8_r4c_log_depth_alpha_test.md`).
+ */
 enum class DepthMode { REGULAR, LOGARITHMIC }
 
 /** Colour format of a render target. R1.1 executes RGBA8/R8 via [RtPool]. */
@@ -75,9 +78,9 @@ data class CompiledRenderTarget(
 )
 
 /**
- * A compiled camera. R1.1 executes one camera: its [layers] filter the scene nodes and its
- * [near]/[far] replace the per-face projection range. The remaining fields are compiled and
- * validated for R1.2.
+ * A compiled camera. R1.1 executed one perspective camera; R1.3 adds [CameraType.ORTHOGRAPHIC]
+ * with [orthographicSize] as the vertical world-space extent. [layers] filter scene nodes and
+ * [near]/[far] replace the per-face projection range.
  */
 data class CompiledCamera(
     val id: String,
@@ -88,6 +91,11 @@ data class CompiledCamera(
     val renderOrder: Int = 0,
     val near: Float = 0.1f,
     val far: Float = 10.0f,
+    /**
+     * R1.3: vertical extent of an orthographic frustum in world units. Horizontal extent is
+     * `orthographicSize * aspect`. Ignored (and rejected by the validator) for perspective cameras.
+     */
+    val orthographicSize: Float = 1.0f,
     val depthMode: DepthMode = DepthMode.REGULAR,
     val clearColor: ClearColorMode = ClearColorMode.BACKGROUND,
     val clearColorValue: FloatArray = floatArrayOf(0f, 0f, 0f, 1f),
@@ -191,8 +199,8 @@ object RenderGraphContract {
 
     val CAMERA_FIELDS: Set<String> = setOf(
         "id", "type", "layers", "target", "depthTarget", "renderOrder", "near", "far",
-        "depthMode", "clearColor", "clearColorValue", "clearColorTexture", "clearDepth",
-        "deviceProperty", "maskTexture", "mipmapLevel", "oitLayers", "rayTracing"
+        "orthographicSize", "depthMode", "clearColor", "clearColorValue", "clearColorTexture",
+        "clearDepth", "deviceProperty", "maskTexture", "mipmapLevel", "oitLayers", "rayTracing"
     )
 
     val SCENE_FIELDS: Set<String> = setOf("live", "capture", "overlay")

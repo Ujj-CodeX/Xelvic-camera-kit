@@ -466,14 +466,17 @@ abstract class BaseCompositionSurface(
                 effect = effect,
                 faceState = effectiveFaceState,
                 evaluator = sceneEvaluator,
-                viewportWidth = surfaceWidth,
-                viewportHeight = surfaceHeight,
+                viewportWidth = sceneRenderWidth(),
+                viewportHeight = sceneRenderHeight(),
                 governor = governor,
                 frameContext = frameCtx,
                 renderOverlayNodes = !separatesOverlayTarget,
                 sceneFboId = sceneFboForPasses(),
                 sceneColorTexId = sceneColorTexForPasses(),
-                cameraColorTextureId = cameraColorTexForPasses()
+                sceneDepthTexId = sceneDepthTexForPasses(),
+                cameraColorTextureId = cameraColorTexForPasses(),
+                sceneMsaaFboId = sceneMsaaFboForPasses(),
+                sceneMsaaSamples = sceneSamplesForPasses()
             )
             onAfterRenderGraph(effect, effectiveFaceState)
         } else {
@@ -595,15 +598,18 @@ abstract class BaseCompositionSurface(
             effect = effect,
             faceState = primaryFaceState,
             evaluator = sceneEvaluator,
-            viewportWidth = surfaceWidth,
-            viewportHeight = surfaceHeight,
+            viewportWidth = sceneRenderWidth(),
+            viewportHeight = sceneRenderHeight(),
             governor = governor,
             frameContext = frameCtx,
             additionalInstances = instances.drop(1),
             renderOverlayNodes = !separatesOverlayTarget,
             sceneFboId = sceneFboForPasses(),
             sceneColorTexId = sceneColorTexForPasses(),
-            cameraColorTextureId = cameraColorTexForPasses()
+            sceneDepthTexId = sceneDepthTexForPasses(),
+            cameraColorTextureId = cameraColorTexForPasses(),
+            sceneMsaaFboId = sceneMsaaFboForPasses(),
+            sceneMsaaSamples = sceneSamplesForPasses()
         )
         onAfterRenderGraph(effect, primaryFaceState)
     }
@@ -637,6 +643,18 @@ abstract class BaseCompositionSurface(
     protected open fun sceneFboForPasses(): Int = 0
     protected open fun sceneColorTexForPasses(): Int = 0
     protected open fun cameraColorTexForPasses(): Int = 0
+
+    /** R3: multisample scene draw FBO and its sample count (0/1 when MSAA is inactive). */
+    protected open fun sceneMsaaFboForPasses(): Int = 0
+    protected open fun sceneSamplesForPasses(): Int = 1
+    protected open fun sceneDepthTexForPasses(): Int = 0
+
+    /**
+     * R2.2: dimensions used to render the scene/Capture target. Path B overrides this to the
+     * recorder's capture resolution while recording; the display target stays at surface size.
+     */
+    protected open fun sceneRenderWidth(): Int = surfaceWidth
+    protected open fun sceneRenderHeight(): Int = surfaceHeight
     protected abstract fun onReleaseSurfaceGlResources()
 }
 
@@ -756,6 +774,8 @@ class SingleSceneCompositionSurface(
     private var sceneFbo: Int = 0
     private var sceneColorTex: Int = 0
     private var sceneDepthRbo: Int = 0
+    private var sceneDepthTex: Int = 0
+    private var sceneWithDepth: Boolean = true
     private var sceneFboWidth: Int = 0
     private var sceneFboHeight: Int = 0
 
@@ -773,11 +793,58 @@ class SingleSceneCompositionSurface(
     private var cameraCopyFboWidth: Int = 0
     private var cameraCopyFboHeight: Int = 0
 
+    // R3: multisample scene draw target. The pool-owned `$scene` target remains the single-sample
+    // resolve destination used by post, presentation and recording.
+    private var msaaSceneFbo: Int = 0
+    private var msaaColorRbo: Int = 0
+    private var msaaDepthRbo: Int = 0
+    private var msaaSceneWidth: Int = 0
+    private var msaaSceneHeight: Int = 0
+    private var msaaSceneSamples: Int = 1
+
+    val currentSceneSampleCount: Int
+        get() = if (msaaSceneFbo != 0) msaaSceneSamples else 1
+
     override val separatesOverlayTarget: Boolean = true
 
     override fun sceneFboForPasses(): Int = sceneFbo
     override fun sceneColorTexForPasses(): Int = sceneColorTex
     override fun cameraColorTexForPasses(): Int = cameraCopyTex
+    override fun sceneMsaaFboForPasses(): Int = msaaSceneFbo
+    override fun sceneSamplesForPasses(): Int = if (msaaSceneFbo != 0) msaaSceneSamples else 1
+    override fun sceneDepthTexForPasses(): Int = sceneDepthTex
+
+    override fun sceneRenderWidth(): Int = captureRenderWidth()
+    override fun sceneRenderHeight(): Int = captureRenderHeight()
+
+    /** R2.2 public diagnostics: the dimensions the scene/Capture target will render at next frame. */
+    val currentSceneRenderWidth: Int
+        get() = sceneRenderWidth()
+
+    val currentSceneRenderHeight: Int
+        get() = sceneRenderHeight()
+
+    private fun captureRenderWidth(): Int {
+        val recorder = videoRecorder
+        return if (recorder != null &&
+            recorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING
+        ) {
+            recorder.captureWidth.coerceAtLeast(1)
+        } else {
+            surfaceWidth.coerceAtLeast(1)
+        }
+    }
+
+    private fun captureRenderHeight(): Int {
+        val recorder = videoRecorder
+        return if (recorder != null &&
+            recorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING
+        ) {
+            recorder.captureHeight.coerceAtLeast(1)
+        } else {
+            surfaceHeight.coerceAtLeast(1)
+        }
+    }
 
     val currentCameraCopyTexId: Int
         get() = cameraCopyTex
@@ -805,6 +872,10 @@ class SingleSceneCompositionSurface(
 
     val currentSceneFboHeight: Int
         get() = sceneFboHeight
+
+    /** R4: sampleable `$scene` depth texture handle, or 0 when depth is a renderbuffer/absent. */
+    val currentSceneDepthTextureId: Int
+        get() = sceneDepthTex
 
     var videoRecorder: com.example.engine.capture.VideoRecorderPipeline? = null
 
@@ -1006,9 +1077,16 @@ class SingleSceneCompositionSurface(
         if (!hasActiveGlContext()) return
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
+        val declared = activeEffect?.renderResources?.renderTargets?.get("\$scene")
+        val wantDepth = declared?.depthBuffer != DepthBufferMode.FORCE_OFF
+        val wantDepthTexture = wantDepth && declared?.depthTexture == true
+        val wantStencil = wantDepth && declared?.stencil == true
         val pooled = renderGraph.rtPool.getNamedTarget("\$scene")
         if (sceneFbo != 0 && sceneColorTex != 0 &&
             sceneFboWidth == w && sceneFboHeight == h &&
+            sceneWithDepth == wantDepth &&
+            ((pooled?.depthTexId ?: 0) != 0) == wantDepthTexture &&
+            pooled?.stencil == wantStencil &&
             pooled?.fboId == sceneFbo && pooled.texId == sceneColorTex
         ) {
             return
@@ -1021,7 +1099,9 @@ class SingleSceneCompositionSurface(
                 baseHeight = h,
                 format = RtPool.RtFormat.RGBA8,
                 scaleFactor = 1.0f,
-                withDepth = true,
+                withDepth = wantDepth,
+                depthTexture = wantDepthTexture,
+                stencil = wantStencil,
                 resourceOwner = renderGraph.resourceOwner
             )
             if (target.fboId == 0 || target.texId == 0) {
@@ -1036,6 +1116,8 @@ class SingleSceneCompositionSurface(
                 sceneFbo = 0
                 sceneColorTex = 0
                 sceneDepthRbo = 0
+                sceneDepthTex = 0
+                sceneWithDepth = true
                 sceneFboWidth = 0
                 sceneFboHeight = 0
                 return
@@ -1043,6 +1125,8 @@ class SingleSceneCompositionSurface(
             sceneFbo = target.fboId
             sceneColorTex = target.texId
             sceneDepthRbo = target.depthRboId
+            sceneDepthTex = target.depthTexId
+            sceneWithDepth = target.withDepth
             sceneFboWidth = target.width
             sceneFboHeight = target.height
         } catch (_: Throwable) {
@@ -1057,6 +1141,8 @@ class SingleSceneCompositionSurface(
         sceneFbo = 0
         sceneColorTex = 0
         sceneDepthRbo = 0
+        sceneDepthTex = 0
+        sceneWithDepth = true
         sceneFboWidth = 0
         sceneFboHeight = 0
     }
@@ -1204,6 +1290,130 @@ class SingleSceneCompositionSurface(
         cameraCopyFboHeight = 0
     }
 
+    /**
+     * R3: creates the multisample scene draw target when the `$scene` target requests MSAA and the
+     * policy allows it. The pool-owned single-sample `$scene` target is the resolve destination.
+     */
+    private fun ensureSceneMsaa(effect: CompiledEffect?, width: Int, height: Int) {
+        if (!hasActiveGlContext()) {
+            releaseSceneMsaa()
+            return
+        }
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        val requested = if (effect == null) {
+            1
+        } else {
+            val tier = TierPolicy.resolveEffectiveTier(
+                effect = effect,
+                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                governorMaxTextureSize = 1024
+            )
+            MsaaPolicy.resolveSamples(effect, tier.disableMsaa)
+        }
+        if (requested <= 1) {
+            releaseSceneMsaa()
+            return
+        }
+
+        val maxSamples = try {
+            val out = IntArray(1)
+            GLES30.glGetIntegerv(GLES30.GL_MAX_SAMPLES, out, 0)
+            out[0]
+        } catch (_: Throwable) {
+            0
+        }
+        val samples = requested.coerceAtMost(maxSamples)
+        if (samples < MsaaPolicy.MIN_SAMPLES) {
+            releaseSceneMsaa()
+            return
+        }
+        if (msaaSceneFbo != 0 && msaaSceneSamples == samples &&
+            msaaSceneWidth == w && msaaSceneHeight == h
+        ) {
+            return
+        }
+        releaseSceneMsaa()
+        try {
+            val fbos = IntArray(1)
+            val rbos = IntArray(2)
+            GLES30.glGenFramebuffers(1, fbos, 0)
+            GLES30.glGenRenderbuffers(2, rbos, 0)
+            msaaSceneFbo = fbos[0]
+            msaaColorRbo = rbos[0]
+            msaaDepthRbo = rbos[1]
+            if (msaaSceneFbo == 0 || msaaColorRbo == 0) {
+                releaseSceneMsaa()
+                return
+            }
+            renderGraph.resourceOwner.trackFramebuffer(msaaSceneFbo)
+            renderGraph.resourceOwner.trackRenderbuffer(msaaColorRbo)
+            if (msaaDepthRbo != 0) renderGraph.resourceOwner.trackRenderbuffer(msaaDepthRbo)
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, msaaSceneFbo)
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, msaaColorRbo)
+            GLES30.glRenderbufferStorageMultisample(
+                GLES30.GL_RENDERBUFFER, samples, GLES30.GL_RGBA8, w, h
+            )
+            GLES30.glFramebufferRenderbuffer(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_RENDERBUFFER, msaaColorRbo
+            )
+            if (msaaDepthRbo != 0) {
+                GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, msaaDepthRbo)
+                GLES30.glRenderbufferStorageMultisample(
+                    GLES30.GL_RENDERBUFFER, samples, GlDepthFormat.INTERNAL_FORMAT, w, h
+                )
+                GLES30.glFramebufferRenderbuffer(
+                    GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
+                    GLES30.GL_RENDERBUFFER, msaaDepthRbo
+                )
+            }
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, 0)
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                releaseSceneMsaa()
+                return
+            }
+            msaaSceneWidth = w
+            msaaSceneHeight = h
+            msaaSceneSamples = samples
+        } catch (_: Throwable) {
+            releaseSceneMsaa()
+        }
+    }
+
+    private fun releaseSceneMsaa() {
+        if (msaaSceneFbo != 0) {
+            renderGraph.resourceOwner.queueDeleteFramebuffer(msaaSceneFbo)
+            msaaSceneFbo = 0
+        }
+        if (msaaColorRbo != 0) {
+            renderGraph.resourceOwner.untrackRenderbuffer(msaaColorRbo)
+            if (hasActiveGlContext()) {
+                try {
+                    GLES30.glDeleteRenderbuffers(1, intArrayOf(msaaColorRbo), 0)
+                } catch (_: Throwable) {
+                }
+            }
+            msaaColorRbo = 0
+        }
+        if (msaaDepthRbo != 0) {
+            renderGraph.resourceOwner.untrackRenderbuffer(msaaDepthRbo)
+            if (hasActiveGlContext()) {
+                try {
+                    GLES30.glDeleteRenderbuffers(1, intArrayOf(msaaDepthRbo), 0)
+                } catch (_: Throwable) {
+                }
+            }
+            msaaDepthRbo = 0
+        }
+        msaaSceneWidth = 0
+        msaaSceneHeight = 0
+        msaaSceneSamples = 1
+    }
+
     override fun onInitSurfaceGlResources(isContextRecovery: Boolean) {
         if (isContextRecovery) {
             if (cameraTextureId == ownedOesCameraTexId || cameraTextureId == ownedUploadedCameraTexId) {
@@ -1212,6 +1422,8 @@ class SingleSceneCompositionSurface(
             sceneFbo = 0
             sceneColorTex = 0
             sceneDepthRbo = 0
+            sceneDepthTex = 0
+            sceneWithDepth = true
             sceneFboWidth = 0
             sceneFboHeight = 0
             overlayFbo = 0
@@ -1222,6 +1434,12 @@ class SingleSceneCompositionSurface(
             cameraCopyTex = 0
             cameraCopyFboWidth = 0
             cameraCopyFboHeight = 0
+            msaaSceneFbo = 0
+            msaaColorRbo = 0
+            msaaDepthRbo = 0
+            msaaSceneWidth = 0
+            msaaSceneHeight = 0
+            msaaSceneSamples = 1
             bgProgram2D = 0
             bgProgramOes = 0
             bgQuadVao = 0
@@ -1242,21 +1460,23 @@ class SingleSceneCompositionSurface(
 
     override fun executePass1Background(faceState: FaceState) {
         pass1ExecutionCount++
+        val renderW = sceneRenderWidth()
+        val renderH = sceneRenderHeight()
         val inputSurface = cameraInputSurface
         if (inputSurface != null) {
             if (!inputSurface.isAttachedToGl && hasActiveGlContext()) {
                 ensureOesCameraTextureAttachedOnGlThread(inputSurface)
             }
             if (surfaceWidth > 0 && surfaceHeight > 0 &&
-                (inputSurface.options.viewportWidth != surfaceWidth ||
-                    inputSurface.options.viewportHeight != surfaceHeight ||
+                (inputSurface.options.viewportWidth != renderW ||
+                    inputSurface.options.viewportHeight != renderH ||
                     inputSurface.options.mirrorH != faceState.isFrontCamera)
             ) {
                 inputSurface.updateOptions(
                     inputSurface.options.copy(
                         mirrorH = faceState.isFrontCamera,
-                        viewportWidth = surfaceWidth,
-                        viewportHeight = surfaceHeight
+                        viewportWidth = renderW,
+                        viewportHeight = renderH
                     )
                 )
             }
@@ -1290,23 +1510,25 @@ class SingleSceneCompositionSurface(
         lastShaderMirrorXUniform = if (shouldMirrorInShader) 1 else 0
 
         if (!hasActiveGlContext()) return
-        ensureSceneFbo(surfaceWidth, surfaceHeight)
-        ensureCameraCopyFbo(surfaceWidth, surfaceHeight)
+        ensureSceneFbo(renderW, renderH)
+        ensureCameraCopyFbo(renderW, renderH)
+        ensureSceneMsaa(activeEffect, renderW, renderH)
+        val sceneDrawFbo = if (msaaSceneFbo != 0) msaaSceneFbo else sceneFbo
 
         // R1.2: render the camera into a sampleable 2D copy first. `$camera` custom-pass reads
         // use this texture; the scene target then receives a 1:1 copy so Path B output is unchanged.
         if (cameraCopyFbo != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, cameraCopyFbo)
-            GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+            GLES30.glViewport(0, 0, renderW, renderH)
             GLES30.glColorMask(true, true, true, true)
             GLES30.glClearColor(0f, 0f, 0f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
             renderCameraBackgroundToCurrentFbo()
         }
 
-        if (sceneFbo != 0) {
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneFbo)
-            GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+        if (sceneDrawFbo != 0) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneDrawFbo)
+            GLES30.glViewport(0, 0, renderW, renderH)
             GLES30.glColorMask(true, true, true, true)
             GLES30.glClearColor(0f, 0f, 0f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -1379,6 +1601,11 @@ class SingleSceneCompositionSurface(
     }
 
     override fun onAfterRenderGraph(effect: CompiledEffect?, faceState: FaceState) {
+        // R3: ensure the multisample scene is resolved before presentation/recording even if the
+        // post stage was skipped by tier policy.
+        if (hasActiveGlContext()) {
+            renderGraph.resolveSceneMsaaIfNeeded()
+        }
         // R2: render overlay nodes into the display-only target after the capture/Live scene pass.
         var overlayReady = false
         if (hasActiveGlContext() && effect != null && effect.nodes.any { it.type == "overlay" }) {
@@ -1513,6 +1740,7 @@ class SingleSceneCompositionSurface(
         releaseSceneFbo()
         releaseOverlayFbo()
         releaseCameraCopyFbo()
+        releaseSceneMsaa()
         if (bgQuadVao != 0) {
             renderGraph.resourceOwner.queueDeleteVao(bgQuadVao)
             bgQuadVao = 0

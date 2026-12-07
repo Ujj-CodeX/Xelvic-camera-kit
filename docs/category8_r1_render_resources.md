@@ -118,7 +118,7 @@ package declares any.
 | `implicitRenderGraph_stillRendersEveryDefaultLayerNode` | No-renderGraph compatibility |
 | `validator_rejectsUnknownRenderGraphFields` | Strict block fields |
 | `validator_rejectsUndeclaredLayersAndTargets` | Layer/target refs |
-| `validator_rejectsFeaturesTheRuntimeDoesNotExecute` | Orthographic, MSAA, depth texture, log depth, FP16, scene split |
+| `validator_rejectsFeaturesTheRuntimeDoesNotExecute` | Orthographic, TAA, depth texture, log depth, FP16, scene split |
 | `validator_enforcesNearFarAndResolutionScaleBounds` | Numeric bounds |
 | `validator_enforcesLayerAndTargetBudgets` | Caps |
 | `validator_rejectsRenderGraphOnLegacySchemas` | Schema gate |

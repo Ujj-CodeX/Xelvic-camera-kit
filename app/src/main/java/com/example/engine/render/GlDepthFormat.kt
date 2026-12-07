@@ -12,6 +12,12 @@ object GlDepthFormat {
     /** GL internal format used by every depth renderbuffer. */
     val INTERNAL_FORMAT: Int = GLES30.GL_DEPTH_COMPONENT24
 
+    /** R4: combined depth/stencil renderbuffer/texture format. */
+    val STENCIL_INTERNAL_FORMAT: Int = GLES30.GL_DEPTH24_STENCIL8
+
     /** D24 occupies 4 bytes per pixel for memory budgeting. */
     const val BYTES_PER_PIXEL: Int = 4
+
+    /** D24S8 is packed into 4 bytes per pixel. */
+    const val STENCIL_BYTES_PER_PIXEL: Int = 4
 }

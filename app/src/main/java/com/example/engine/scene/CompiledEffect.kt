@@ -367,7 +367,9 @@ data class TierOverride(
     val textureMaxSize: Int = 1024,
     val disabledPasses: Set<String> = emptySet(),
     val passScaleOverrides: Map<String, Float> = emptyMap(),
-    val paramOverrides: Map<String, Float> = emptyMap()
+    val paramOverrides: Map<String, Float> = emptyMap(),
+    /** R3: tier-level MSAA demotion. */
+    val disableMsaa: Boolean = false
 )
 
 data class CompiledPhotoPolicy(
