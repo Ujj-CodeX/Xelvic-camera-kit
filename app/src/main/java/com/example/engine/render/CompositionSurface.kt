@@ -1309,7 +1309,11 @@ class SingleSceneCompositionSurface(
                 requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
                 governorMaxTextureSize = 1024
             )
-            MsaaPolicy.resolveSamples(effect, tier.disableMsaa)
+            MsaaPolicy.resolveSamples(
+                effect,
+                tier.disableMsaa,
+                taaActive = TaaPolicy.isActive(effect, tier.disableTaa)
+            )
         }
         if (requested <= 1) {
             releaseSceneMsaa()

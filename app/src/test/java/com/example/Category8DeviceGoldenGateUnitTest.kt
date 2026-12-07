@@ -9,7 +9,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Category 8 device golden gates (audit §7.1, R2.1 → R4b).
+ * Category 8 device golden gates (audit §7.1, R2.1 → R5).
  *
  * Ensures the device-gate list is complete, well-formed, and that every CI-linked gate points at a
  * real JVM test class. The device half of each gate is executed from
@@ -32,7 +32,9 @@ class Category8DeviceGoldenGateUnitTest {
                 "R4a-depth",
                 "R4a-earlyz",
                 "R4b-depthfade",
-                "R4b-opaque"
+                "R4b-opaque",
+                "R5-taa",
+                "R5-rigid"
             ),
             DeviceGoldenGates.all.map { it.id }
         )

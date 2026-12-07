@@ -182,6 +182,8 @@ class GlbLoader {
         val currentScale: FloatArray,
         val localMatrix: FloatArray = FloatArray(16),
         val worldMatrix: FloatArray = FloatArray(16),
+        /** R5: previous-frame world matrix for rigid velocity. */
+        val previousWorldMatrix: FloatArray = FloatArray(16),
         /** Phase 5: node `skin` index, or -1. */
         val skinIndex: Int = -1,
         /** Phase 5: matrix-authored node local matrix, or null for TRS-authored nodes. */

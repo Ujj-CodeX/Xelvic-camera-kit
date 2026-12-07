@@ -86,9 +86,10 @@ class Category8R3MsaaUnitTest {
     fun validator_acceptsSceneMsaaAndRejectsUnsupportedForms() {
         assertTrue(PackageValidator.validateManifest(msaaManifest(with3D = true)).isValid)
 
+        // R5 implements TAA; it requires a sampleable scene depth texture.
         assertFails(
             msaaManifest(with3D = true, antialiasing = "taa"),
-            "(R5)"
+            "requires depthTexture"
         )
         assertFails(
             msaaManifest(with3D = true, targetId = "ui_rt"),

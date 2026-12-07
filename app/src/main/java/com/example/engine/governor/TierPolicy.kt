@@ -20,7 +20,9 @@ object TierPolicy {
         val disabledPasses: Set<String> = emptySet(),
         val passScaleOverrides: Map<String, Float> = emptyMap(),
         val paramOverrides: Map<String, Float> = emptyMap(),
-        val disableMsaa: Boolean = false
+        val disableMsaa: Boolean = false,
+        /** R5: disables TAA before MSAA/visual demotion. */
+        val disableTaa: Boolean = false
     )
 
     private val TIER_ORDER = listOf(
@@ -127,7 +129,8 @@ object TierPolicy {
             disabledPasses = override.disabledPasses,
             passScaleOverrides = override.passScaleOverrides,
             paramOverrides = override.paramOverrides,
-            disableMsaa = override.disableMsaa
+            disableMsaa = override.disableMsaa,
+            disableTaa = override.disableTaa
         )
     }
 

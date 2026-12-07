@@ -1298,7 +1298,8 @@ object Compiler {
                 disabledPasses = disPasses,
                 passScaleOverrides = scaleOverrides,
                 paramOverrides = paramOverridesMap,
-                disableMsaa = t.optBoolean("disableMsaa", false)
+                disableMsaa = t.optBoolean("disableMsaa", false),
+                disableTaa = t.optBoolean("disableTaa", false)
             )
         }
 

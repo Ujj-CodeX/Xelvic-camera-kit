@@ -369,7 +369,9 @@ data class TierOverride(
     val passScaleOverrides: Map<String, Float> = emptyMap(),
     val paramOverrides: Map<String, Float> = emptyMap(),
     /** R3: tier-level MSAA demotion. */
-    val disableMsaa: Boolean = false
+    val disableMsaa: Boolean = false,
+    /** R5: tier-level TAA demotion (falls back to MSAA when allowed). */
+    val disableTaa: Boolean = false
 )
 
 data class CompiledPhotoPolicy(

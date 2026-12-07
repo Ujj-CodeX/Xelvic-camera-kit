@@ -790,7 +790,8 @@ class OffscreenRenderer {
             requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
             governorMaxTextureSize = 1024
         ).disableMsaa
-        return MsaaPolicy.resolveSamples(effect, tierDisablesMsaa)
+        // Stills are single-frame: TAA history is not temporal, so the TAA->MSAA fallback applies.
+        return MsaaPolicy.resolveSamples(effect, tierDisablesMsaa, taaActive = false)
     }
 
     private fun renderViaEglOffscreen(
@@ -868,7 +869,9 @@ class OffscreenRenderer {
                 sceneColorTexId = fboColorTexId,
                 // R3.1: render into the multisample target and resolve into `fboId`.
                 sceneMsaaFboId = if (useMsaa) msaaFboId else 0,
-                sceneMsaaSamples = if (useMsaa) msaaSamples else 1
+                sceneMsaaSamples = if (useMsaa) msaaSamples else 1,
+                // R5: stills are single-frame; no temporal history/jitter. MSAA is the fallback.
+                allowTemporalFrame = false
             )
             // Resolve even when tier policy skipped the post/overlay stages, then read `fboId`.
             renderGraph.resolveSceneMsaaIfNeeded()

@@ -46,13 +46,16 @@
 > renders every visible shared-effect face into each named-RT camera target, per-face masks/
 > geometry/occluders and layer filtering, capped at two faces.
 > Device gates: [`category8_device_golden_gates.md`](category8_device_golden_gates.md) registers the
-> R2.1→R4b device checks (`DeviceGoldenGates` + CI tests) with the runbook and result template.
+> R2.1→R5 device checks (`DeviceGoldenGates` + CI tests) with the runbook and result template.
+> R5: [`category8_r5_taa.md`](category8_r5_taa.md) adds opt-in rigid-only TAA on `$scene`:
+> RGBA16F velocity/history, Halton jitter, reprojection + neighbourhood clamp + depth rejection,
+> non-rigid exclusion, history resets and `render.taa@1`.
 > R4c: [`category8_r4c_log_depth_alpha_test.md`](category8_r4c_log_depth_alpha_test.md) adds
 > shader-wide logarithmic-depth variants for every depth writer (unlit/lambert/pbr/faceTexture/
 > occluder), validates `depthMode: log` on the `$scene` camera with the canonical graph, and splits
 > `OPAQUE_NODES` into discard-free `opaqueCore` followed by discard-based `opaqueMask`.
-> Per-camera overlay/custom passes, TAA and OIT remain future phases and are rejected by the
-> validator until then.
+> Per-camera overlay/custom passes, OIT, FP16/ASTC/sRGB, telemetry and the GLES install guard
+> remain future phases (R6 plus the explicitly deferred per-camera work).
 
 ---
 

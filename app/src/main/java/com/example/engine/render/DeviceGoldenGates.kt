@@ -1,7 +1,7 @@
 package com.example.engine.render
 
 /**
- * Category 8 device golden gate registry (audit §7.1, R2.1 → R4b table).
+ * Category 8 device golden gate registry (audit §7.1, R2.1 → R5 table).
  *
  * The engine suite asserts the deterministic, headless half of each gate; the remaining checks
  * need a GPU/vendor device. This registry makes the gate list machine-checkable so a gate cannot
@@ -10,7 +10,7 @@ package com.example.engine.render
  */
 object DeviceGoldenGates {
 
-    enum class Phase { R2_1, R2_2, R3, R4A, R4B }
+    enum class Phase { R2_1, R2_2, R3, R4A, R4B, R5 }
 
     enum class Automation {
         /** A JVM test asserts part of the gate; a device still supplies the visual/GPU half. */
@@ -149,6 +149,31 @@ object DeviceGoldenGates {
             deviceChecks = listOf(
                 "GPU profiler: no discard instructions executed on opaque draws",
                 "Early-Z remains enabled in opaques without alpha test"
+            )
+        ),
+        Gate(
+            id = "R5-taa",
+            phase = Phase.R5,
+            requirement = "Rigid-only TAA improves edges/shimmer without ghosting.",
+            passCriteria = "Edge aliasing >=40% better and specular shimmer reduced vs MSAA-only; no ghosting on a static rigid scene.",
+            automation = Automation.CI_AND_DEVICE,
+            ciTests = listOf("com.example.Category8R5TaaUnitTest"),
+            deviceChecks = listOf(
+                "Rotating rigid prop: edge aliasing and specular shimmer vs MSAA-only",
+                "Static scene: no visible ghosting or history smear",
+                "Velocity buffer: translating prop moves, static prop ~zero"
+            )
+        ),
+        Gate(
+            id = "R5-rigid",
+            phase = Phase.R5,
+            requirement = "Non-rigid content and occluders are excluded from TAA.",
+            passCriteria = "Head turn shows no face smearing; a moving occluder does not drag the background face.",
+            automation = Automation.CI_AND_DEVICE,
+            ciTests = listOf("com.example.Category8R5TaaUnitTest"),
+            deviceChecks = listOf(
+                "Head-turn test: face mesh/skinned/morph content shows no TAA ghosting",
+                "Occluder drag test: background face does not smear behind the occluder"
             )
         )
     )

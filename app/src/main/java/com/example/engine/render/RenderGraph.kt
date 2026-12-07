@@ -46,6 +46,7 @@ class RenderGraph {
     val glbLoader = GlbLoader()
     val modelRenderer = ModelRenderer()
     val post = PostRenderer()
+    val taa = TaaRenderer()
 
     private val loadedGlbModels = HashMap<String, GlbLoader.GlbModel>()
     private val loadedGlbGenerations = HashMap<String, Int>()
@@ -192,6 +193,46 @@ class RenderGraph {
     private var activeLogDepthEnabled: Boolean = false
     private var activeLogDepthFarScale: Float = 0f
 
+    // R5: rigid-only TAA state and telemetry.
+    private val taaPreviousViewProjection = FloatArray(16)
+    private var taaHasPreviousFrame: Boolean = false
+    private val taaPreviousWorldMatrices = FloatArray(MAX_SCENE_NODES * 16)
+    private val taaPreviousWorldValid = BooleanArray(MAX_SCENE_NODES)
+    private var taaFrameIndex: Int = 0
+    private var taaNear: Float = 0.1f
+    private var taaFar: Float = 1000f
+    private var taaResolvedThisFrame: Boolean = false
+    private var taaLastKey: String? = null
+    private var taaLastWidth: Int = 0
+    private var taaLastHeight: Int = 0
+    private var taaLastContext: Int = -1
+    private var taaTierOverride: TierOverride? = null
+    private var taaEffect: CompiledEffect? = null
+    private var taaEvaluator: SceneEvaluator? = null
+    private var taaSceneCamera: CompiledCamera? = null
+    private var taaSceneFboId: Int = 0
+    private var taaSceneColorTexId: Int = 0
+    private var taaSceneDepthTexId: Int = 0
+    private val taaCurrentMvp = FloatArray(16)
+    private val taaPreviousMvp = FloatArray(16)
+    private val taaCurrentRoot = FloatArray(16)
+    private val taaPreviousRoot = FloatArray(16)
+
+    var lastTaaActive: Boolean = false
+        private set
+    var lastTaaJitterX: Float = 0f
+        private set
+    var lastTaaJitterY: Float = 0f
+        private set
+    var lastTaaHistoryGeneration: Int = 0
+        private set
+    var lastTaaResetReason: String? = null
+        private set
+    var lastTaaVelocityDrawCount: Int = 0
+        private set
+    var lastTaaResolved: Boolean = false
+        private set
+
     private var activeSceneResolveFboId: Int = 0
     private var activeSceneMsaaFboId: Int = 0
     private var activeSceneMsaaSamples: Int = 1
@@ -227,6 +268,7 @@ class RenderGraph {
         recolor.init(resourceOwner)
         occluder.init(resourceOwner)
         post.init(resourceOwner)
+        taa.init(resourceOwner)
         warmShaders()
         areGlResourcesAllocated = true
         allocatedContextGeneration = currentGen
@@ -271,6 +313,8 @@ class RenderGraph {
         recolor.init(resourceOwner)
         occluder.init(resourceOwner)
         post.init(resourceOwner)
+        taa.onContextLost()
+        taa.init(resourceOwner)
         warmShaders()
 
         // 3. Re-upload cached textures from disk / staged entries
@@ -393,6 +437,7 @@ class RenderGraph {
         recolor.release(resourceOwner)
         occluder.release()
         post.release(resourceOwner)
+        taa.release(resourceOwner)
         for (m in loadedGlbModels.values) m.release()
         loadedGlbModels.clear()
         loadedGlbGenerations.clear()
@@ -444,12 +489,20 @@ class RenderGraph {
         /** R3: multisample scene draw FBO. When non-zero, content renders here and resolves to
          * [sceneFboId] before post/presentation. */
         sceneMsaaFboId: Int = 0,
-        sceneMsaaSamples: Int = 1
+        sceneMsaaSamples: Int = 1,
+        /**
+         * R5: false for still capture. TAA needs temporal history; stills use a non-jittered frame
+         * and fall back to MSAA sample selection instead.
+         */
+        allowTemporalFrame: Boolean = true
     ) {
         resourceOwner.bindGlThread()
         activeSceneResolveFboId = sceneFboId
         activeSceneMsaaFboId = sceneMsaaFboId
         activeSceneMsaaSamples = sceneMsaaSamples
+        taaSceneFboId = sceneFboId
+        taaSceneColorTexId = sceneColorTexId
+        taaSceneDepthTexId = sceneDepthTexId
         sceneMsaaResolvedThisFrame = false
         lastSceneMsaaResolved = false
         activeLogDepthEnabled = false
@@ -457,6 +510,12 @@ class RenderGraph {
         lastLogDepthEnabled = false
         lastLogDepthFarScale = 0f
         lastSceneProjectionType = CameraType.PERSPECTIVE
+        lastTaaActive = false
+        lastTaaJitterX = 0f
+        lastTaaJitterY = 0f
+        lastTaaVelocityDrawCount = 0
+        lastTaaResolved = false
+        taaResolvedThisFrame = false
         if (sceneMsaaFboId != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneMsaaFboId)
         } else if (sceneFboId != 0) {
@@ -554,6 +613,63 @@ class RenderGraph {
         )
         lastSceneProjectionType = activeCamera.type
 
+        // R5: TAA is opt-in on the `$scene` target, canonical graph, perspective scene camera and a
+        // temporal frame. Stills pass allowTemporalFrame=false and use the MSAA fallback instead.
+        val taaRequested = effect.renderResources
+            .renderTargets[CompiledRenderResources.SCENE_TARGET]?.antiAliasing == AntiAliasingMode.TAA
+        val tierDisablesTaa = tierConfig?.disableTaa ?: TierPolicy.resolveEffectiveTier(
+            effect = effect,
+            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+            governorMaxTextureSize = 1024
+        ).disableTaa
+        val taaPolicyActive = taaRequested &&
+            !tierDisablesTaa &&
+            allowTemporalFrame &&
+            usesExplicitCamera &&
+            activeCamera.type == CameraType.PERSPECTIVE
+        if (taaPolicyActive) {
+            val key = "${effect.packageId}|${activeCamera.id}|" +
+                "${projectionFaceState.isFrontCamera}|${activeCamera.near}|${activeCamera.far}"
+            val sizeChanged = this.viewportWidth != taaLastWidth ||
+                this.viewportHeight != taaLastHeight
+            val contextChanged = resourceOwner.contextGeneration != taaLastContext
+            if (taaLastKey == null || key != taaLastKey || sizeChanged || contextChanged) {
+                val reason = when {
+                    taaLastKey == null -> "taa_enable"
+                    contextChanged -> "context_loss"
+                    sizeChanged -> "resize"
+                    else -> "filter_or_camera_change"
+                }
+                resetTaaHistoryInternal(reason)
+                taaLastKey = key
+                taaLastWidth = this.viewportWidth
+                taaLastHeight = this.viewportHeight
+                taaLastContext = resourceOwner.contextGeneration
+            }
+            val jitter = TaaPolicy.jitterPixels(taaFrameIndex++)
+            lastTaaJitterX = jitter[0]
+            lastTaaJitterY = jitter[1]
+            // Column-major projection: adding to [8]/[9] shifts clip x/y by jitter*w (a constant
+            // NDC offset for a perspective projection).
+            viewProjectionMatrix[8] += jitter[0] * 2f / this.viewportWidth.toFloat()
+            viewProjectionMatrix[9] += jitter[1] * 2f / this.viewportHeight.toFloat()
+            taaNear = projectionNear
+            taaFar = projectionFar
+        } else if (taaLastKey != null) {
+            taa.clearHistory()
+            taaLastKey = null
+        }
+        lastTaaActive = taaPolicyActive
+        if (taaPolicyActive) {
+            taaEffect = effect
+            taaEvaluator = evaluator
+            taaSceneCamera = activeCamera
+        } else {
+            taaEffect = null
+            taaEvaluator = null
+            taaSceneCamera = null
+        }
+
         val nodes = effect.nodes
         // D4: consume the same published snapshot as CompositionSurface; never republish mid-frame.
         val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
@@ -563,6 +679,7 @@ class RenderGraph {
                 governorMaxTextureSize = 1024
             )
         val tierOverride = effect.tierOverrides[effectiveTier.tierId]
+        taaTierOverride = tierOverride
         val tierTexMaxSize = effectiveTier.textureMaxSize
         // When the tier cap falls, drop the now-superseded larger texture copies.
         if (tierTexMaxSize < lastAppliedTextureCap) {
@@ -1014,6 +1131,7 @@ class RenderGraph {
                 }
                 PassStageKind.POST_NODES -> {
                     passOrderScratch.add(RenderPass.POST_NODES)
+                    resolveTaaIfNeeded()
                     resolveSceneMsaaIfNeeded()
                     for (a in 1 until postCount) {
                         val keyIdx = postIndices[a]
@@ -1056,6 +1174,7 @@ class RenderGraph {
                 }
                 PassStageKind.OVERLAY_NODES -> {
                     passOrderScratch.add(RenderPass.OVERLAY_NODES)
+                    resolveTaaIfNeeded()
                     resolveSceneMsaaIfNeeded()
                     if (renderOverlayNodes) {
                         for (a in 1 until overlayCount) {
@@ -1086,6 +1205,7 @@ class RenderGraph {
                     passOrderScratch.add(RenderPass.FINAL_OUTPUT)
                 }
                 PassStageKind.CUSTOM_PASS -> {
+                    resolveTaaIfNeeded()
                     resolveSceneMsaaIfNeeded()
                     // Custom data-driven pass node (e.g. pass.lut@1, pass.grain@1, pass.sharpen@1, pass.skinSoften@1, pass.softFocus@1)
                     val executedCustom = post.renderCustomPass(
@@ -1130,6 +1250,8 @@ class RenderGraph {
             )
         }
 
+        // Safety net: resolve TAA even when tier policy disabled the post/overlay/custom stages.
+        resolveTaaIfNeeded()
         // Return temporary frame targets to the pool without freeing GL allocations
         rtPool.endFrame()
     }
@@ -1207,6 +1329,110 @@ class RenderGraph {
      * before post/custom/overlay stages and by the composition surface before presentation/record
      * when the post stage was skipped by tier policy. Idempotent within a frame.
      */
+    /**
+     * R5: resets the TAA history. Called automatically on filter/camera/size/context changes; the
+     * app may also call it on an explicit camera cut.
+     */
+    @JvmOverloads
+    fun resetTaaHistory(reason: String = "camera_cut") {
+        resetTaaHistoryInternal(reason)
+    }
+
+    private fun resetTaaHistoryInternal(reason: String) {
+        lastTaaHistoryGeneration++
+        lastTaaResetReason = reason
+        taaHasPreviousFrame = false
+        taaPreviousWorldValid.fill(false)
+        taa.clearHistory()
+        System.arraycopy(viewProjectionMatrix, 0, taaPreviousViewProjection, 0, 16)
+    }
+
+    /**
+     * R5: builds the rigid velocity buffer and resolves TAA into the scene target. Idempotent per
+     * frame; called before post/custom/overlay read the scene. No-op when TAA is not active.
+     */
+    fun resolveTaaIfNeeded() {
+        if (!lastTaaActive || taaResolvedThisFrame) return
+        taaResolvedThisFrame = true
+        lastTaaResolved = false
+        val effect = taaEffect ?: return
+        val evaluator = taaEvaluator ?: return
+        val sceneCamera = taaSceneCamera ?: return
+        if (taaSceneFboId == 0 || taaSceneColorTexId == 0 || taaSceneDepthTexId == 0) return
+        val w = viewportWidth.coerceAtLeast(1)
+        val h = viewportHeight.coerceAtLeast(1)
+        if (!taa.ensureTargets(w, h, taaSceneDepthTexId, resourceOwner)) return
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, taaSceneFboId)
+        GLES30.glViewport(0, 0, w, h)
+        if (!taa.beginVelocity()) return
+
+        val previousViewProjection = if (taaHasPreviousFrame) {
+            taaPreviousViewProjection
+        } else {
+            viewProjectionMatrix
+        }
+        val nodes = effect.nodes
+        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        var draws = 0
+        for (i in 0 until nodeCount) {
+            val node = nodes[i]
+            if (!TaaPolicy.isRigidVelocityCandidate(node, effect.materials)) continue
+            if (!evaluator.isNodeVisible[i]) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, taaTierOverride)) continue
+            if (node.layer !in sceneCamera.layers) continue
+            val asset = node.modelAssetId?.let { effect.assets[it] } ?: continue
+            val model = getOrLoadModelForVelocity(asset.id, asset.localPath)
+            val worldOffset = i * 16
+            System.arraycopy(evaluator.worldMatrices, worldOffset, taaCurrentRoot, 0, 16)
+            if (taaHasPreviousFrame && taaPreviousWorldValid[i]) {
+                System.arraycopy(taaPreviousWorldMatrices, worldOffset, taaPreviousRoot, 0, 16)
+            } else {
+                System.arraycopy(taaCurrentRoot, 0, taaPreviousRoot, 0, 16)
+            }
+            draws += modelRenderer.renderVelocity(
+                model = model,
+                node = node,
+                worldMatrix = taaCurrentRoot,
+                previousWorldMatrix = taaPreviousRoot,
+                currentViewProjection = viewProjectionMatrix,
+                previousViewProjection = previousViewProjection,
+                taa = taa,
+                activeTier = effect.activeTier,
+                allMaterials = effect.materials
+            )
+            System.arraycopy(taaCurrentRoot, 0, taaPreviousWorldMatrices, worldOffset, 16)
+            taaPreviousWorldValid[i] = true
+        }
+        lastTaaVelocityDrawCount = draws
+        System.arraycopy(viewProjectionMatrix, 0, taaPreviousViewProjection, 0, 16)
+        taaHasPreviousFrame = true
+        lastTaaResolved = taa.resolve(
+            sceneColorTextureId = taaSceneColorTexId,
+            sceneFboId = taaSceneFboId,
+            sceneDepthTextureId = taaSceneDepthTexId,
+            targetWidth = w,
+            targetHeight = h,
+            near = taaNear,
+            far = taaFar,
+            historyWeight = TaaPolicy.HISTORY_WEIGHT
+        )
+    }
+
+    private fun getOrLoadModelForVelocity(assetId: String, localPath: String): GlbLoader.GlbModel {
+        val currentGen = resourceOwner.contextGeneration
+        if (loadedGlbGenerations[assetId] != currentGen) {
+            loadedGlbModels.remove(assetId)
+            loadedGlbGenerations.remove(assetId)
+        }
+        return loadedGlbModels.getOrPut(assetId) {
+            val loaded = glbLoader.load(File(localPath))
+                ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
+            trackGlbModelResources(loaded)
+            loadedGlbGenerations[assetId] = currentGen
+            loaded
+        }
+    }
+
     fun resolveSceneMsaaIfNeeded() {
         if (sceneMsaaResolvedThisFrame) return
         if (activeSceneMsaaFboId == 0 || activeSceneResolveFboId == 0 ||

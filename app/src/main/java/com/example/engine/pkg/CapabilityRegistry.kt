@@ -96,6 +96,8 @@ object CapabilityRegistry {
         "render.orthographic@1",
         // R3: per-target MSAA on the `$scene` target (canonical graph).
         "render.msaa@1",
+        // R5: rigid-only temporal AA on `$scene` (velocity + RGBA16F history).
+        "render.taa@1",
         // R4: sampleable scene depth and D24S8.
         "render.depthTexture@1",
         "render.depthStencil@1",

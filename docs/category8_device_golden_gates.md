@@ -1,6 +1,6 @@
-# Category 8 device golden gates (R2.1 → R4b)
+# Category 8 device golden gates (R2.1 → R5)
 
-Runbook and result template for the device-only half of the Category 6 render gates. The gate list
+Runbook and result template for the device-only half of the Category 6 render gates (through R5). The gate list
 is machine-checked by [`DeviceGoldenGates`](../app/src/main/java/com/example/engine/render/DeviceGoldenGates.kt)
 and `Category8DeviceGoldenGateUnitTest`, so a gate cannot silently disappear or lose its
 criteria.
@@ -28,7 +28,7 @@ Run the CI half:
 & python tools/check_hardcoding.py
 ```
 
-Full suite expectation: **461/461**.
+Full suite expectation: **466/466**.
 
 ---
 
@@ -46,6 +46,8 @@ Full suite expectation: **461/461**.
 | `R4a-earlyz` | R4a | Early-Z preserved on opaque path | Enabled; overdraw ≥20% lower vs R0 | `Category8R4DepthEarlyZUnitTest` | GPU profiler Early-Z + overdraw counter |
 | `R4b-depthfade` | R4b | Depth-consuming post matches scene depth | Visual near/far falloff correct | `Category8R4bDepthFadeUnitTest` | depthFade visual vs scene depth |
 | `R4b-opaque` | R4b | Opaque path discard-free | No discard on opaque draws | — | GPU profiler: no discard in opaques |
+| `R5-taa` | R5 | Rigid-only TAA improves edges/shimmer | ≥40% edge/shimmer improvement vs MSAA-only; no static ghosting | `Category8R5TaaUnitTest` | Rotating prop metric, static-scene ghosting, velocity readback |
+| `R5-rigid` | R5 | Non-rigid content/occluders excluded | No face smearing; occluder does not drag background | `Category8R5TaaUnitTest` | Head-turn and occluder-drag visual tests |
 
 ---
 
@@ -104,6 +106,8 @@ Copy this table per device/build:
 | R4a-earlyz | | | A/B | live | | | overdraw |
 | R4b-depthfade | | | A/B | live + still | | | |
 | R4b-opaque | | | A/B | live | | | discard |
+| R5-taa | | | A/B | live + record | | | edge/shimmer vs MSAA |
+| R5-rigid | | | A/B | live | | | head-turn / occluder drag |
 
 Build metadata to record alongside: commit/version, filter package ids, device model, Android
 version, driver version, and whether the run was thermal-throttled.

@@ -678,6 +678,7 @@ object PackageValidator {
         }
 
         // ---- Render targets -----------------------------------------------------------------
+        var taaSceneRequested = false
         val targetIds = linkedSetOf(CompiledRenderResources.SCENE_TARGET)
         val targetFormats = HashMap<String, String>()
         targetFormats[CompiledRenderResources.SCENE_TARGET] = "rgba8"
@@ -787,11 +788,42 @@ object PackageValidator {
                                 )
                             }
                         }
-                        isEnumToken(aa, "taa") -> return ValidationResult.fail(
-                            "$prefix.antialiasing 'taa' is not available in this runtime (R5)"
-                        )
+                        isEnumToken(aa, "taa") -> {
+                            if (id != CompiledRenderResources.SCENE_TARGET) {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing TAA is only supported on the " +
+                                        "'${CompiledRenderResources.SCENE_TARGET}' target in R5"
+                                )
+                            }
+                            if (targetFormats[id] == "r8") {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing TAA requires an rgba8 colour target"
+                                )
+                            }
+                            val passesArr = manifestJson.optJSONArray("passes")
+                            if (passesArr != null && passesArr.length() > 0) {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing TAA is only supported with the canonical " +
+                                        "pass graph; custom 'passes' are not supported in R5"
+                                )
+                            }
+                            if (!rt.optBoolean("depthTexture", false)) {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing TAA requires depthTexture: true on the " +
+                                        "'${CompiledRenderResources.SCENE_TARGET}' target"
+                                )
+                            }
+                            val depthBuffer = rt.optString("depthBuffer", "").trim()
+                            if (isEnumToken(depthBuffer, "forceOff")) {
+                                return ValidationResult.fail(
+                                    "$prefix.antialiasing TAA requires a depth buffer"
+                                )
+                            }
+                            taaSceneRequested = true
+                        }
                         else -> return ValidationResult.fail(
-                            "$prefix.antialiasing has unsupported value '$aa' (allowed: disabled, msaa)"
+                            "$prefix.antialiasing has unsupported value '$aa' " +
+                                "(allowed: disabled, msaa, taa)"
                         )
                     }
                 }
@@ -843,6 +875,13 @@ object PackageValidator {
                     return ValidationResult.fail("$prefix.generateMipmaps is not available in this runtime")
                 }
             }
+        }
+
+        if (taaSceneRequested && !root.has("cameras")) {
+            return ValidationResult.fail(
+                "renderGraph.renderTargets TAA requires an explicit " +
+                    "'${CompiledRenderResources.SCENE_TARGET}' scene camera"
+            )
         }
 
         // ---- Cameras ------------------------------------------------------------------------
@@ -920,6 +959,11 @@ object PackageValidator {
                 }
                 if (target == CompiledRenderResources.SCENE_TARGET) {
                     sceneCameraCount++
+                    if (taaSceneRequested && isOrthographic) {
+                        return ValidationResult.fail(
+                            "$prefix.type TAA requires a perspective scene camera"
+                        )
+                    }
                 }
                 if (cam.optString("depthTarget", "").trim().isNotEmpty()) {
                     return ValidationResult.fail("$prefix.depthTarget is not available in this runtime (R1.2)")

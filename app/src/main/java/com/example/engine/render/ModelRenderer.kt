@@ -19,6 +19,8 @@ class ModelRenderer {
 
     private val tempMvp = FloatArray(16)
     private val tempModelView = FloatArray(16)
+    private val velocityCurrMvp = FloatArray(16)
+    private val velocityPrevMvp = FloatArray(16)
     private val scratchAnimQ = FloatArray(4)
     private val defaultAmbient = floatArrayOf(0.4f, 0.4f, 0.4f)
     private val defaultLightDirs = floatArrayOf(0f, 0.6f, 0.8f, 0f, 0f, 1f)
@@ -604,6 +606,92 @@ class ModelRenderer {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         } catch (_: Throwable) {
         }
+    }
+
+    /**
+     * R5: draws only rigid opaque primitives into the velocity target. Skinned/morph meshes,
+     * blended/masked materials and translucent sub-materials are skipped, so TAA never accumulates
+     * motion for non-rigid content. The model's current `glbNode.worldMatrix` values are reused from
+     * the colour pass; previous node matrices are rebuilt from the previous root world.
+     */
+    fun renderVelocity(
+        model: GlbLoader.GlbModel,
+        node: CompiledNode,
+        worldMatrix: FloatArray,
+        previousWorldMatrix: FloatArray,
+        currentViewProjection: FloatArray,
+        previousViewProjection: FloatArray,
+        taa: TaaRenderer,
+        activeTier: String = "A",
+        allMaterials: Map<String, CompiledMaterial> = emptyMap()
+    ): Int {
+        val primaryMaterial = resolvePrimaryModelMaterial(node, allMaterials)
+        var draws = 0
+
+        fun eligible(mesh: GlbLoader.GlbMesh, subnodeName: String?): Boolean {
+            if (mesh.hasSkin || mesh.hasMorphTargets) return false
+            val glbMat = if (mesh.materialIndex in model.materials.indices) {
+                model.materials[mesh.materialIndex]
+            } else {
+                null
+            }
+            if (glbMat?.alphaMode.equals("BLEND", ignoreCase = true) ||
+                glbMat?.alphaMode.equals("MASK", ignoreCase = true)
+            ) {
+                return false
+            }
+            if ((glbMat?.baseColorFactor?.getOrElse(3) { 1f } ?: 1f) < 0.999f) return false
+            val subMat = resolveSubnodeMaterial(node, subnodeName, glbMat?.name, primaryMaterial, allMaterials)
+            return subMat == null || subMat.blend.equals("opaque", ignoreCase = true)
+        }
+
+        fun draw(mesh: GlbLoader.GlbMesh, currentWorld: FloatArray, previousWorld: FloatArray) {
+            Matrix.multiplyMM(velocityCurrMvp, 0, currentViewProjection, 0, currentWorld, 0)
+            Matrix.multiplyMM(velocityPrevMvp, 0, previousViewProjection, 0, previousWorld, 0)
+            taa.drawPrimitive(
+                vao = mesh.vao,
+                indexCount = mesh.indexCount,
+                indexType = mesh.indexType,
+                currentMvp = velocityCurrMvp,
+                previousMvp = velocityPrevMvp
+            )
+            draws++
+        }
+
+        if (model.nodes.isNotEmpty()) {
+            for (glbNode in model.nodes) {
+                if (!isGlbNodeVisibleForTier(glbNode.name, activeTier)) continue
+                val parentIndex = glbNode.parentIndex
+                // Rebuild from this node's root so a GLB instanced at several rigid nodes does not
+                // inherit the last colour-pass transform.
+                val currentParent = if (parentIndex in model.nodes.indices) {
+                    model.nodes[parentIndex].worldMatrix
+                } else {
+                    worldMatrix
+                }
+                val previousParent = if (parentIndex in model.nodes.indices) {
+                    model.nodes[parentIndex].previousWorldMatrix
+                } else {
+                    previousWorldMatrix
+                }
+                Matrix.multiplyMM(
+                    glbNode.worldMatrix, 0, currentParent, 0, glbNode.localMatrix, 0
+                )
+                Matrix.multiplyMM(
+                    glbNode.previousWorldMatrix, 0, previousParent, 0, glbNode.localMatrix, 0
+                )
+                for (mesh in model.meshesForGltfMeshIndex(glbNode.meshIndex)) {
+                    if (!eligible(mesh, glbNode.name)) continue
+                    draw(mesh, glbNode.worldMatrix, glbNode.previousWorldMatrix)
+                }
+            }
+        } else {
+            for (mesh in model.meshes) {
+                if (!eligible(mesh, null)) continue
+                draw(mesh, worldMatrix, previousWorldMatrix)
+            }
+        }
+        return draws
     }
 
     private fun isGlbNodeVisibleForTier(nodeName: String, tier: String): Boolean {

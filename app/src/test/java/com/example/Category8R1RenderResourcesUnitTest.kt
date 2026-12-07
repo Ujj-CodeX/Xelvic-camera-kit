@@ -212,9 +212,10 @@ class Category8R1RenderResourcesUnitTest {
             baseManifest(renderGraph = """{ "cameras": [ { "id": "c", "type": "fisheye" } ] }"""),
             "type"
         )
+        // R5 executes TAA on `$scene`; a named target still fails closed.
         assertFails(
             baseManifest(renderGraph = """{ "renderTargets": [ { "id": "x", "antialiasing": "taa" } ] }"""),
-            "(R5)"
+            "TAA is only supported on"
         )
         assertFails(
             baseManifest(renderGraph = """{ "renderTargets": [ { "id": "x", "depthTexture": true } ] }"""),

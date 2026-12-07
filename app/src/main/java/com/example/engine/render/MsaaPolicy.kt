@@ -14,11 +14,24 @@ object MsaaPolicy {
     const val MIN_SAMPLES = 2
     const val MAX_SAMPLES = 4
 
-    fun resolveSamples(effect: CompiledEffect, tierDisablesMsaa: Boolean = false): Int {
+    fun resolveSamples(
+        effect: CompiledEffect,
+        tierDisablesMsaa: Boolean = false,
+        /**
+         * R5: when the target requests TAA and TAA is active, MSAA stays off. When TAA is demoted
+         * (tier/capability), the target's MSAA sample request is used as the fallback.
+         */
+        taaActive: Boolean = true
+    ): Int {
         if (tierDisablesMsaa) return 1
         val target = effect.renderResources.renderTargets[CompiledRenderResources.SCENE_TARGET]
             ?: return 1
-        if (target.antiAliasing != AntiAliasingMode.MSAA) return 1
+        if (target.antiAliasing == AntiAliasingMode.TAA && taaActive) return 1
+        if (target.antiAliasing != AntiAliasingMode.MSAA &&
+            target.antiAliasing != AntiAliasingMode.TAA
+        ) {
+            return 1
+        }
         val requested = if (target.msaaSamples in MIN_SAMPLES..MAX_SAMPLES) {
             target.msaaSamples
         } else {
