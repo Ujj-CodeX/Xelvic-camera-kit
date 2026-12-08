@@ -379,10 +379,37 @@ class TextureCache @JvmOverloads constructor(
             }
         }
 
-        val file = File(assetPath)
+        var file = File(assetPath)
         if (!file.exists()) {
             Log.w(TAG, "Asset not found: $assetPath")
             return 0
+        }
+
+        // R6: AOT-compiled ASTC assets upload directly; otherwise fall back to a sibling image.
+        if (assetPath.endsWith(".astc", ignoreCase = true)) {
+            val astc = uploadAstcOnGlThread(file, clampedMax)
+            if (astc != null) {
+                resourceOwner.trackTexture(astc.textureId)
+                val entry = TextureEntry(
+                    key = key,
+                    assetPath = assetPath,
+                    textureId = astc.textureId,
+                    width = astc.width,
+                    height = astc.height,
+                    maxSizeCap = clampedMax,
+                    byteCount = astc.byteCount,
+                    contextGeneration = currentGen,
+                    isLut = isLut
+                )
+                synchronized(lruMap) { putEntryLocked(entry) }
+                return astc.textureId
+            }
+            val fallback = findSiblingImage(assetPath)
+            if (fallback == null || !fallback.exists()) {
+                Log.w(TAG, "ASTC unsupported and no fallback image for: $assetPath")
+                return 0
+            }
+            file = fallback
         }
 
         val bitmap = decodeBitmapBounded(file, clampedMax, isLut) ?: return 0
@@ -555,6 +582,76 @@ class TextureCache @JvmOverloads constructor(
         } catch (t: Throwable) {
             false
         }
+    }
+
+    private data class AstcUpload(
+        val textureId: Int,
+        val width: Int,
+        val height: Int,
+        val byteCount: Long
+    )
+
+    /** R6: uploads a raw `.astc` payload; returns null to trigger the sibling-image fallback. */
+    private fun uploadAstcOnGlThread(file: File, maxSize: Int): AstcUpload? {
+        if (!hasActiveGlContext()) return null
+        return try {
+            val bytes = file.readBytes()
+            val info = AstcSupport.parseHeader(bytes) ?: return null
+            if (maxOf(info.width, info.height) > maxSize) return null
+            if (!AstcSupport.isSupported()) return null
+            val available = bytes.size - info.dataOffset
+            val dataSize = minOf(info.dataByteSize, available)
+            if (dataSize <= 0) return null
+
+            val buffer = java.nio.ByteBuffer.allocateDirect(dataSize)
+                .order(java.nio.ByteOrder.nativeOrder())
+            buffer.put(bytes, info.dataOffset, dataSize)
+            buffer.position(0)
+
+            genScratch[0] = 0
+            GLES30.glGenTextures(1, genScratch, 0)
+            val texId = genScratch[0]
+            if (texId == 0) return null
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glCompressedTexImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                info.internalFormat,
+                info.width,
+                info.height,
+                0,
+                dataSize,
+                buffer
+            )
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            val error = GLES30.glGetError()
+            if (error != GLES30.GL_NO_ERROR) {
+                GLES30.glDeleteTextures(1, intArrayOf(texId), 0)
+                Log.w(TAG, "ASTC upload failed (glError=$error) for ${file.name}; using fallback")
+                return null
+            }
+            AstcUpload(
+                textureId = texId,
+                width = info.width,
+                height = info.height,
+                byteCount = AstcSupport.decodedByteSize(info)
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun findSiblingImage(assetPath: String): File? {
+        val base = assetPath.substringBeforeLast('.', assetPath)
+        for (ext in listOf("png", "jpg", "jpeg", "webp")) {
+            val candidate = File("$base.$ext")
+            if (candidate.exists()) return candidate
+        }
+        return null
     }
 
     private fun uploadTextureOnGlThread(bitmap: Bitmap?, isLut: Boolean = false): Int {

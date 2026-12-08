@@ -182,6 +182,11 @@ object RenderGraphContract {
     const val MAX_LAYERS = 32
     const val MAX_RENDER_TARGETS = 8
 
+    /** R6: budget reference resolution and byte cap for declared render targets. */
+    const val REFERENCE_RT_WIDTH = 1080
+    const val REFERENCE_RT_HEIGHT = 1920
+    const val MAX_RT_BYTES_1080P = 128L * 1024L * 1024L
+
     /** R1.1 executed a single camera; R1.2b executes up to four cameras (one scene + named RTs). */
     const val MAX_CAMERAS = 4
 

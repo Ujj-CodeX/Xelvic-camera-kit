@@ -226,9 +226,10 @@ class Category8R1RenderResourcesUnitTest {
             baseManifest(renderGraph = """{ "cameras": [ { "id": "c", "depthMode": "exponential" } ] }"""),
             "depthMode"
         )
+        // R6 allows rgba16f on named targets; the scene target stays rgba8.
         assertFails(
-            baseManifest(renderGraph = """{ "renderTargets": [ { "id": "x", "format": "rgba16f" } ] }"""),
-            "not available in this runtime (R6)"
+            baseManifest(renderGraph = """{ "renderTargets": [ { "id": "$SCENE", "format": "rgba16f" } ] }"""),
+            "only supported on named render targets"
         )
         assertFails(
             baseManifest(renderGraph = """{ "scene": { "live": "beauty" } }"""),

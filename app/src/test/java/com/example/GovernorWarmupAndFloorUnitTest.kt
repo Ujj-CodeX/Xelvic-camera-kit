@@ -477,8 +477,18 @@ class GovernorWarmupAndFloorUnitTest {
         assertEquals(15, highEndGov.targetTrackerCadenceHz)
         assertEquals(320, highEndGov.targetAnalysisSizePx)
 
+        // R6: Step 1c demotes AA (TAA -> MSAA) before any visual-tier change, still respecting
+        // the analysis-size floor.
+        triggerOverloadStep()
+        assertTrue("TAA must demote before the visual tier", highEndGov.governorDisableTaa)
+        assertEquals(320, highEndGov.targetAnalysisSizePx)
+
+        triggerOverloadStep()
+        assertTrue(highEndGov.governorDisableMsaa)
+        assertEquals(320, highEndGov.targetAnalysisSizePx)
+
         // Because default minAnalysisLongEdgePx == 320, the next overload step must NOT reduce
-        // targetAnalysisSizePx to 256; it must advance directly to Step 2 (Tier A -> Tier B)
+        // targetAnalysisSizePx to 256; it must advance to Step 2 (Tier A -> Tier B)
         triggerOverloadStep()
         assertEquals(
             "targetAnalysisSizePx must never drop below default 320px floor",

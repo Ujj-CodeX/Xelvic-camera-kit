@@ -11,7 +11,7 @@
   canonical.writes=$scene,$scene,$scene,$scene,$scene,$scene,$scene,$scene,$output
   canonical.scales=1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000
   canonical.blends=none,alpha,none,none,none,alpha,none,alpha,none
-  rt.formats=RGBA8:4B,R8:1B
+  rt.formats=RGBA8:4B,R8:1B,RGBA16F:8B,RG16F:4B
   rt.scales=FULL:1.0000,HALF:0.5000,QUARTER:0.2500
   depth.format=GL_DEPTH_COMPONENT24 depth.bytesPerPixel=4
   post.effects=bilateral,blur,colorGrade,colorMatrix,depthFade,grain,lut,sharpen,skinSoften,softFocus,vignette,warp

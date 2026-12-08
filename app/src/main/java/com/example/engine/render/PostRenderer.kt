@@ -58,6 +58,13 @@ class PostRenderer {
         private const val MAX_PING_PONG_TARGETS = 4
 
         /**
+         * R6: FP16 post chains keep FP16 ping-pong buffers. Only RGBA formats are used because the
+         * post shaders write RGBA; R8/RG16F targets fall back to RGBA8.
+         */
+        internal fun pingPongFormatFor(targetInternalFormat: Int): Int =
+            if (targetInternalFormat == GLES30.GL_RGBA16F) GLES30.GL_RGBA16F else GLES30.GL_RGBA8
+
+        /**
          * Original Step 10 allow-listed set preserved for backward compatibility with `PostProcessingStep10UnitTest`.
          */
         val ALLOW_LISTED_EFFECTS: Set<String> = setOf(
@@ -1327,6 +1334,10 @@ class PostRenderer {
     var lastBoundLutTexId: Int = 0
         private set
 
+    /** R6: internal format of the post ping-pong pair used this frame. */
+    var lastPingPongInternalFormat: Int = GLES30.GL_RGBA8
+        private set
+
     /** R1.2: telemetry for the explicitly resolved custom-pass colour input. */
     var lastResolvedInputSource: String? = null
         private set
@@ -1403,12 +1414,23 @@ class PostRenderer {
     }
 
     @JvmOverloads
-    fun resize(width: Int, height: Int, resourceOwner: GlResourceOwner? = null) {
+    fun resize(
+        width: Int,
+        height: Int,
+        resourceOwner: GlResourceOwner? = null,
+        internalFormat: Int = GLES30.GL_RGBA8
+    ) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
-        if (pingPongFbo != 0 && fboWidth == w && fboHeight == h) return
+        val format = pingPongFormatFor(internalFormat)
+        lastPingPongInternalFormat = format
+        if (pingPongFbo != 0 && fboWidth == w && fboHeight == h) {
+            // The active pair already matches this size + format key.
+            val active = pingPongTargets[pingPongKey(w, h, format)]
+            if (active != null && active.fbo == pingPongFbo) return
+        }
 
-        val key = pingPongKey(w, h)
+        val key = pingPongKey(w, h, format)
         val cached = pingPongTargets[key]
         if (cached != null) {
             // Reuse the pair owned by this target size; no per-frame reallocation.
@@ -1444,8 +1466,14 @@ class PostRenderer {
 
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, pingPongTex)
             GLES30.glTexImage2D(
-                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
-                w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+                GLES30.GL_TEXTURE_2D, 0, format,
+                w, h, 0, GLES30.GL_RGBA,
+                if (format == GLES30.GL_RGBA16F) {
+                    GLES30.GL_HALF_FLOAT
+                } else {
+                    GLES30.GL_UNSIGNED_BYTE
+                },
+                null
             )
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
@@ -1468,8 +1496,9 @@ class PostRenderer {
         }
     }
 
-    private fun pingPongKey(width: Int, height: Int): Long =
-        (width.toLong() shl 32) or (height.toLong() and 0xffffffffL)
+    private fun pingPongKey(width: Int, height: Int, internalFormat: Int): Long =
+        (width.toLong() shl 40) or (height.toLong() shl 16) or
+            (internalFormat.toLong() and 0xffffL)
 
     private fun trimPingPongTargets(resourceOwner: GlResourceOwner?) {
         while (pingPongTargets.size > MAX_PING_PONG_TARGETS) {
@@ -1509,7 +1538,12 @@ class PostRenderer {
         regionMask: RegionMaskPass? = null,
         rtPool: RtPool? = null,
         textures: TextureCache? = null,
-        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT
+        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT,
+        /**
+         * R6: internal format of the ping-pong pair. Callers pass RGBA16F for FP16 named targets
+         * so the post chain stays FP16; the scene target stays RGBA8.
+         */
+        pingPongInternalFormat: Int = GLES30.GL_RGBA8
     ): Int {
         executedPassesScratch.clear()
         lastExecutedPostCount = 0
@@ -1535,7 +1569,7 @@ class PostRenderer {
                 } catch (_: Throwable) {
                 }
             }
-            resize(viewportWidth, viewportHeight, resourceOwner)
+            resize(viewportWidth, viewportHeight, resourceOwner, pingPongInternalFormat)
             GLES30.glDisable(GLES30.GL_DEPTH_TEST)
             GLES30.glDepthMask(false)
             GLES30.glDisable(GLES30.GL_BLEND)

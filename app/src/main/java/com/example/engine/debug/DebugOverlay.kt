@@ -103,6 +103,12 @@ class DebugOverlay @JvmOverloads constructor(
     var inspectedRtName: String? = null
 
     /**
+     * R6: one-line RT/AA telemetry rendered above the gizmo (RT count/bytes, scene AA, TAA history).
+     * Populated from `RenderGraph.diagnosticsSnapshot().toHudLine()`.
+     */
+    var renderDiagnosticsLine: String = ""
+
+    /**
      * Active [AnchorResolver] used to resolve `head_center`, `forehead`, and custom landmark anchors.
      */
     var anchorResolver: AnchorResolver = AnchorResolver()
@@ -478,6 +484,12 @@ class DebugOverlay @JvmOverloads constructor(
 
         val safeW = viewWidth.coerceAtLeast(1f)
         val safeH = viewHeight.coerceAtLeast(1f)
+
+        // R6: render-target / AA telemetry line, independent of face tracking.
+        if (renderDiagnosticsLine.isNotEmpty()) {
+            canvas.drawText(renderDiagnosticsLine, 24f, 108f, paintProbeText)
+        }
+
         val hasVisibleGeometry = projectOverlayGeometry(faceState, safeW, safeH, fps, tier)
 
         // 1. Optional legacy Canvas HUD card (disabled by default; Compose renders the non-overlapping HUD card)

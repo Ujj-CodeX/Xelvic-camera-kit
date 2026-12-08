@@ -50,12 +50,16 @@
 > R5: [`category8_r5_taa.md`](category8_r5_taa.md) adds opt-in rigid-only TAA on `$scene`:
 > RGBA16F velocity/history, Halton jitter, reprojection + neighbourhood clamp + depth rejection,
 > non-rigid exclusion, history resets and `render.taa@1`.
+> R6: [`category8_r6_hardening.md`](category8_r6_hardening.md) adds the RT byte budget and
+> pass-graph cycle/order validation, FP16 named targets and FP16 post ping-pong, `RenderDiagnostics`
+> HUD telemetry, governor AA demotion before visual tier, the GLES 3.0 install guard and ASTC
+> container support. OIT and sRGB remain deliberately deferred with documented rationale.
 > R4c: [`category8_r4c_log_depth_alpha_test.md`](category8_r4c_log_depth_alpha_test.md) adds
 > shader-wide logarithmic-depth variants for every depth writer (unlit/lambert/pbr/faceTexture/
 > occluder), validates `depthMode: log` on the `$scene` camera with the canonical graph, and splits
 > `OPAQUE_NODES` into discard-free `opaqueCore` followed by discard-based `opaqueMask`.
-> Per-camera overlay/custom passes, OIT, FP16/ASTC/sRGB, telemetry and the GLES install guard
-> remain future phases (R6 plus the explicitly deferred per-camera work).
+> Remaining: OIT and the sRGB framebuffer/sampling pipeline (both documented decisions in R6), plus
+> the explicitly deferred per-camera overlay/custom passes.
 
 ---
 

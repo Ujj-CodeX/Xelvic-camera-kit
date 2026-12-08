@@ -139,6 +139,16 @@ class GovernorPreloadStep6UnitTest {
         assertEquals(15, gov.targetTrackerCadenceHz)
         assertEquals(224, gov.targetAnalysisSizePx)
 
+        // Priority 1c (R6): AA demotion TAA -> MSAA -> off, before any visual-tier change
+        sustainOverloadAndTriggerStep()
+        assertTrue("TAA must be demoted before the visual tier", gov.governorDisableTaa)
+        assertFalse(gov.governorDisableMsaa)
+        assertEquals(PerformanceGovernor.DegradationStep.AA_QUALITY, gov.lastDegradationStep)
+
+        sustainOverloadAndTriggerStep()
+        assertTrue(gov.governorDisableMsaa)
+        assertEquals(PerformanceGovernor.DegradationStep.AA_QUALITY, gov.lastDegradationStep)
+
         // Priority 2: Package tier A -> B -> C
         sustainOverloadAndTriggerStep()
         assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
@@ -675,7 +685,8 @@ class GovernorPreloadStep6UnitTest {
         }
 
         // Walk the priority ladder to the first package-tier demotion (A -> B).
-        repeat(6) { sustainOverloadAndTriggerStep() }
+        // 3 cadence + 2 analysis + 2 AA (R6) + 1 tier = 8 triggers to reach tier B.
+        repeat(8) { sustainOverloadAndTriggerStep() }
         assertEquals(PerformanceGovernor.Tier.B, governor.currentTier)
 
         val planB = governor.publishQualityPlan(effect)
@@ -770,7 +781,8 @@ class GovernorPreloadStep6UnitTest {
             high.recordFrameDuration(durationMs = 45.0f, nowMs = t)
         }
 
-        repeat(6) { sustainOverloadAndTriggerStep() }
+        // 3 cadence + 2 analysis + 2 AA (R6) + 1 tier = 8 triggers to reach tier B.
+        repeat(8) { sustainOverloadAndTriggerStep() }
         assertEquals("Runtime tier must move with load", PerformanceGovernor.Tier.B, high.currentTier)
         assertEquals(
             "Capability must not move with runtime load",

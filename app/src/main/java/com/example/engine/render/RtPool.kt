@@ -22,7 +22,11 @@ class RtPool {
 
     enum class RtFormat(val bytesPerPixel: Int) {
         RGBA8(4),
-        R8(1)
+        R8(1),
+        /** R6: half-float colour for post/RT chains (requires renderable RGBA16F). */
+        RGBA16F(8),
+        /** R6: half-float two-channel target (e.g. velocity-style buffers). */
+        RG16F(4)
     }
 
     enum class RtScale(val factor: Float) {
@@ -288,8 +292,21 @@ class RtPool {
 
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
-                val internalFormat = if (format == RtFormat.R8) GLES30.GL_R8 else GLES30.GL_RGBA8
-                val pixelFormat = if (format == RtFormat.R8) GLES30.GL_RED else GLES30.GL_RGBA
+                val internalFormat = when (format) {
+                    RtFormat.R8 -> GLES30.GL_R8
+                    RtFormat.RGBA16F -> GLES30.GL_RGBA16F
+                    RtFormat.RG16F -> GLES30.GL_RG16F
+                    else -> GLES30.GL_RGBA8
+                }
+                val pixelFormat = when (format) {
+                    RtFormat.R8 -> GLES30.GL_RED
+                    RtFormat.RG16F -> GLES30.GL_RG
+                    else -> GLES30.GL_RGBA
+                }
+                val pixelType = when (format) {
+                    RtFormat.RGBA16F, RtFormat.RG16F -> GLES30.GL_HALF_FLOAT
+                    else -> GLES30.GL_UNSIGNED_BYTE
+                }
                 GLES30.glTexImage2D(
                     GLES30.GL_TEXTURE_2D,
                     0,
@@ -298,7 +315,7 @@ class RtPool {
                     height,
                     0,
                     pixelFormat,
-                    GLES30.GL_UNSIGNED_BYTE,
+                    pixelType,
                     null
                 )
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)

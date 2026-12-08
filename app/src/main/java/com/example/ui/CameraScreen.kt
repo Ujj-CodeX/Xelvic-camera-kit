@@ -282,6 +282,8 @@ fun CameraScreen(
     var glSurfaceView by remember { mutableStateOf<XelvicGlSurfaceView?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var diagnosticViewRef by remember { mutableStateOf<android.view.View?>(null) }
+    // R6: RT/AA telemetry source for the debug HUD line.
+    var renderGraphRef by remember { mutableStateOf<com.example.engine.render.RenderGraph?>(null) }
 
     var isDebugEnabled by remember { mutableStateOf(false) }
     var isPredictionEnabled by remember { mutableStateOf(true) }
@@ -557,6 +559,8 @@ fun CameraScreen(
 
                     override fun onDraw(canvas: android.graphics.Canvas) {
                         super.onDraw(canvas)
+                        debugOverlay.renderDiagnosticsLine =
+                            renderGraphRef?.diagnosticsSnapshot()?.toHudLine() ?: ""
                         val state = cameraController.signalPipeline.getLatestState()
                         debugOverlay.draw(
                             canvas = canvas,
@@ -571,6 +575,7 @@ fun CameraScreen(
                 diagnosticViewRef = diagnosticView
 
                 val glView = XelvicGlSurfaceView(ctx).apply {
+                    renderGraphRef = renderGraph
                     governor = cameraController.governor
                     signalPipeline = cameraController.signalPipeline
                     cameraSession = cameraController.cameraSession

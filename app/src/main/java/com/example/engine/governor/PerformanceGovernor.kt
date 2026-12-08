@@ -57,6 +57,8 @@ class PerformanceGovernor @JvmOverloads constructor(
     enum class DegradationStep {
         NONE,
         TRACKER_CADENCE_AND_ANALYSIS_SIZE,
+        /** R6: TAA -> MSAA -> off, demoted before any visual-tier change. */
+        AA_QUALITY,
         PACKAGE_TIER_AND_BEHAVIORS,
         LOD_AND_TEXTURE_SIZE,
         OCCLUDER_SEGMENTS,
@@ -190,7 +192,9 @@ class PerformanceGovernor @JvmOverloads constructor(
      * immutable snapshot per epoch (D4).
      */
     fun qualityPlanFor(effect: CompiledEffect): TierPolicy.EffectiveTierConfig =
-        TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
+        applyAaOverlays(
+            TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
+        )
 
     /**
      * Composes the three planes into the tier the planner targets:
@@ -225,7 +229,9 @@ class PerformanceGovernor @JvmOverloads constructor(
      */
     fun publishQualityPlan(effect: CompiledEffect): QualityPlan {
         synchronized(qualityPlanLock) {
-            val config = TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
+            val config = applyAaOverlays(
+                TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
+            )
             val previous = publishedQualityPlan
             if (previous != null &&
                 previous.packageId == effect.packageId &&
@@ -279,6 +285,23 @@ class PerformanceGovernor @JvmOverloads constructor(
 
     var occluderLonSegments: Int = 24
         private set
+
+    // R6: AA demotion state, applied as an overlay on the resolved tier config.
+    var governorDisableTaa: Boolean = false
+        private set
+
+    var governorDisableMsaa: Boolean = false
+        private set
+
+    private fun applyAaOverlays(config: TierPolicy.EffectiveTierConfig) =
+        if (!governorDisableTaa && !governorDisableMsaa) {
+            config
+        } else {
+            config.copy(
+                disableTaa = config.disableTaa || governorDisableTaa,
+                disableMsaa = config.disableMsaa || governorDisableMsaa
+            )
+        }
 
     // Step 5 control: Preview quality reduction (ONLY with explicit debug/config approval)
     var isPreviewQualityReduced: Boolean = false
@@ -593,6 +616,8 @@ class PerformanceGovernor @JvmOverloads constructor(
         occluderLatSegments = 16
         occluderLonSegments = 24
         isPreviewQualityReduced = false
+        governorDisableTaa = false
+        governorDisableMsaa = false
         // Release the latched memory-pressure flag; it has no natural clear path from Android.
         // Clears the monitor too so its latch cannot desync from this copy.
         isMemoryPressured = false
@@ -885,6 +910,23 @@ class PerformanceGovernor @JvmOverloads constructor(
             return true
         }
 
+        // Priority 1c (R6): demote AA (TAA -> MSAA -> off) before any visual-tier change. AA is a
+        // render-cost knob, not a package visual tier, so it degrades under load regardless.
+        if (!governorDisableTaa) {
+            governorDisableTaa = true
+            lastDegradationStep = DegradationStep.AA_QUALITY
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Step 1c ($reason): TAA disabled")
+            return true
+        }
+        if (!governorDisableMsaa) {
+            governorDisableMsaa = true
+            lastDegradationStep = DegradationStep.AA_QUALITY
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Step 1c ($reason): MSAA disabled")
+            return true
+        }
+
         // Visual quality tiers (Steps 2-5) must NEVER be demoted by tracker age/cost alone!
         if (!allowVisualTierDemotion) {
             return false
@@ -1027,6 +1069,20 @@ class PerformanceGovernor @JvmOverloads constructor(
             }.coerceAtMost(MAX_TRACKER_CADENCE_HZ)
             recordTransitionReason(reason)
             Log.i(TAG, "Promoted ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
+            return true
+        }
+
+        // R6: restore AA last (MSAA first, then TAA), mirroring the degradation order.
+        if (governorDisableMsaa) {
+            governorDisableMsaa = false
+            recordTransitionReason(reason)
+            Log.i(TAG, "Promoted ($reason): MSAA re-enabled")
+            return true
+        }
+        if (governorDisableTaa) {
+            governorDisableTaa = false
+            recordTransitionReason(reason)
+            Log.i(TAG, "Promoted ($reason): TAA re-enabled")
             return true
         }
 

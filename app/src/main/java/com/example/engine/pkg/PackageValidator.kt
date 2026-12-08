@@ -546,6 +546,41 @@ object PackageValidator {
                     return ValidationResult.fail("Pass '$pId' references unknown asset '$passAssetRef'")
                 }
             }
+
+            // R6: reject ambiguous producers and cycle/out-of-order `$rt:` dependencies.
+            val producers = HashMap<String, Int>()
+            for (i in 0 until passesArr.length()) {
+                val pObj = passesArr.optJSONObject(i) ?: continue
+                val write = pObj.optString("writes", "").trim()
+                if (write.startsWith("\$rt:")) {
+                    val name = write.removePrefix("\$rt:").trim()
+                    if (name.isEmpty()) continue
+                    val existing = producers[name]
+                    if (existing != null && existing != i) {
+                        return ValidationResult.fail(
+                            "Pass '${pObj.optString("id", "pass_$i")}' writes '$write' which is " +
+                                "already written by pass index $existing"
+                        )
+                    }
+                    producers[name] = i
+                }
+            }
+            for (i in 0 until passesArr.length()) {
+                val pObj = passesArr.optJSONObject(i) ?: continue
+                val reads = pObj.optJSONArray("reads") ?: continue
+                for (j in 0 until reads.length()) {
+                    val ref = reads.opt(j) as? String ?: continue
+                    if (!ref.trim().startsWith("\$rt:")) continue
+                    val name = ref.trim().removePrefix("\$rt:").trim()
+                    val producer = producers[name] ?: continue
+                    if (producer > i) {
+                        return ValidationResult.fail(
+                            "Pass '${pObj.optString("id", "pass_$i")}' reads '$ref' before pass " +
+                                "index $producer writes it (cycle or out-of-order pass graph)"
+                        )
+                    }
+                }
+            }
         }
 
         // Validate behaviors
@@ -679,6 +714,7 @@ object PackageValidator {
 
         // ---- Render targets -----------------------------------------------------------------
         var taaSceneRequested = false
+        var estimatedRtBytes = 0L
         val targetIds = linkedSetOf(CompiledRenderResources.SCENE_TARGET)
         val targetFormats = HashMap<String, String>()
         targetFormats[CompiledRenderResources.SCENE_TARGET] = "rgba8"
@@ -731,8 +767,18 @@ object PackageValidator {
                         isEnumToken(format, "rgba8", "r8") -> {
                             targetFormats[id] = RenderGraphContract.normalizeEnumToken(format)
                         }
-                        isEnumToken(format, "rgba16f", "rg16f") -> return ValidationResult.fail(
-                            "$prefix.format '$format' is not available in this runtime (R6)"
+                        isEnumToken(format, "rgba16f") -> {
+                            if (id == CompiledRenderResources.SCENE_TARGET) {
+                                return ValidationResult.fail(
+                                    "$prefix.format 'rgba16f' is only supported on named render " +
+                                        "targets in R6; the scene target stays rgba8"
+                                )
+                            }
+                            targetFormats[id] = "rgba16f"
+                        }
+                        isEnumToken(format, "rg16f") -> return ValidationResult.fail(
+                            "$prefix.format 'rg16f' is not available for post chains in R6; " +
+                                "use 'rgba16f'"
                         )
                         else -> return ValidationResult.fail(
                             "$prefix.format has unsupported value '$format' (allowed: rgba8, r8)"
@@ -874,7 +920,39 @@ object PackageValidator {
                 if (rt.optBoolean("generateMipmaps", false)) {
                     return ValidationResult.fail("$prefix.generateMipmaps is not available in this runtime")
                 }
+
+                // R6: estimate the declared RT budget at the reference resolution.
+                val scale = if (rt.has("resolutionScale") && !rt.isNull("resolutionScale")) {
+                    (rt.opt("resolutionScale") as? Number)?.toDouble()?.toFloat() ?: 1.0f
+                } else {
+                    1.0f
+                }
+                val bpp = when (targetFormats[id]) {
+                    "r8" -> 1L
+                    "rgba16f" -> 8L
+                    else -> 4L
+                }
+                val depthBpp = if (isEnumToken(rt.optString("depthBuffer", "auto"), "forceOff")) {
+                    0L
+                } else {
+                    4L
+                }
+                val refPixels = (
+                    RenderGraphContract.REFERENCE_RT_WIDTH * scale
+                    ).toLong() * (
+                    RenderGraphContract.REFERENCE_RT_HEIGHT * scale
+                    ).toLong()
+                estimatedRtBytes += refPixels * (bpp + depthBpp)
             }
+        }
+
+        if (estimatedRtBytes > RenderGraphContract.MAX_RT_BYTES_1080P) {
+            return ValidationResult.fail(
+                "renderGraph.renderTargets estimated memory (${estimatedRtBytes / (1024 * 1024)} MB " +
+                    "at ${RenderGraphContract.REFERENCE_RT_WIDTH}x" +
+                    "${RenderGraphContract.REFERENCE_RT_HEIGHT}) exceeds the " +
+                    "${RenderGraphContract.MAX_RT_BYTES_1080P / (1024 * 1024)} MB budget"
+            )
         }
 
         if (taaSceneRequested && !root.has("cameras")) {

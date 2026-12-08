@@ -1,7 +1,7 @@
 package com.example.engine.render
 
 /**
- * Category 8 device golden gate registry (audit §7.1, R2.1 → R5 table).
+ * Category 8 device golden gate registry (audit §7.1, R2.1 → R6 table).
  *
  * The engine suite asserts the deterministic, headless half of each gate; the remaining checks
  * need a GPU/vendor device. This registry makes the gate list machine-checkable so a gate cannot
@@ -10,7 +10,7 @@ package com.example.engine.render
  */
 object DeviceGoldenGates {
 
-    enum class Phase { R2_1, R2_2, R3, R4A, R4B, R5 }
+    enum class Phase { R2_1, R2_2, R3, R4A, R4B, R5, R6 }
 
     enum class Automation {
         /** A JVM test asserts part of the gate; a device still supplies the visual/GPU half. */
@@ -174,6 +174,42 @@ object DeviceGoldenGates {
             deviceChecks = listOf(
                 "Head-turn test: face mesh/skinned/morph content shows no TAA ghosting",
                 "Occluder drag test: background face does not smear behind the occluder"
+            )
+        ),
+        Gate(
+            id = "R6-fp16",
+            phase = Phase.R6,
+            requirement = "FP16 post/RT chains show no banding and reduce bandwidth.",
+            passCriteria = "FP16 post output matches RGBA8 within the agreed threshold; bandwidth is lower.",
+            automation = Automation.CI_AND_DEVICE,
+            ciTests = listOf("com.example.Category8R6HardeningUnitTest"),
+            deviceChecks = listOf(
+                "FP16 vs RGBA8 post output banding/ΔE comparison",
+                "Memory bandwidth counter on the post chain"
+            )
+        ),
+        Gate(
+            id = "R6-astc",
+            phase = Phase.R6,
+            requirement = "ASTC assets load and render identically to PNG.",
+            passCriteria = "Identical output at the same resolution; package/RAM reduction measured.",
+            automation = Automation.CI_AND_DEVICE,
+            ciTests = listOf("com.example.Category8R6HardeningUnitTest"),
+            deviceChecks = listOf(
+                "ASTC vs PNG visual parity at the same resolution",
+                "Package size / GPU memory reduction measured"
+            )
+        ),
+        Gate(
+            id = "R6-gles-guard",
+            phase = Phase.R6,
+            requirement = "GLES 3.0 devices are filtered at install time.",
+            passCriteria = "Store filtering blocks GLES 2-only devices; unsupported extension paths fall back.",
+            automation = Automation.CI_AND_DEVICE,
+            ciTests = listOf("com.example.Category8R6HardeningUnitTest"),
+            deviceChecks = listOf(
+                "Play install filter rejects a GLES 2.0-only device",
+                "ASTC/half-float fallbacks engage without crashing"
             )
         )
     )

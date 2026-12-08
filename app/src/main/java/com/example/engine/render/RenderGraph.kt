@@ -233,6 +233,52 @@ class RenderGraph {
     var lastTaaResolved: Boolean = false
         private set
 
+    /** R6: effective scene AA sample count (1 when TAA/disabled). */
+    var lastResolvedAaSamples: Int = 1
+        private set
+
+    /** R6: RT/AA telemetry for the HUD and diagnostics. */
+    data class RenderDiagnostics(
+        val renderTargetCount: Int,
+        val totalRenderTargetBytes: Long,
+        val sceneSamples: Int,
+        val antiAliasing: AntiAliasingMode,
+        val taaActive: Boolean,
+        val taaHistoryGeneration: Int,
+        val depthTextureId: Int
+    ) {
+        fun toHudLine(): String {
+            val mb = totalRenderTargetBytes / (1024.0 * 1024.0)
+            val aa = when (antiAliasing) {
+                AntiAliasingMode.TAA -> if (taaActive) "TAA" else "TAA(off)"
+                AntiAliasingMode.MSAA -> "MSAA ${sceneSamples}x"
+                else -> "off"
+            }
+            return "RTs: $renderTargetCount • ${"%.1f".format(mb)}MB • AA: $aa • TAA hist: $taaHistoryGeneration"
+        }
+    }
+
+    fun diagnosticsSnapshot(): RenderDiagnostics {
+        val aa = when {
+            lastTaaActive -> AntiAliasingMode.TAA
+            lastResolvedAaSamples > 1 -> AntiAliasingMode.MSAA
+            else -> AntiAliasingMode.DISABLED
+        }
+        return try {
+            RenderDiagnostics(
+                renderTargetCount = rtPool.totalAllocatedTargets,
+                totalRenderTargetBytes = rtPool.totalAllocatedBytes,
+                sceneSamples = lastResolvedAaSamples,
+                antiAliasing = aa,
+                taaActive = lastTaaActive,
+                taaHistoryGeneration = lastTaaHistoryGeneration,
+                depthTextureId = post.lastResolvedDepthTextureId
+            )
+        } catch (_: Throwable) {
+            RenderDiagnostics(0, 0L, 1, AntiAliasingMode.DISABLED, false, 0, 0)
+        }
+    }
+
     private var activeSceneResolveFboId: Int = 0
     private var activeSceneMsaaFboId: Int = 0
     private var activeSceneMsaaSamples: Int = 1
@@ -503,6 +549,7 @@ class RenderGraph {
         taaSceneFboId = sceneFboId
         taaSceneColorTexId = sceneColorTexId
         taaSceneDepthTexId = sceneDepthTexId
+        lastResolvedAaSamples = sceneMsaaSamples.coerceAtLeast(1)
         sceneMsaaResolvedThisFrame = false
         lastSceneMsaaResolved = false
         activeLogDepthEnabled = false
@@ -817,7 +864,9 @@ class RenderGraph {
                             name = writeRef.raw,
                             baseWidth = this.viewportWidth,
                             baseHeight = this.viewportHeight,
-                            format = RtPool.RtFormat.RGBA8,
+                            format = rtFormatFor(
+                                effect.renderResources.renderTargets[writeRef.identifier]?.format
+                            ),
                             scaleFactor = effectiveScale,
                             withDepth = false,
                             resourceOwner = resourceOwner
@@ -1482,7 +1531,7 @@ class RenderGraph {
             name = "\$rt:$normalized",
             baseWidth = viewportWidth,
             baseHeight = viewportHeight,
-            format = RtPool.RtFormat.RGBA8,
+            format = rtFormatFor(declared?.format),
             scaleFactor = declared?.resolutionScale ?: 1.0f,
             withDepth = declared == null || declared.depthBuffer != DepthBufferMode.FORCE_OFF,
             resourceOwner = resourceOwner
@@ -1614,7 +1663,8 @@ class RenderGraph {
                 regionMask = regionMask,
                 rtPool = rtPool,
                 textures = textures,
-                frameContext = lastFrameContext
+                frameContext = lastFrameContext,
+                pingPongInternalFormat = glFormatFor(declared?.format)
             )
             if (cameraPostRecordsScratch.size < RenderGraphContract.MAX_CAMERAS) {
                 cameraPostRecordsScratch.add(
@@ -1957,6 +2007,20 @@ class RenderGraph {
      * material still discard in-shader but stay in the core list; packages that need strict
      * core-first ordering for them should declare `blend: "mask"`.
      */
+    /** R6: maps a declared target format to a post ping-pong GL internal format. */
+    private fun glFormatFor(format: RenderTargetFormat?): Int = when (format) {
+        RenderTargetFormat.RGBA16F -> GLES30.GL_RGBA16F
+        else -> GLES30.GL_RGBA8
+    }
+
+    /** R6: maps a declared render-target format to the pool's GL format. */
+    private fun rtFormatFor(format: RenderTargetFormat?): RtPool.RtFormat = when (format) {
+        RenderTargetFormat.R8 -> RtPool.RtFormat.R8
+        RenderTargetFormat.RGBA16F -> RtPool.RtFormat.RGBA16F
+        RenderTargetFormat.RG16F -> RtPool.RtFormat.RG16F
+        else -> RtPool.RtFormat.RGBA8
+    }
+
     private fun isAlphaTestOpaqueNode(node: CompiledNode, effect: CompiledEffect): Boolean {
         if (node.type != "model") return false
         val mat = ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials) ?: return false
