@@ -53,13 +53,20 @@
 > R6: [`category8_r6_hardening.md`](category8_r6_hardening.md) adds the RT byte budget and
 > pass-graph cycle/order validation, FP16 named targets and FP16 post ping-pong, `RenderDiagnostics`
 > HUD telemetry, governor AA demotion before visual tier, the GLES 3.0 install guard and ASTC
-> container support. OIT and sRGB remain deliberately deferred with documented rationale.
+> container support. OIT and sRGB were deferred here with documented rationale.
+> R7: [`category8_r7_oit.md`](category8_r7_oit.md) delivers the R6 remainder A6.1 — opt-in
+> four-layer depth-peel OIT on `cameras[].oitLayers`, `render.oit@1`, and the OIT-off guarantee that
+> transparency keeps the R0 renderOrder+z sort.
+> R1.3d: [`category8_r1_3d_per_camera_overlay.md`](category8_r1_3d_per_camera_overlay.md) delivers
+> the R1.3b overlay deferral — a named-RT camera renders its layer-selected `overlay` nodes last in
+> its own chain, and the fail-closed guard narrows to "not selected by any camera".
 > R4c: [`category8_r4c_log_depth_alpha_test.md`](category8_r4c_log_depth_alpha_test.md) adds
 > shader-wide logarithmic-depth variants for every depth writer (unlit/lambert/pbr/faceTexture/
 > occluder), validates `depthMode: log` on the `$scene` camera with the canonical graph, and splits
 > `OPAQUE_NODES` into discard-free `opaqueCore` followed by discard-based `opaqueMask`.
-> Remaining: OIT and the sRGB framebuffer/sampling pipeline (both documented decisions in R6), plus
-> the explicitly deferred per-camera overlay/custom passes.
+> Remaining: the sRGB framebuffer/sampling pipeline (documented decision in R6; A6.4 is satisfied by
+> that documentation, and the reference package contract has no colour-space field). OIT is delivered
+> (R7); per-camera overlay is delivered (R1.3d).
 
 ---
 

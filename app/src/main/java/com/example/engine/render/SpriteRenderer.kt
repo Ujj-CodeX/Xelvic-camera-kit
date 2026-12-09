@@ -835,7 +835,13 @@ class SpriteRenderer {
         layoutTexHeight: Int = texHeight,
         // R4c: bind the logarithmic-depth program variant's uniforms (no-op for linear).
         logDepthEnabled: Boolean = false,
-        logDepthFarScale: Float = 0f
+        logDepthFarScale: Float = 0f,
+        // R7: OIT peel layer state (no-op for linear programs).
+        oitEnabled: Boolean = false,
+        oitPass: Int = -1,
+        oitPrevDepthTexId: Int = 0,
+        oitInvViewportX: Float = 0f,
+        oitInvViewportY: Float = 0f
     ) {
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
@@ -881,6 +887,9 @@ class SpriteRenderer {
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GLES30.glUseProgram(program)
         MaterialRegistry.applyLogDepthUniforms(program, logDepthEnabled, logDepthFarScale)
+        MaterialRegistry.applyOitUniforms(
+            program, oitEnabled, oitPass, oitPrevDepthTexId, oitInvViewportX, oitInvViewportY
+        )
         val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         val uColorLoc = GLES30.glGetUniformLocation(program, "uColor")
         val uHasTexLoc = GLES30.glGetUniformLocation(program, "uHasTexture")

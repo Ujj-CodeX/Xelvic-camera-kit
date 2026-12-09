@@ -37,7 +37,8 @@ class Category8DeviceGoldenGateUnitTest {
                 "R5-rigid",
                 "R6-fp16",
                 "R6-astc",
-                "R6-gles-guard"
+                "R6-gles-guard",
+                "R7-oit"
             ),
             DeviceGoldenGates.all.map { it.id }
         )

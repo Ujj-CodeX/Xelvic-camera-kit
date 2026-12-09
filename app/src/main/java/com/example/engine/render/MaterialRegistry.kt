@@ -581,6 +581,77 @@ class MaterialRegistry {
             }
         }
 
+        // -----------------------------------------------------------------------------------------
+        // R7 — four-layer OIT shader variants
+        //
+        // Fragment-only injection: each peel pass keeps fragments nearer than the previous layer's
+        // depth (pass 0 vs the opaque scene depth) and discards the rest. The layer depth buffer
+        // (GL_LESS, depth writes on) then stores the peeled depth for the next pass.
+        // -----------------------------------------------------------------------------------------
+
+        /** Injects the OIT peel-discard block into a fragment shader source. */
+        fun buildOitFragmentShader(source: String): String {
+            val withDecl = source.replaceFirst(
+                "#version 300 es",
+                "#version 300 es\n" +
+                    "uniform int uOitEnabled;\n" +
+                    "uniform int uOitPass;\n" +
+                    "uniform sampler2D uOitPrevDepth;\n" +
+                    "uniform vec2 uOitInvViewport;"
+            )
+            val mainOpen = withDecl.indexOf("void main() {")
+            if (mainOpen < 0) return withDecl
+            val insertAt = mainOpen + "void main() {".length
+            return buildString {
+                append(withDecl, 0, insertAt)
+                append(
+                    "\n    if (uOitEnabled == 1) {\n" +
+                        "        float oitPrev = texture(uOitPrevDepth, gl_FragCoord.xy * uOitInvViewport).r;\n" +
+                        "        if (uOitPass == 0) {\n" +
+                        "            if (gl_FragCoord.z >= oitPrev - 1e-5) discard;\n" +
+                        "        } else {\n" +
+                        "            if (gl_FragCoord.z <= oitPrev + 1e-5) discard;\n" +
+                        "        }\n" +
+                        "    }\n"
+                )
+                append(withDecl, insertAt, withDecl.length)
+            }
+        }
+
+        /**
+         * Binds the OIT peel uniforms and the previous-layer depth texture (unit 7). No-op for
+         * linear programs; callers may invoke it unconditionally with `enabled = false`.
+         */
+        fun applyOitUniforms(
+            program: Int,
+            enabled: Boolean,
+            pass: Int,
+            previousDepthTexId: Int,
+            invViewportX: Float,
+            invViewportY: Float
+        ) {
+            if (program == 0) return
+            try {
+                val enabledLoc = GLES30.glGetUniformLocation(program, "uOitEnabled")
+                if (enabledLoc == -1) return
+                GLES30.glUniform1i(enabledLoc, if (enabled) 1 else 0)
+                if (!enabled) return
+                val passLoc = GLES30.glGetUniformLocation(program, "uOitPass")
+                if (passLoc != -1) GLES30.glUniform1i(passLoc, pass)
+                val invLoc = GLES30.glGetUniformLocation(program, "uOitInvViewport")
+                if (invLoc != -1) GLES30.glUniform2f(invLoc, invViewportX, invViewportY)
+                val depthLoc = GLES30.glGetUniformLocation(program, "uOitPrevDepth")
+                if (depthLoc != -1) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE7)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, previousDepthTexId)
+                    GLES30.glUniform1i(depthLoc, 7)
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                }
+            } catch (_: Throwable) {
+                // Headless JVM test environment
+            }
+        }
+
         /**
          * Binds the log-depth uniforms. A no-op for linear programs (the parameters do not exist),
          * so callers may invoke this unconditionally with `enabled = false`.
@@ -981,6 +1052,11 @@ class MaterialRegistry {
     var programFaceTextureLog = 0; private set
     var programOccluderLog = 0; private set
 
+    // R7: OIT peel variants (fragment-only injection). Zero when unavailable.
+    var programUnlitOit = 0; private set
+    var programLambertOit = 0; private set
+    var programPbrOit = 0; private set
+
     fun init() {
         programUnlit = 0
         programLambert = 0
@@ -992,6 +1068,9 @@ class MaterialRegistry {
         programPbrLog = 0
         programFaceTextureLog = 0
         programOccluderLog = 0
+        programUnlitOit = 0
+        programLambertOit = 0
+        programPbrOit = 0
         try {
             programUnlit = createProgram(VS_UNLIT, FS_UNLIT)
             programLambert = createProgram(VS_LAMBERT, FS_LAMBERT)
@@ -1018,6 +1097,9 @@ class MaterialRegistry {
                 buildLogDepthVertexShader(VS_OCCLUDER),
                 buildLogDepthFragmentShader(FS_OCCLUDER)
             )
+            programUnlitOit = createProgram(VS_UNLIT, buildOitFragmentShader(FS_UNLIT))
+            programLambertOit = createProgram(VS_LAMBERT, buildOitFragmentShader(FS_LAMBERT))
+            programPbrOit = createProgram(VS_PBR, buildOitFragmentShader(FS_PBR))
         } catch (_: Throwable) {
             // Headless JVM test environment
         }
@@ -1028,7 +1110,7 @@ class MaterialRegistry {
             val progs = intArrayOf(
                 programUnlit, programLambert, programPbr, programFaceTexture, programOccluder,
                 programUnlitLog, programLambertLog, programPbrLog, programFaceTextureLog,
-                programOccluderLog
+                programOccluderLog, programUnlitOit, programLambertOit, programPbrOit
             )
             for (p in progs) {
                 if (p != 0) GLES30.glDeleteProgram(p)
@@ -1045,6 +1127,9 @@ class MaterialRegistry {
         programPbrLog = 0
         programFaceTextureLog = 0
         programOccluderLog = 0
+        programUnlitOit = 0
+        programLambertOit = 0
+        programPbrOit = 0
     }
 
     private fun createProgram(vsCode: String, fsCode: String): Int {

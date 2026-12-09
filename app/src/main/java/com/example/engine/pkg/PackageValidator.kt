@@ -6,8 +6,11 @@ import com.example.engine.scene.CompiledNode
 import com.example.engine.scene.ExpressionFunctionRegistry
 import com.example.engine.scene.ExpressionVM
 import com.example.engine.render.CompiledRenderResources
+import com.example.engine.render.MsaaPolicy
 import com.example.engine.render.NodeRendererRegistry
+import com.example.engine.render.OitPolicy
 import com.example.engine.render.RenderGraphContract
+import com.example.engine.render.RtMemoryBudget
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -47,6 +50,18 @@ object PackageValidator {
     const val MAX_SIGNALS = 64
     const val MAX_EXPRESSION_LENGTH = 512
     const val MAX_TEXTURE_DIMENSION = 2048
+
+    /** `stage`/`kind` spellings that map to the canonical post stage or a post template. */
+    private val POST_STAGE_TOKENS = setOf("post", "post_nodes", "postnodes")
+
+    /** Post templates that run through `PostRenderer.renderPass` (budget: ping-pong + temps). */
+    private val POST_TEMPLATE_TOKENS = setOf(
+        "chain", "grain", "lut", "sharpen", "softfocus", "skinsoften", "bilateral",
+        "bloom", "vignette", "colorgrade", "depthfade"
+    )
+
+    /** `stage`/`kind` spellings that map to `PassStageKind.CUSTOM_PASS`. */
+    private val CUSTOM_STAGE_TOKENS = setOf("custom", "custom_pass", "custompass")
 
     // Normative top-level fields for xfilter/3
     private val NORMATIVE_XFILTER3_FIELDS = setOf(
@@ -714,7 +729,7 @@ object PackageValidator {
 
         // ---- Render targets -----------------------------------------------------------------
         var taaSceneRequested = false
-        var estimatedRtBytes = 0L
+        var sceneDepthTextureRequested = false
         val targetIds = linkedSetOf(CompiledRenderResources.SCENE_TARGET)
         val targetFormats = HashMap<String, String>()
         targetFormats[CompiledRenderResources.SCENE_TARGET] = "rgba8"
@@ -903,6 +918,7 @@ object PackageValidator {
                                 "'${CompiledRenderResources.SCENE_TARGET}' target in R4"
                         )
                     }
+                    sceneDepthTextureRequested = true
                     if (isEnumToken(rt.optString("antialiasing", ""), "msaa")) {
                         return ValidationResult.fail(
                             "$prefix.depthTexture cannot be combined with MSAA in R4"
@@ -921,38 +937,11 @@ object PackageValidator {
                     return ValidationResult.fail("$prefix.generateMipmaps is not available in this runtime")
                 }
 
-                // R6: estimate the declared RT budget at the reference resolution.
-                val scale = if (rt.has("resolutionScale") && !rt.isNull("resolutionScale")) {
-                    (rt.opt("resolutionScale") as? Number)?.toDouble()?.toFloat() ?: 1.0f
-                } else {
-                    1.0f
-                }
-                val bpp = when (targetFormats[id]) {
-                    "r8" -> 1L
-                    "rgba16f" -> 8L
-                    else -> 4L
-                }
-                val depthBpp = if (isEnumToken(rt.optString("depthBuffer", "auto"), "forceOff")) {
-                    0L
-                } else {
-                    4L
-                }
-                val refPixels = (
-                    RenderGraphContract.REFERENCE_RT_WIDTH * scale
-                    ).toLong() * (
-                    RenderGraphContract.REFERENCE_RT_HEIGHT * scale
-                    ).toLong()
-                estimatedRtBytes += refPixels * (bpp + depthBpp)
+                // The declared-target term is computed by `RtMemoryBudget` after the cameras and
+                // passes are validated, because the MSAA, TAA, OIT, post and mask terms depend on
+                // them. (R6 estimated declared targets only, which under-counted MSAA and every
+                // internal buffer; see `category8_r6_hardening.md`.)
             }
-        }
-
-        if (estimatedRtBytes > RenderGraphContract.MAX_RT_BYTES_1080P) {
-            return ValidationResult.fail(
-                "renderGraph.renderTargets estimated memory (${estimatedRtBytes / (1024 * 1024)} MB " +
-                    "at ${RenderGraphContract.REFERENCE_RT_WIDTH}x" +
-                    "${RenderGraphContract.REFERENCE_RT_HEIGHT}) exceeds the " +
-                    "${RenderGraphContract.MAX_RT_BYTES_1080P / (1024 * 1024)} MB budget"
-            )
         }
 
         if (taaSceneRequested && !root.has("cameras")) {
@@ -1154,8 +1143,77 @@ object PackageValidator {
                 if (cam.has("oitLayers") && !cam.isNull("oitLayers")) {
                     val oit = cam.optJSONArray("oitLayers")
                         ?: return ValidationResult.fail("$prefix.oitLayers must be an array of strings")
-                    if (oit.length() > 0) {
-                        return ValidationResult.fail("$prefix.oitLayers is not available in this runtime (R6)")
+                    // The camera's own selection: an absent `layers` defaults to `default`, while an
+                    // explicit empty array selects nothing.
+                    val cameraLayerSelection = LinkedHashSet<String>()
+                    val camLayersArr = cam.optJSONArray("layers")
+                    if (camLayersArr == null) {
+                        cameraLayerSelection.add(CompiledRenderResources.DEFAULT_LAYER)
+                    } else {
+                        for (j in 0 until camLayersArr.length()) {
+                            val sel = (camLayersArr.opt(j) as? String)?.trim()
+                            if (!sel.isNullOrEmpty()) cameraLayerSelection.add(sel)
+                        }
+                    }
+                    // R7: four-layer depth-peel OIT. The peel is a scene-camera, canonical-graph
+                    // feature: it reads the sampleable scene depth as its first layer and compares
+                    // gl_FragCoord.z, so it needs depthTexture and cannot share a pass with the
+                    // log-depth variants (those write gl_FragDepth).
+                    if (oit.length() > OitPolicy.MAX_LAYERS) {
+                        return ValidationResult.fail(
+                            "$prefix.oitLayers declares ${oit.length()} layers, above the " +
+                                "${OitPolicy.MAX_LAYERS}-layer cap"
+                        )
+                    }
+                    val oitNames = LinkedHashSet<String>()
+                    for (j in 0 until oit.length()) {
+                        val name = (oit.opt(j) as? String)?.trim()
+                        if (name.isNullOrEmpty()) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers[$j] must be a non-empty layer name"
+                            )
+                        }
+                        if (!oitNames.add(name)) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers[$j] duplicates layer '$name'"
+                            )
+                        }
+                        if (name !in declaredLayers) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers[$j] references undeclared layer '$name'"
+                            )
+                        }
+                        if (name !in cameraLayerSelection) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers[$j] selects layer '$name' which the camera " +
+                                    "does not render"
+                            )
+                        }
+                    }
+                    if (oitNames.isNotEmpty()) {
+                        if (target != CompiledRenderResources.SCENE_TARGET) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers is only supported on the " +
+                                    "'${CompiledRenderResources.SCENE_TARGET}' target"
+                            )
+                        }
+                        if ((manifestJson.optJSONArray("passes")?.length() ?: 0) > 0) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers is only supported with the canonical pass " +
+                                    "graph; custom 'passes' are not supported in R7"
+                            )
+                        }
+                        if (!sceneDepthTextureRequested) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers requires depthTexture: true on the " +
+                                    "'${CompiledRenderResources.SCENE_TARGET}' target"
+                            )
+                        }
+                        if (isEnumToken(cam.optString("depthMode", ""), "log", "logarithmic")) {
+                            return ValidationResult.fail(
+                                "$prefix.oitLayers cannot be combined with depthMode 'log'"
+                            )
+                        }
                     }
                 }
                 if (cam.optBoolean("rayTracing", false)) {
@@ -1169,38 +1227,46 @@ object PackageValidator {
                 )
             }
 
-            // R1.3 executes per-camera post only. Overlay nodes remain scene-camera/display-only,
-            // so an overlay on a layer the scene camera does not select would be silently skipped.
-            val sceneCameraLayers = LinkedHashSet<String>()
-            for (i in 0 until camArr.length()) {
-                val cam = camArr.optJSONObject(i) ?: continue
-                val target = cam.optString("target", CompiledRenderResources.SCENE_TARGET)
-                    .trim().ifEmpty { CompiledRenderResources.SCENE_TARGET }
-                if (target != CompiledRenderResources.SCENE_TARGET) continue
-                val layersArr = cam.optJSONArray("layers")
-                if (layersArr != null) {
-                    for (j in 0 until layersArr.length()) {
-                        val name = (layersArr.opt(j) as? String)?.trim()
-                        if (!name.isNullOrEmpty()) sceneCameraLayers.add(name)
+        }
+
+        // ---- Overlay node layer selection ---------------------------------------------------
+        // R1.3d: an overlay node is rendered by every camera that selects its layer — the scene
+        // camera through the canonical OVERLAY_NODES stage (routed to the display-only overlay
+        // target when the composition surface supplies one), and a named-RT camera last in its own
+        // chain, into that camera's target. It fails closed only when no camera selects its layer,
+        // because the node would otherwise be dropped without any signal.
+        val cameraSelectedLayers = LinkedHashSet<String>()
+        if (root.has("cameras") && !root.isNull("cameras")) {
+            val overlayCamArr = root.optJSONArray("cameras")
+            if (overlayCamArr != null) {
+                for (i in 0 until overlayCamArr.length()) {
+                    val cam = overlayCamArr.optJSONObject(i) ?: continue
+                    val layersArr = cam.optJSONArray("layers")
+                    if (layersArr == null) {
+                        cameraSelectedLayers.add(CompiledRenderResources.DEFAULT_LAYER)
+                    } else {
+                        for (j in 0 until layersArr.length()) {
+                            val name = (layersArr.opt(j) as? String)?.trim()
+                            if (!name.isNullOrEmpty()) cameraSelectedLayers.add(name)
+                        }
                     }
                 }
-                break
             }
-            if (sceneCameraLayers.isEmpty()) {
-                sceneCameraLayers.add(CompiledRenderResources.DEFAULT_LAYER)
-            }
-            if (nodes != null) {
-                for (i in 0 until nodes.length()) {
-                    val node = nodes.optJSONObject(i) ?: continue
-                    if (!node.optString("type", "").trim().equals("overlay", ignoreCase = true)) continue
-                    val nodeLayer = node.optString("layer", CompiledRenderResources.DEFAULT_LAYER)
-                        .trim().ifEmpty { CompiledRenderResources.DEFAULT_LAYER }
-                    if (nodeLayer !in sceneCameraLayers) {
-                        return ValidationResult.fail(
-                            "Node '${node.optString("id", "node_$i")}' overlay layer '$nodeLayer' " +
-                                "is not selected by the scene camera; per-camera overlay is deferred (R1.3)"
-                        )
-                    }
+        } else {
+            // The implicit scene camera selects `default`.
+            cameraSelectedLayers.add(CompiledRenderResources.DEFAULT_LAYER)
+        }
+        if (nodes != null) {
+            for (i in 0 until nodes.length()) {
+                val node = nodes.optJSONObject(i) ?: continue
+                if (!node.optString("type", "").trim().equals("overlay", ignoreCase = true)) continue
+                val nodeLayer = node.optString("layer", CompiledRenderResources.DEFAULT_LAYER)
+                    .trim().ifEmpty { CompiledRenderResources.DEFAULT_LAYER }
+                if (nodeLayer !in cameraSelectedLayers) {
+                    return ValidationResult.fail(
+                        "Node '${node.optString("id", "node_$i")}' overlay layer '$nodeLayer' " +
+                            "is not selected by any camera"
+                    )
                 }
             }
         }
@@ -1242,8 +1308,335 @@ object PackageValidator {
             }
         }
 
+        rtBudgetError(root, manifestJson)?.let { return ValidationResult.fail(it) }
+
         return ValidationResult.success()
     }
+
+    /**
+     * Builds the [RtMemoryBudget] inputs from the manifest and rejects the package when the estimated
+     * footprint of a 1080x1920 reference viewport exceeds [RenderGraphContract.MAX_RT_BYTES_1080P].
+     *
+     * Every trigger mirrors a traced allocation path — see `RtMemoryBudget` for the sites. The scene
+     * post chain exists because the canonical `POST_NODES` stage calls `PostRenderer.renderPass`
+     * unconditionally (which calls `resize`), while a per-camera chain exists only when that camera
+     * has a layer-selected post node (R1.3b guards it on `postCount > 0`).
+     */
+    private fun rtBudgetError(root: JSONObject, manifestJson: JSONObject): String? {
+        val declared = ArrayList<RtMemoryBudget.DeclaredTarget>()
+        var sceneAa = RtMemoryBudget.SceneAa.OFF
+        var sceneMsaaSamples = 1
+        var sceneDeclared = false
+
+        val rtArr = if (root.has("renderTargets") && !root.isNull("renderTargets")) {
+            root.optJSONArray("renderTargets")
+        } else {
+            null
+        }
+        if (rtArr != null) {
+            for (i in 0 until rtArr.length()) {
+                val rt = rtArr.optJSONObject(i) ?: continue
+                val id = rt.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                declared.add(
+                    RtMemoryBudget.DeclaredTarget(
+                        id = id,
+                        bytesPerPixel = formatBytesPerPixel(rt.optString("format", "rgba8")),
+                        scale = (rt.opt("resolutionScale") as? Number)?.toFloat() ?: 1.0f,
+                        withDepth = !isEnumToken(rt.optString("depthBuffer", "auto"), "forceOff")
+                    )
+                )
+                if (id == CompiledRenderResources.SCENE_TARGET) {
+                    sceneDeclared = true
+                    val aa = rt.optString("antialiasing", "disabled")
+                    val declaredSamples = rt.opt("msaaSamples") as? Number
+                    val samples = declaredSamples?.toInt()
+                    sceneAa = when {
+                        isEnumToken(aa, "taa") -> RtMemoryBudget.SceneAa.TAA
+                        isEnumToken(aa, "msaa") -> RtMemoryBudget.SceneAa.MSAA
+                        else -> RtMemoryBudget.SceneAa.OFF
+                    }
+                    sceneMsaaSamples = when {
+                        sceneAa == RtMemoryBudget.SceneAa.OFF -> 1
+                        // A TAA target's `msaaSamples` is its demotion fallback; without it declared
+                        // there are no MSAA attachments to budget.
+                        samples == null -> if (sceneAa == RtMemoryBudget.SceneAa.MSAA) {
+                            MsaaPolicy.MAX_SAMPLES
+                        } else {
+                            1
+                        }
+                        samples in MsaaPolicy.MIN_SAMPLES..MsaaPolicy.MAX_SAMPLES -> samples
+                        else -> MsaaPolicy.MAX_SAMPLES
+                    }
+                }
+            }
+        }
+        if (!sceneDeclared) {
+            declared.add(
+                RtMemoryBudget.DeclaredTarget(
+                    id = CompiledRenderResources.SCENE_TARGET,
+                    bytesPerPixel = 4,
+                    scale = 1.0f,
+                    withDepth = true
+                )
+            )
+        }
+
+        val camArr = if (root.has("cameras") && !root.isNull("cameras")) {
+            root.optJSONArray("cameras")
+        } else {
+            null
+        }
+        var oitRequested = false
+        val sceneLayers = LinkedHashSet<String>()
+        val namedCameras = ArrayList<Pair<JSONObject, LinkedHashSet<String>>>()
+        if (camArr == null) {
+            sceneLayers.add(CompiledRenderResources.DEFAULT_LAYER)
+        } else {
+            for (i in 0 until camArr.length()) {
+                val cam = camArr.optJSONObject(i) ?: continue
+                val layers = LinkedHashSet<String>()
+                val layersArr = cam.optJSONArray("layers")
+                if (layersArr == null) {
+                    layers.add(CompiledRenderResources.DEFAULT_LAYER)
+                } else {
+                    for (j in 0 until layersArr.length()) {
+                        val name = (layersArr.opt(j) as? String)?.trim()
+                        if (!name.isNullOrEmpty()) layers.add(name)
+                    }
+                }
+                val oitArr = cam.optJSONArray("oitLayers")
+                if (oitArr != null && oitArr.length() > 0) oitRequested = true
+                val target = cam.optString("target", CompiledRenderResources.SCENE_TARGET)
+                    .trim().ifEmpty { CompiledRenderResources.SCENE_TARGET }
+                if (target == CompiledRenderResources.SCENE_TARGET) {
+                    sceneLayers.addAll(layers)
+                } else {
+                    namedCameras.add(cam to layers)
+                }
+            }
+            if (sceneLayers.isEmpty()) sceneLayers.add(CompiledRenderResources.DEFAULT_LAYER)
+        }
+
+        val passGraph = effectivePassStages(manifestJson)
+        val chains = ArrayList<RtMemoryBudget.PostChain>()
+        if (passGraph.runsScenePost) {
+            chains.add(
+                RtMemoryBudget.PostChain(
+                    label = CompiledRenderResources.SCENE_TARGET,
+                    scale = 1.0f,
+                    // The scene stage uses `renderPass`'s default RGBA8 ping-pong; only the
+                    // per-camera call passes the target's format through (RenderGraph).
+                    bytesPerPixel = 4,
+                    effects = postNodeEffects(manifestJson, sceneLayers)
+                )
+            )
+        }
+        for ((cam, layers) in namedCameras) {
+            val effects = postNodeEffects(manifestJson, layers)
+            if (effects.isEmpty()) continue
+            val key = cam.optString("target", "").removePrefix("\$rt:").trim()
+            chains.add(
+                RtMemoryBudget.PostChain(
+                    label = cam.optString("id", "camera"),
+                    scale = rtField(rtArr, key) { it.scale } ?: 1.0f,
+                    bytesPerPixel = rtField(rtArr, key) { it.bytesPerPixel } ?: 4,
+                    effects = effects
+                )
+            )
+        }
+        // A custom pass calls `resize(...)`, so each distinct write target is one more cache key
+        // (RGBA8: `renderCustomPass` uses the default ping-pong format).
+        for (write in passGraph.customWriteTargets) {
+            val key = write.removePrefix("\$rt:").trim()
+            if (key.isEmpty() || key == CompiledRenderResources.SCENE_TARGET) {
+                if (chains.none { it.label == CompiledRenderResources.SCENE_TARGET }) {
+                    chains.add(
+                        RtMemoryBudget.PostChain(
+                            label = CompiledRenderResources.SCENE_TARGET,
+                            scale = 1.0f,
+                            bytesPerPixel = 4
+                        )
+                    )
+                }
+            } else if (chains.none { it.label == key }) {
+                chains.add(RtMemoryBudget.PostChain(label = key, scale = 1.0f, bytesPerPixel = 4))
+            }
+        }
+
+        val maskIds = LinkedHashSet<String>(passGraph.maskIds)
+        maskIds.addAll(declaredMaskIds(manifestJson))
+        for ((_, layers) in namedCameras) maskIds.addAll(postNodeMaskRegions(manifestJson, layers))
+        maskIds.addAll(postNodeMaskRegions(manifestJson, sceneLayers))
+
+        val breakdown = RtMemoryBudget.estimate(
+            declared = declared,
+            sceneAa = sceneAa,
+            sceneMsaaSamples = sceneMsaaSamples,
+            oitRequested = oitRequested,
+            postChains = chains,
+            maskIds = maskIds
+        )
+        if (breakdown.totalBytes <= RenderGraphContract.MAX_RT_BYTES_1080P) return null
+        return "renderGraph estimated render-target memory " +
+            "(${breakdown.totalBytes / (1024 * 1024)} MB at " +
+            "${RtMemoryBudget.REFERENCE_WIDTH}x${RtMemoryBudget.REFERENCE_HEIGHT}: " +
+            "${breakdown.describe()}) exceeds the " +
+            "${RenderGraphContract.MAX_RT_BYTES_1080P / (1024 * 1024)} MB budget"
+    }
+
+    private fun <T> rtField(
+        rtArr: JSONArray?,
+        key: String,
+        select: (RtMemoryBudget.DeclaredTarget) -> T
+    ): T? {
+        if (rtArr == null) return null
+        for (i in 0 until rtArr.length()) {
+            val rt = rtArr.optJSONObject(i) ?: continue
+            if (rt.optString("id", "").trim() != key) continue
+            return select(
+                RtMemoryBudget.DeclaredTarget(
+                    id = key,
+                    bytesPerPixel = formatBytesPerPixel(rt.optString("format", "rgba8")),
+                    scale = (rt.opt("resolutionScale") as? Number)?.toFloat() ?: 1.0f,
+                    withDepth = !isEnumToken(rt.optString("depthBuffer", "auto"), "forceOff")
+                )
+            )
+        }
+        return null
+    }
+
+    private fun formatBytesPerPixel(format: String): Int = when (format.trim().lowercase()) {
+        "r8" -> 1
+        "rgba16f" -> 8
+        else -> 4
+    }
+
+    private fun normalizePostEffect(raw: String): String =
+        raw.trim().lowercase().removePrefix("post.").removeSuffix("@1")
+
+    /** Post effects of the nodes a camera selects, driving its half/quarter temp leases. */
+    private fun postNodeEffects(manifestJson: JSONObject, layers: Set<String>): List<String> {
+        val nodes = manifestJson.optJSONArray("nodes") ?: return emptyList()
+        val effects = ArrayList<String>()
+        for (i in 0 until nodes.length()) {
+            val node = nodes.optJSONObject(i) ?: continue
+            if (node.optString("type", "").trim() != "post") continue
+            val layer = node.optString("layer", CompiledRenderResources.DEFAULT_LAYER)
+                .trim().ifEmpty { CompiledRenderResources.DEFAULT_LAYER }
+            if (layer !in layers) continue
+            effects.add(normalizePostEffect(node.optString("effect", "")))
+        }
+        return effects
+    }
+
+    /**
+     * Mask ids a material or node references. `Compiler` carries a material `params.mask` and a node
+     * `region`/`mask` into the effect, and `RenderGraph` evaluates them into `$mask:<id>` targets, so
+     * they cost a target even when no pass mentions them.
+     */
+    private fun declaredMaskIds(manifestJson: JSONObject): List<String> {
+        val ids = ArrayList<String>()
+        val materials = manifestJson.optJSONObject("materials")
+        if (materials != null) {
+            for (key in materials.keys()) {
+                val mat = materials.optJSONObject(key) ?: continue
+                val mask = mat.optJSONObject("params")?.optString("mask", "")?.trim().orEmpty()
+                if (mask.isNotEmpty() && !mask.startsWith("$")) ids.add(maskIdOf(mask))
+            }
+        }
+        val nodes = manifestJson.optJSONArray("nodes")
+        if (nodes != null) {
+            for (i in 0 until nodes.length()) {
+                val node = nodes.optJSONObject(i) ?: continue
+                val raw = node.optString("region", node.optString("mask", "")).trim()
+                if (raw.isNotEmpty() && !raw.startsWith("$")) ids.add(maskIdOf(raw))
+            }
+        }
+        return ids
+    }
+
+    /** Mask ids leased by a post node: `faceMeshRegion`, or `skin` for the bilateral family. */
+    private fun postNodeMaskRegions(manifestJson: JSONObject, layers: Set<String>): List<String> {
+        val nodes = manifestJson.optJSONArray("nodes") ?: return emptyList()
+        val ids = ArrayList<String>()
+        for (i in 0 until nodes.length()) {
+            val node = nodes.optJSONObject(i) ?: continue
+            if (node.optString("type", "").trim() != "post") continue
+            val layer = node.optString("layer", CompiledRenderResources.DEFAULT_LAYER)
+                .trim().ifEmpty { CompiledRenderResources.DEFAULT_LAYER }
+            if (layer !in layers) continue
+            val region = node.optString("faceMeshRegion", "").trim()
+            val effect = normalizePostEffect(node.optString("effect", ""))
+            when {
+                region.isNotEmpty() -> ids.add(maskIdOf(region))
+                effect == "bilateral" || effect == "skinsoften" -> ids.add("skin")
+            }
+        }
+        return ids
+    }
+
+    /** Stages and `$mask:` refs of the effective pass graph (canonical when `passes` is absent). */
+    private data class PassStages(
+        val runsScenePost: Boolean,
+        val customWriteTargets: List<String>,
+        val maskIds: List<String>
+    )
+
+    private fun effectivePassStages(manifestJson: JSONObject): PassStages {
+        val passesArr = manifestJson.optJSONArray("passes")
+        if (passesArr == null || passesArr.length() == 0) {
+            // Canonical 9-stage graph: `POST_NODES` always runs `PostRenderer.renderPass`, and
+            // `CAMERA_PIXEL_PASSES` reads the built-in `$mask:regions` target.
+            return PassStages(
+                runsScenePost = true,
+                customWriteTargets = emptyList(),
+                maskIds = listOf("regions")
+            )
+        }
+        var post = false
+        val writes = ArrayList<String>()
+        val masks = ArrayList<String>()
+        for (i in 0 until passesArr.length()) {
+            val obj = passesArr.optJSONObject(i) ?: continue
+            val stage = obj.optString("stage", obj.optString("kind", "")).trim().lowercase()
+            val template = obj.optString("template", obj.optString("op", "")).trim()
+                .removePrefix("pass.").removePrefix("post.").removeSuffix("@1")
+            val isPost = stage in POST_STAGE_TOKENS || template in POST_TEMPLATE_TOKENS
+            if (isPost) post = true
+            val write = obj.optString(
+                "writes",
+                obj.optString("write", obj.optString("output", ""))
+            ).trim()
+            val isCustom = stage in CUSTOM_STAGE_TOKENS || (!isPost && stage.isEmpty() && template.isNotEmpty())
+            if (isCustom && write.isNotEmpty()) writes.add(write)
+            masks.addAll(passMaskRefs(obj))
+        }
+        return PassStages(post, writes, masks)
+    }
+
+    private fun passMaskRefs(passObj: JSONObject): List<String> {
+        val refs = ArrayList<String>(2)
+        val reads = passObj.optJSONArray("reads")
+        if (reads != null) {
+            for (j in 0 until reads.length()) {
+                val ref = (reads.opt(j) as? String)?.trim() ?: continue
+                if (ref.startsWith("\$mask:")) refs.add(maskIdOf(ref))
+            }
+        } else {
+            val single = passObj.optString("read", passObj.optString("input", "")).trim()
+            if (single.startsWith("\$mask:")) refs.add(maskIdOf(single))
+        }
+        val write = passObj.optString(
+            "writes",
+            passObj.optString("write", passObj.optString("output", ""))
+        ).trim()
+        if (write.startsWith("\$mask:")) refs.add(maskIdOf(write))
+        return refs
+    }
+
+    private fun maskIdOf(ref: String): String =
+        ref.removePrefix("\$mask:").trim().lowercase().replace('-', '_')
 
     private fun isEnumToken(raw: String, vararg allowed: String): Boolean {
         val token = RenderGraphContract.normalizeEnumToken(raw)

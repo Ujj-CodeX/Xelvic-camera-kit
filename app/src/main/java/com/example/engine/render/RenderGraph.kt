@@ -47,6 +47,7 @@ class RenderGraph {
     val modelRenderer = ModelRenderer()
     val post = PostRenderer()
     val taa = TaaRenderer()
+    val oit = OitRenderer()
 
     private val loadedGlbModels = HashMap<String, GlbLoader.GlbModel>()
     private val loadedGlbGenerations = HashMap<String, Int>()
@@ -162,6 +163,17 @@ class RenderGraph {
     val lastCameraPostRecords: List<CameraPostRecord>
         get() = cameraPostRecordsScratch
 
+    /**
+     * R1.3d: per-camera overlay execution, in execution order (prepass cameras first, scene camera
+     * last). Each record is the layer-filtered overlay nodes that ran into that camera's target.
+     */
+    data class CameraOverlayRecord(val cameraId: String, val executedNodeIds: List<String>)
+
+    private val cameraOverlayRecordsScratch =
+        ArrayList<CameraOverlayRecord>(RenderGraphContract.MAX_CAMERAS)
+    val lastCameraOverlayRecords: List<CameraOverlayRecord>
+        get() = cameraOverlayRecordsScratch
+
     var lastFrameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT
         private set
 
@@ -215,6 +227,20 @@ class RenderGraph {
     private var taaSceneDepthTexId: Int = 0
     private val taaCurrentMvp = FloatArray(16)
     private val taaPreviousMvp = FloatArray(16)
+
+    // R7: four-layer OIT state.
+    private val oitEligibleNodes = BooleanArray(MAX_SCENE_NODES)
+    private var activeOitPass: Int = -1
+    private var activeOitPrevDepthTexId: Int = 0
+    private var activeOitInvW: Float = 0f
+    private var activeOitInvH: Float = 0f
+
+    var lastOitActive: Boolean = false
+        private set
+    var lastOitResolved: Boolean = false
+        private set
+    var lastOitDrawCount: Int = 0
+        private set
     private val taaCurrentRoot = FloatArray(16)
     private val taaPreviousRoot = FloatArray(16)
 
@@ -245,7 +271,9 @@ class RenderGraph {
         val antiAliasing: AntiAliasingMode,
         val taaActive: Boolean,
         val taaHistoryGeneration: Int,
-        val depthTextureId: Int
+        val depthTextureId: Int,
+        /** R7: peeled OIT layers composited this frame (0 when OIT is off or fell back). */
+        val oitLayers: Int = 0
     ) {
         fun toHudLine(): String {
             val mb = totalRenderTargetBytes / (1024.0 * 1024.0)
@@ -254,7 +282,9 @@ class RenderGraph {
                 AntiAliasingMode.MSAA -> "MSAA ${sceneSamples}x"
                 else -> "off"
             }
-            return "RTs: $renderTargetCount • ${"%.1f".format(mb)}MB • AA: $aa • TAA hist: $taaHistoryGeneration"
+            val oit = if (oitLayers > 0) "${oitLayers}L" else "off"
+            return "RTs: $renderTargetCount • ${"%.1f".format(mb)}MB • AA: $aa • " +
+                "TAA hist: $taaHistoryGeneration • OIT: $oit"
         }
     }
 
@@ -272,7 +302,8 @@ class RenderGraph {
                 antiAliasing = aa,
                 taaActive = lastTaaActive,
                 taaHistoryGeneration = lastTaaHistoryGeneration,
-                depthTextureId = post.lastResolvedDepthTextureId
+                depthTextureId = post.lastResolvedDepthTextureId,
+                oitLayers = if (lastOitResolved) oit.lastLayersRendered else 0
             )
         } catch (_: Throwable) {
             RenderDiagnostics(0, 0L, 1, AntiAliasingMode.DISABLED, false, 0, 0)
@@ -315,6 +346,7 @@ class RenderGraph {
         occluder.init(resourceOwner)
         post.init(resourceOwner)
         taa.init(resourceOwner)
+        oit.init(resourceOwner)
         warmShaders()
         areGlResourcesAllocated = true
         allocatedContextGeneration = currentGen
@@ -361,6 +393,8 @@ class RenderGraph {
         post.init(resourceOwner)
         taa.onContextLost()
         taa.init(resourceOwner)
+        oit.onContextLost()
+        oit.init(resourceOwner)
         warmShaders()
 
         // 3. Re-upload cached textures from disk / staged entries
@@ -484,6 +518,7 @@ class RenderGraph {
         occluder.release()
         post.release(resourceOwner)
         taa.release(resourceOwner)
+        oit.release(resourceOwner)
         for (m in loadedGlbModels.values) m.release()
         loadedGlbModels.clear()
         loadedGlbGenerations.clear()
@@ -563,6 +598,11 @@ class RenderGraph {
         lastTaaVelocityDrawCount = 0
         lastTaaResolved = false
         taaResolvedThisFrame = false
+        lastOitActive = false
+        lastOitResolved = false
+        lastOitDrawCount = 0
+        activeOitPass = -1
+        activeOitPrevDepthTexId = 0
         if (sceneMsaaFboId != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneMsaaFboId)
         } else if (sceneFboId != 0) {
@@ -586,6 +626,7 @@ class RenderGraph {
         lastPrepassFaceRenderCount = 0
         cameraProjectionRecordsScratch.clear()
         cameraPostRecordsScratch.clear()
+        cameraOverlayRecordsScratch.clear()
         lastRenderedCameraPixelCount = 0
         lastRenderedOccluderCount = 0
         lastRenderedOpaqueCount = 0
@@ -707,6 +748,11 @@ class RenderGraph {
             taaLastKey = null
         }
         lastTaaActive = taaPolicyActive
+        // R7: OIT is opt-in on the scene camera (`oitLayers` non-empty) and needs the scene depth
+        // texture as the first peel layer. Targets are validated/allocated at the transparent stage.
+        lastOitActive = activeCamera.oitLayers.isNotEmpty() &&
+            usesExplicitCamera &&
+            sceneDepthTexId != 0
         if (taaPolicyActive) {
             taaEffect = effect
             taaEvaluator = evaluator
@@ -815,7 +861,17 @@ class RenderGraph {
                         when {
                             mat?.blend == "opaque" -> opaqueIndices[opaqueCount++] = i
                             isAlphaTestOpaqueNode(node, effect) -> opaqueMaskIndices[opaqueMaskCount++] = i
-                            else -> transparentIndices[transparentCount++] = i
+                            else -> {
+                                transparentIndices[transparentCount++] = i
+                                // R7: only props on the camera's `oitLayers` with an order-dependent
+                                // alpha blend participate in the peel.
+                                oitEligibleNodes[i] = OitPolicy.isEligibleNode(
+                                    type = node.type,
+                                    blend = mat?.blend,
+                                    layer = node.layer,
+                                    oitLayers = effect.renderResources.sceneCamera.oitLayers
+                                )
+                            }
                         }
                     }
                 }
@@ -1161,8 +1217,52 @@ class RenderGraph {
                         transparentIndices[b + 1] = keyIdx
                     }
 
+                    // R7: four-layer OIT peel for the opted-in layers (alpha blends only).
+                    // Non-eligible props keep the sorted pass; when OIT is off, unavailable, or the
+                    // opt-in layers hold nothing peelable, this allocates nothing and is a no-op.
+                    var oitEligibleCount = 0
+                    for (k in 0 until transparentCount) {
+                        if (oitEligibleNodes[transparentIndices[k]]) oitEligibleCount++
+                    }
+                    if (lastOitActive && oitEligibleCount > 0 &&
+                        oit.ensureTargets(
+                            this.viewportWidth, this.viewportHeight, sceneDepthTexId, resourceOwner
+                        )
+                    ) {
+                        activeOitInvW = 1f / this.viewportWidth.toFloat()
+                        activeOitInvH = 1f / this.viewportHeight.toFloat()
+                        var draws = 0
+                        for (layer in 0 until OitPolicy.MAX_LAYERS) {
+                            if (!oit.beginLayer(layer)) break
+                            activeOitPass = layer
+                            activeOitPrevDepthTexId = oit.previousDepthTextureFor(layer)
+                            for (k in 0 until transparentCount) {
+                                val idx = transparentIndices[k]
+                                if (!oitEligibleNodes[idx]) continue
+                                renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+                                draws++
+                            }
+                        }
+                        activeOitPass = -1
+                        activeOitPrevDepthTexId = 0
+                        // The composite must land in the framebuffer this pass is drawing into, so
+                        // that an active MSAA resolve does not overwrite it.
+                        val oitTarget = if (sceneMsaaFboId != 0) sceneMsaaFboId else sceneFboId
+                        // Fail closed: only skip the peeled props in the sorted pass when something
+                        // was actually peeled and composited. Otherwise they render there instead of
+                        // vanishing.
+                        if (draws > 0 && oit.composite(oitTarget)) {
+                            lastOitResolved = true
+                            lastOitDrawCount = draws
+                        }
+                    }
+
                     for (k in 0 until transparentCount) {
                         val idx = transparentIndices[k]
+                        if (lastOitResolved && oitEligibleNodes[idx]) {
+                            renderedNodeIdsScratch.add(nodes[idx].id)
+                            continue
+                        }
                         renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
                         renderedNodeIdsScratch.add(nodes[idx].id)
                     }
@@ -1246,6 +1346,16 @@ class RenderGraph {
                         // Overlay nodes are screen-space (`SpriteRenderer.renderOverlay` ignores the
                         // face MVP/anchor), so they are a single full-frame pass, not per face.
                         lastRenderedOverlayCount = overlayCount
+                        if (overlayCount > 0 &&
+                            cameraOverlayRecordsScratch.size < RenderGraphContract.MAX_CAMERAS
+                        ) {
+                            cameraOverlayRecordsScratch.add(
+                                CameraOverlayRecord(
+                                    effect.renderResources.sceneCamera.id,
+                                    (0 until overlayCount).map { nodes[overlayIndices[it]].id }
+                                )
+                            )
+                        }
                     } else {
                         lastRenderedOverlayCount = 0
                     }
@@ -1670,6 +1780,45 @@ class RenderGraph {
                 cameraPostRecordsScratch.add(
                     CameraPostRecord(camera.id, post.lastExecutedPasses.map { it.nodeId })
                 )
+            }
+        }
+
+        // R1.3d: this camera's layer-filtered overlay nodes render last, into its own target.
+        // The scene camera keeps the canonical OVERLAY_NODES stage, which the composition surface
+        // may route to the display-only overlay target instead of the live/capture output.
+        var overlayCount = 0
+        for (i in 0 until nodeCount) {
+            val node = nodes[i]
+            if (node.type != "overlay") continue
+            if (!evaluator.isNodeVisible[i]) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (node.layer !in camera.layers) continue
+            if (overlayCount < MAX_SCENE_NODES) overlayIndices[overlayCount++] = i
+        }
+        if (overlayCount > 0) {
+            for (a in 1 until overlayCount) {
+                val keyIdx = overlayIndices[a]
+                val keyOrder = nodes[keyIdx].renderOrder
+                var b = a - 1
+                while (b >= 0) {
+                    val cmpIdx = overlayIndices[b]
+                    if (nodes[cmpIdx].renderOrder <= keyOrder) break
+                    overlayIndices[b + 1] = cmpIdx
+                    b--
+                }
+                overlayIndices[b + 1] = keyIdx
+            }
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fboId)
+            GLES30.glViewport(0, 0, tw, th)
+            val executed = ArrayList<String>(overlayCount)
+            for (k in 0 until overlayCount) {
+                val idx = overlayIndices[k]
+                renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+                executed.add(nodes[idx].id)
+                prepassRenderedNodeIdsScratch.add(nodes[idx].id)
+            }
+            if (cameraOverlayRecordsScratch.size < RenderGraphContract.MAX_CAMERAS) {
+                cameraOverlayRecordsScratch.add(CameraOverlayRecord(camera.id, executed))
             }
         }
         GLES30.glViewport(0, 0, tw, th)
@@ -2141,6 +2290,7 @@ class RenderGraph {
         val matOpacity = resolveMaterialOpacity(mat, effect)
         val opacity = (effect.propertySlots.opacity[i] * effect.propertySlots.visible[i] * matOpacity).coerceIn(0f, 1f)
 
+        val oitActive = activeOitPass in 0 until OitPolicy.MAX_LAYERS
         val renderTimeSec = lastFrameContext.renderTimeSec
         val dynFrame = effect.propertySlots.getDynamicParam(
             "pass:${node.id}.frameIndex",
@@ -2160,14 +2310,19 @@ class RenderGraph {
                     textures.getEntry(it.localPath, tierTexMaxSize) ?: textures.getEntryForPath(it.localPath)
                 }
                 SpriteRenderer.applyGlBlendMode(mat?.blend)
-                if (mat?.depthTest != false) {
+                // R7: a peel layer holds one straight-alpha fragment per pixel; the layer is
+                // composited afterwards with the `over` operator.
+                if (oitActive) GLES30.glDisable(GLES30.GL_BLEND)
+                if (oitActive || mat?.depthTest != false) {
                     GLES30.glEnable(GLES30.GL_DEPTH_TEST)
                 } else {
                     GLES30.glDisable(GLES30.GL_DEPTH_TEST)
                 }
-                GLES30.glDepthMask(mat?.depthWrite ?: false)
+                GLES30.glDepthMask(if (oitActive) true else (mat?.depthWrite ?: false))
 
-                val unlitProgram = if (activeLogDepthEnabled && materials.programUnlitLog != 0) {
+                val unlitProgram = if (oitActive && materials.programUnlitOit != 0) {
+                    materials.programUnlitOit
+                } else if (activeLogDepthEnabled && materials.programUnlitLog != 0) {
                     materials.programUnlitLog
                 } else {
                     materials.programUnlit
@@ -2189,7 +2344,12 @@ class RenderGraph {
                     layoutTexWidth = asset?.width?.takeIf { it > 0 } ?: (texEntry?.width ?: 0),
                     layoutTexHeight = asset?.height?.takeIf { it > 0 } ?: (texEntry?.height ?: 0),
                     logDepthEnabled = activeLogDepthEnabled,
-                    logDepthFarScale = activeLogDepthFarScale
+                    logDepthFarScale = activeLogDepthFarScale,
+                    oitEnabled = oitActive,
+                    oitPass = activeOitPass,
+                    oitPrevDepthTexId = activeOitPrevDepthTexId,
+                    oitInvViewportX = activeOitInvW,
+                    oitInvViewportY = activeOitInvH
                 )
             }
             "overlay" -> {
@@ -2395,7 +2555,12 @@ class RenderGraph {
                         allMaterials = effect.materials,
                         signalSlots = effect.signalBus.slotValues,
                         logDepthEnabled = activeLogDepthEnabled,
-                        logDepthFarScale = activeLogDepthFarScale
+                        logDepthFarScale = activeLogDepthFarScale,
+                        oitEnabled = oitActive,
+                        oitPass = activeOitPass,
+                        oitPrevDepthTexId = activeOitPrevDepthTexId,
+                        oitInvViewportX = activeOitInvW,
+                        oitInvViewportY = activeOitInvH
                     )
                 }
             }

@@ -103,6 +103,9 @@ object CapabilityRegistry {
         "render.depthStencil@1",
         // R4c: logarithmic log-depth shader variants (scene camera, canonical graph).
         "render.logDepth@1",
+        // R7: four-layer order-independent transparency (depth peel) on the scene camera's
+        // `oitLayers`; OIT-off keeps the R0 renderOrder+z sort.
+        "render.oit@1",
         "runtime.faceIndex@1",
         "behavior.clip@1",
         "behavior.map@1",

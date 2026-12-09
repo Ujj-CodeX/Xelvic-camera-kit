@@ -55,7 +55,8 @@ class PostRenderer {
 
     companion object {
         /** R1.3: scene + up to three named-RT cameras each get a ping-pong pair by size. */
-        private const val MAX_PING_PONG_TARGETS = 4
+        /** Resident ping-pong cache capacity; the budget model mirrors this cap. */
+        internal const val MAX_PING_PONG_TARGETS = 4
 
         /**
          * R6: FP16 post chains keep FP16 ping-pong buffers. Only RGBA formats are used because the

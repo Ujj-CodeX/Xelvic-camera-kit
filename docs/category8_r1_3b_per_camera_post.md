@@ -6,7 +6,8 @@ Execution record for **R1.3b** of the Snap Category 6 audit
 
 **Status:** per-camera **post** implemented. A non-scene camera's layer-filtered post nodes run
 after its content, into its own target. The canonical `POST_NODES` stage remains the scene
-camera's post. Per-camera overlay and custom passes are deferred.
+camera's post. Per-camera overlay was deferred here and is delivered by R1.3d
+([`category8_r1_3d_per_camera_overlay.md`](category8_r1_3d_per_camera_overlay.md)).
 
 Focused: R1.3b **2/2**, with R1.3 4 + R1.2b 6 + post-processing 16 green. Full suite: **455/455**.
 
@@ -23,7 +24,7 @@ Focused: R1.3b **2/2**, with R1.3 4 + R1.2b 6 + post-processing 16 green. Full s
 | Tier | Same `tierOverride` node visibility and post-param resolution per camera |
 | Ping-pong | Per-target-size cache (scene + up to 3 named RTs), LRU-bounded |
 | Post node `layer` | Accepted by the post-node schema |
-| Overlay | Remains scene/display-only; non-scene-layer overlays fail closed |
+| Overlay | Deferred at R1.3b; delivered by R1.3d |
 | Custom passes | Still scene-camera only (deferred) |
 
 Named RTs do not use MSAA in R3 (validator rejects MSAA on non-`$scene` targets), so no resolve
@@ -72,8 +73,9 @@ reflects the scene stage because it runs last.
 ## 3. Validator changes
 
 - `post` nodes may declare `layer` (previously rejected as an unknown field).
-- An `overlay` node whose layer is not selected by the scene camera now fails closed with
-  "per-camera overlay is deferred (R1.3)" instead of being silently skipped.
+- An `overlay` node whose layer is not selected by the scene camera failed closed with
+  "per-camera overlay is deferred (R1.3)" instead of being silently skipped. *(Superseded by R1.3d:
+  the guard is now "not selected by any camera".)*
 - No new capability: this extends `render.multiCamera@1` semantics.
 
 ---
@@ -85,7 +87,7 @@ reflects the scene stage because it runs last.
 | Test | Covers |
 |---|---|
 | `nonSceneCamera_runsOnlyItsLayerPostIntoItsOwnTarget` | ui camera runs only ui posts in renderOrder; scene runs only its post; content routing unchanged; public post telemetry stays scene |
-| `overlayOutsideSceneCameraLayer_failsClosed` | Deferred per-camera overlay rejected; scene-layer overlay still valid |
+| `overlayOutsideSceneCameraLayer_failsClosed` *(now `overlayOnNoCameraLayer_failsClosed`, R1.3d)* | Deferred per-camera overlay rejected at R1.3b; R1.3d accepts a camera-selected overlay and rejects only the unselected case |
 
 ### Verification
 
@@ -120,7 +122,9 @@ Expected focused: **24/24**. Full suite expected **455/455** (previous 453 + 2 R
 - Ping-pong memory: up to four full-resolution RGBA8 pairs; size-cached, LRU-bounded.
 - Multiple full-screen post chains cost scales per camera; governor demotion is not yet per-camera.
 - Pixel isolation and composite goldens (camera A post must not tint the scene or other RTs).
-- Custom passes and per-camera overlay remain future work.
+- Custom passes and per-camera overlay remain future work at R1.3b. **Per-camera overlay is now
+  delivered by R1.3d**; custom passes were never fail-closed (target-scoped `$rt:` writes), and
+  R1.3d pins that contract.
 
 ---
 

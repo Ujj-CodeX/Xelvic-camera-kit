@@ -167,7 +167,13 @@ class ModelRenderer {
         signalSlots: FloatArray? = null,
         // R4c: select the logarithmic-depth program variants and bind uLogDepthFC.
         logDepthEnabled: Boolean = false,
-        logDepthFarScale: Float = 0f
+        logDepthFarScale: Float = 0f,
+        // R7: OIT peel layer state (no-op for linear programs).
+        oitEnabled: Boolean = false,
+        oitPass: Int = -1,
+        oitPrevDepthTexId: Int = 0,
+        oitInvViewportX: Float = 0f,
+        oitInvViewportY: Float = 0f
     ) {
         lastDrawnPrimitiveCount = 0
         lastResolvedSubnodeMaterials.clear()
@@ -251,23 +257,40 @@ class ModelRenderer {
             }
             lastBoundTemplate = effectiveTemplate
 
-            val prog = when (effectiveTemplate) {
+            val linearProg = when (effectiveTemplate) {
+                "pbr@1" -> if (programs.programPbr != 0) programs.programPbr else programs.programLambert
+                "lambert@1" -> programs.programLambert
+                else -> programs.programUnlit
+            }
+            val logProg = when (effectiveTemplate) {
                 "pbr@1" -> when {
-                    programs.programPbr != 0 ->
-                        if (logDepthEnabled && programs.programPbrLog != 0) programs.programPbrLog else programs.programPbr
-                    logDepthEnabled && programs.programLambertLog != 0 -> programs.programLambertLog
-                    else -> programs.programLambert
+                    programs.programPbrLog != 0 -> programs.programPbrLog
+                    programs.programLambertLog != 0 -> programs.programLambertLog
+                    else -> linearProg
                 }
-                "lambert@1" ->
-                    if (logDepthEnabled && programs.programLambertLog != 0) programs.programLambertLog
-                    else programs.programLambert
-                else ->
-                    if (logDepthEnabled && programs.programUnlitLog != 0) programs.programUnlitLog
-                    else programs.programUnlit
+                "lambert@1" -> if (programs.programLambertLog != 0) programs.programLambertLog else linearProg
+                else -> if (programs.programUnlitLog != 0) programs.programUnlitLog else linearProg
+            }
+            val oitProg = when (effectiveTemplate) {
+                "pbr@1" -> when {
+                    programs.programPbrOit != 0 -> programs.programPbrOit
+                    programs.programLambertOit != 0 -> programs.programLambertOit
+                    else -> linearProg
+                }
+                "lambert@1" -> if (programs.programLambertOit != 0) programs.programLambertOit else linearProg
+                else -> if (programs.programUnlitOit != 0) programs.programUnlitOit else linearProg
+            }
+            val prog = when {
+                oitEnabled && oitProg != linearProg -> oitProg
+                logDepthEnabled && logProg != linearProg -> logProg
+                else -> linearProg
             }
             try {
                 GLES30.glUseProgram(prog)
                 MaterialRegistry.applyLogDepthUniforms(prog, logDepthEnabled, logDepthFarScale)
+                MaterialRegistry.applyOitUniforms(
+                    prog, oitEnabled, oitPass, oitPrevDepthTexId, oitInvViewportX, oitInvViewportY
+                )
             } catch (_: Throwable) {
             }
 
@@ -375,6 +398,13 @@ class ModelRenderer {
                 activeMat?.depthWrite ?: (alphaModeInt != 2)
             }
             GLES30.glDepthMask(depthWrite)
+            // R7: a peel layer holds one straight-alpha fragment per pixel (the nearest surface
+            // above the previous layer's depth); layers are composited afterwards with `over`.
+            if (oitEnabled) {
+                GLES30.glDisable(GLES30.GL_BLEND)
+                GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+                GLES30.glDepthMask(true)
+            }
 
             val isDoubleSided = (activeMat?.doubleSided ?: false) || (glbMat?.doubleSided ?: (activeMat == null))
             if (isDoubleSided) {

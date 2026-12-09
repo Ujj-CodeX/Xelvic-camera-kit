@@ -51,6 +51,7 @@ Full suite expectation: **473/473**.
 | `R6-fp16` | R6 | FP16 post/RT chains | No banding vs RGBA8; lower bandwidth | `Category8R6HardeningUnitTest` | FP16 vs RGBA8 ΔE/banding; bandwidth counter |
 | `R6-astc` | R6 | ASTC assets render like PNG | Identical output; RAM/package reduction | `Category8R6HardeningUnitTest` | ASTC vs PNG parity; size/RAM measurement |
 | `R6-gles-guard` | R6 | GLES 3.0 install guard | GLES 2-only devices filtered; fallbacks work | `Category8R6HardeningUnitTest` | Play install filter + fallback behaviour |
+| `R7-oit` | R7 | Overlapping translucent props resolve order-independently in ≤ 4 peeled layers | Order-invariant OIT-on output; OIT-off byte-identical to the R0 sorted baseline | `Category8R7OitUnitTest` | Rotating intersecting props, OIT-off golden comparison, layer-target bandwidth/frame time |
 
 ---
 
@@ -114,6 +115,7 @@ Copy this table per device/build:
 | R6-fp16 | | | A/B | live + still | | | banding/bandwidth |
 | R6-astc | | | A/B | live | | | parity/RAM |
 | R6-gles-guard | | | — | install | | | Play filter |
+| R7-oit | | | A/B | live + still | | | order-invariance + OIT-off golden |
 
 Build metadata to record alongside: commit/version, filter package ids, device model, Android
 version, driver version, and whether the run was thermal-throttled.

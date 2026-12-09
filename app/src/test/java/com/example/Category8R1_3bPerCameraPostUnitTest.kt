@@ -19,11 +19,11 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Category 8 R1.3b — per-camera post (post only).
+ * Category 8 R1.3b — per-camera post.
  *
  * A non-scene camera's layer-filtered post nodes run after its content, into its own target. The
- * canonical POST_NODES stage remains the scene camera's post. Per-camera overlay and custom passes
- * are deferred: an overlay outside the scene camera's layers fails closed.
+ * canonical POST_NODES stage remains the scene camera's post. Per-camera overlay was deferred here
+ * and is delivered by R1.3d — see [Category8R1_3dPerCameraOverlayUnitTest].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -75,21 +75,28 @@ class Category8R1_3bPerCameraPostUnitTest {
     }
 
     @Test
-    fun overlayOutsideSceneCameraLayer_failsClosed() {
-        val result = PackageValidator.validateManifest(
+    fun overlayOnNoCameraLayer_failsClosed() {
+        // R1.3d: a ui-layer overlay now renders on ui_cam, into that camera's own target.
+        val uiOverlay = PackageValidator.validateManifest(
             perCameraPostManifest(withOverlay = true, overlayLayer = "ui")
         )
-        assertFalse("Per-camera overlay is deferred and must not be silently skipped", result.isValid)
-        assertTrue(
-            "Expected the deferred-overlay message, was: ${result.errorReason}",
-            result.errorReason?.contains("per-camera overlay is deferred") == true
-        )
+        assertTrue("reason=${uiOverlay.errorReason}", uiOverlay.isValid)
 
         // A scene-layer overlay remains valid display-only content.
         val sceneOverlay = PackageValidator.validateManifest(
             perCameraPostManifest(withOverlay = true, overlayLayer = "default")
         )
         assertTrue("reason=${sceneOverlay.errorReason}", sceneOverlay.isValid)
+
+        // No camera selects this layer, so the overlay would be dropped without a signal.
+        val orphan = PackageValidator.validateManifest(
+            perCameraPostManifest(withOverlay = true, overlayLayer = "ghost")
+        )
+        assertFalse("An overlay no camera selects must fail closed", orphan.isValid)
+        assertTrue(
+            "Expected the not-selected message, was: ${orphan.errorReason}",
+            orphan.errorReason?.contains("not selected by any camera") == true
+        )
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -133,7 +140,7 @@ class Category8R1_3bPerCameraPostUnitTest {
                   "params": { "warmth": -0.1, "intensity": 0.5 }, "renderOrder": 5, "layer": "ui" }$overlayNode
               ],
               "renderGraph": {
-                "layers": ["default", "ui"],
+                "layers": ["default", "ui", "ghost"],
                 "renderTargets": [
                   { "id": "ui_rt", "format": "rgba8", "resolutionScale": 1.0,
                     "depthBuffer": "forceOn", "clearColor": "color" }

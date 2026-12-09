@@ -10,7 +10,7 @@ package com.example.engine.render
  */
 object DeviceGoldenGates {
 
-    enum class Phase { R2_1, R2_2, R3, R4A, R4B, R5, R6 }
+    enum class Phase { R2_1, R2_2, R3, R4A, R4B, R5, R6, R7 }
 
     enum class Automation {
         /** A JVM test asserts part of the gate; a device still supplies the visual/GPU half. */
@@ -210,6 +210,19 @@ object DeviceGoldenGates {
             deviceChecks = listOf(
                 "Play install filter rejects a GLES 2.0-only device",
                 "ASTC/half-float fallbacks engage without crashing"
+            )
+        ),
+        Gate(
+            id = "R7-oit",
+            phase = Phase.R7,
+            requirement = "Overlapping translucent props resolve order-independently in four peeled layers.",
+            passCriteria = "OIT-on output is invariant to node order; OIT-off output is byte-identical to the R0 sorted baseline.",
+            automation = Automation.CI_AND_DEVICE,
+            ciTests = listOf("com.example.Category8R7OitUnitTest"),
+            deviceChecks = listOf(
+                "Rotate two intersecting translucent props: no order-dependent popping, ≤ 4 layers",
+                "OIT-off golden comparison against the R0 renderOrder+z baseline",
+                "Layer-target bandwidth and frame-time cost at 1080p with `oitLayers` enabled"
             )
         )
     )
