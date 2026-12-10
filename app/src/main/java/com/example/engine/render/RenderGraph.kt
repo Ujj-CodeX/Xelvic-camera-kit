@@ -3,6 +3,8 @@ package com.example.engine.render
 import android.opengl.GLES30
 import android.opengl.Matrix
 import android.util.Log
+import com.example.engine.debug.FrameTraceSections
+import com.example.engine.debug.FrameTracing
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.MultiFaceSupport
@@ -339,6 +341,10 @@ class RenderGraph {
         resourceOwner.trackProgram(materials.programPbrLog)
         resourceOwner.trackProgram(materials.programFaceTextureLog)
         resourceOwner.trackProgram(materials.programOccluderLog)
+        // R7: the peel variants are owned by the registry too, so they must be tracked for release.
+        resourceOwner.trackProgram(materials.programUnlitOit)
+        resourceOwner.trackProgram(materials.programLambertOit)
+        resourceOwner.trackProgram(materials.programPbrOit)
         sprites.init(resourceOwner)
         faceMesh.init(resourceOwner)
         regionMask.init(resourceOwner)
@@ -367,7 +373,7 @@ class RenderGraph {
     fun onContextRecreated(activeEffect: CompiledEffect? = null, tierMaxTexSize: Int = 1024) {
         resourceOwner.bindGlThread()
         // 1. Discard dead-context handles without issuing invalid glDelete* calls on the new context
-        rtPool.releaseAll(null)
+        rtPool.discardAllReferences()
         resourceOwner.onContextLost()
         val newGen = resourceOwner.contextGeneration
         loadedGlbModels.clear()
@@ -385,6 +391,10 @@ class RenderGraph {
         resourceOwner.trackProgram(materials.programPbrLog)
         resourceOwner.trackProgram(materials.programFaceTextureLog)
         resourceOwner.trackProgram(materials.programOccluderLog)
+        // R7: the peel variants are owned by the registry too, so they must be tracked for release.
+        resourceOwner.trackProgram(materials.programUnlitOit)
+        resourceOwner.trackProgram(materials.programLambertOit)
+        resourceOwner.trackProgram(materials.programPbrOit)
         sprites.init(resourceOwner)
         faceMesh.init(resourceOwner)
         regionMask.init(resourceOwner)
@@ -515,11 +525,11 @@ class RenderGraph {
         faceMesh.release(resourceOwner)
         regionMask.release(resourceOwner)
         recolor.release(resourceOwner)
-        occluder.release()
+        occluder.release(resourceOwner)
         post.release(resourceOwner)
         taa.release(resourceOwner)
         oit.release(resourceOwner)
-        for (m in loadedGlbModels.values) m.release()
+        for (m in loadedGlbModels.values) m.release(resourceOwner)
         loadedGlbModels.clear()
         loadedGlbGenerations.clear()
         resourceOwner.releaseAll()
@@ -701,15 +711,16 @@ class RenderGraph {
         )
         lastSceneProjectionType = activeCamera.type
 
+        // D4: resolve the frame's tier configuration once, here. Every decision below reads this one
+        // snapshot — TAA, OIT, and the node/pass partitioning. Resolving per-decision is precisely
+        // what let the governor's AA and OIT overlays go unapplied on the live path (S1-1/S3-1).
+        val effectiveTier = resolveFrameTier(effect, governor, tierConfig)
+
         // R5: TAA is opt-in on the `$scene` target, canonical graph, perspective scene camera and a
         // temporal frame. Stills pass allowTemporalFrame=false and use the MSAA fallback instead.
         val taaRequested = effect.renderResources
             .renderTargets[CompiledRenderResources.SCENE_TARGET]?.antiAliasing == AntiAliasingMode.TAA
-        val tierDisablesTaa = tierConfig?.disableTaa ?: TierPolicy.resolveEffectiveTier(
-            effect = effect,
-            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-            governorMaxTextureSize = 1024
-        ).disableTaa
+        val tierDisablesTaa = effectiveTier.disableTaa
         val taaPolicyActive = taaRequested &&
             !tierDisablesTaa &&
             allowTemporalFrame &&
@@ -750,9 +761,15 @@ class RenderGraph {
         lastTaaActive = taaPolicyActive
         // R7: OIT is opt-in on the scene camera (`oitLayers` non-empty) and needs the scene depth
         // texture as the first peel layer. Targets are validated/allocated at the transparent stage.
+        // A peel variant must exist too: with none compiled, running the peel would write
+        // undisrupted fragments into every layer (see `MaterialRegistry.oitProgramAvailableFor`).
         lastOitActive = activeCamera.oitLayers.isNotEmpty() &&
             usesExplicitCamera &&
-            sceneDepthTexId != 0
+            sceneDepthTexId != 0 &&
+            materials.hasAnyOitProgram &&
+            // S3-1: the governor may shed the peel under sustained overload; the sorted transparent
+            // pass below then renders the same props in a different order.
+            !effectiveTier.disableOit
         if (taaPolicyActive) {
             taaEffect = effect
             taaEvaluator = evaluator
@@ -764,13 +781,8 @@ class RenderGraph {
         }
 
         val nodes = effect.nodes
-        // D4: consume the same published snapshot as CompositionSurface; never republish mid-frame.
-        val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
-            ?: TierPolicy.applyEffectiveTier(
-                effect = effect,
-                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                governorMaxTextureSize = 1024
-            )
+        // D4: `effectiveTier` above is the same published snapshot CompositionSurface consumed;
+        // never republish mid-frame.
         val tierOverride = effect.tierOverrides[effectiveTier.tierId]
         taaTierOverride = tierOverride
         val tierTexMaxSize = effectiveTier.textureMaxSize
@@ -870,7 +882,7 @@ class RenderGraph {
                                     blend = mat?.blend,
                                     layer = node.layer,
                                     oitLayers = effect.renderResources.sceneCamera.oitLayers
-                                )
+                                ) && materials.oitProgramAvailableFor(node.type, mat?.template)
                             }
                         }
                     }
@@ -890,6 +902,11 @@ class RenderGraph {
             }
 
             val startNs = System.nanoTime()
+            // Category 9 Phase 0: per-pass Perfetto section. The name is interned by pass id, so a
+            // steady pass graph emits a constant string and allocates nothing after the first frame.
+            // Telemetry only — the section does not affect the pass.
+            val trace = FrameTracing.shared
+            trace.begin(FrameTraceSections.passSection(passNode.id))
             val effectiveScale = passGraph.resolveEffectiveScale(passNode, effectiveTier)
             val resolvedParams = passGraph.resolvePassParams(passNode, effect.propertySlots, effectiveTier)
 
@@ -1407,6 +1424,7 @@ class RenderGraph {
                     resolvedParams = resolvedParams
                 )
             )
+            trace.end()
         }
 
         // Safety net: resolve TAA even when tier policy disabled the post/overlay/custom stages.
@@ -1423,6 +1441,28 @@ class RenderGraph {
      * Overlay FBO and sets its viewport; this method appends rendered ids to [lastRenderedNodeIds]
      * and updates [lastRenderedOverlayCount] without disturbing the main-pass counters.
      */
+    /**
+     * D4: the tier configuration this frame must use — the explicit snapshot when the caller supplies
+     * one (CompositionSurface, still/offscreen), else the governor's published plan, else the static
+     * tier.
+     *
+     * Every AA/OIT/partitioning decision in [render] reads this single snapshot. Re-deriving it per
+     * decision is what previously let the governor's `governorDisableTaa`/`governorDisableOit`
+     * overlays go unapplied on the live path (S1-1/S3-1): the plan carried the demotion, but the
+     * per-decision fallbacks consulted only the static tier.
+     */
+    private fun resolveFrameTier(
+        effect: CompiledEffect,
+        governor: PerformanceGovernor?,
+        tierConfig: TierPolicy.EffectiveTierConfig?
+    ): TierPolicy.EffectiveTierConfig = tierConfig
+        ?: governor?.currentQualityPlan(effect)?.config
+        ?: TierPolicy.applyEffectiveTier(
+            effect = effect,
+            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+            governorMaxTextureSize = 1024
+        )
+
     fun renderOverlayOnly(
         effect: CompiledEffect,
         faceState: FaceState,
@@ -1436,12 +1476,7 @@ class RenderGraph {
         this.viewportWidth = viewportWidth.coerceAtLeast(1)
         this.viewportHeight = viewportHeight.coerceAtLeast(1)
 
-        val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
-            ?: TierPolicy.applyEffectiveTier(
-                effect = effect,
-                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                governorMaxTextureSize = 1024
-            )
+        val effectiveTier = resolveFrameTier(effect, governor, tierConfig)
         val tierOverride = effect.tierOverrides[effectiveTier.tierId]
         val tierTexMaxSize = effectiveTier.textureMaxSize
 

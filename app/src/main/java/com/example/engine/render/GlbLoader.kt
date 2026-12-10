@@ -93,13 +93,27 @@ class GlbLoader {
             return if (gltfMeshIdx in meshes.indices) listOf(meshes[gltfMeshIdx]) else emptyList()
         }
 
-        fun release() {
-            for (m in meshes) m.release()
+        /**
+         * Releases the model's GL resources.
+         *
+         * With a [resourceOwner] the deletions are queued for the GL thread. Without one they are
+         * issued directly only when an EGL context is current: this runs on the release path, which
+         * can execute after `GLSurfaceView` destroyed the context on pause
+         * (see [GlContextGuard]). Handles are dropped either way.
+         */
+        fun release(resourceOwner: GlResourceOwner? = null) {
+            for (m in meshes) m.release(resourceOwner)
+            val canDeleteDirectly = resourceOwner == null && GlContextGuard.isCurrent()
+            if (resourceOwner == null && !canDeleteDirectly) GlContextGuard.recordMissingContextSkip()
             for (t in textures) {
                 if (t != 0) {
-                    try {
-                        GLES30.glDeleteTextures(1, intArrayOf(t), 0)
-                    } catch (_: Throwable) {
+                    if (resourceOwner != null) {
+                        resourceOwner.queueDeleteTexture(t)
+                    } else if (canDeleteDirectly) {
+                        try {
+                            GLES30.glDeleteTextures(1, intArrayOf(t), 0)
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }
@@ -157,13 +171,30 @@ class GlbLoader {
         /** Reusable direct buffer for morph-position uploads (zero per-frame allocation). */
         var morphUploadBuffer: java.nio.FloatBuffer? = null
 
-        fun release() {
+        fun release(resourceOwner: GlResourceOwner? = null) {
+            val canDeleteDirectly = resourceOwner == null && GlContextGuard.isCurrent()
+            if (resourceOwner == null && !canDeleteDirectly) GlContextGuard.recordMissingContextSkip()
             try {
-                if (vao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
-                if (vbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(vbo), 0)
-                if (ibo != 0) GLES30.glDeleteBuffers(1, intArrayOf(ibo), 0)
-                if (skinVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(skinVbo), 0)
-                if (morphPositionVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(morphPositionVbo), 0)
+                if (vao != 0) {
+                    if (resourceOwner != null) resourceOwner.queueDeleteVao(vao)
+                    else if (canDeleteDirectly) GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
+                }
+                if (vbo != 0) {
+                    if (resourceOwner != null) resourceOwner.queueDeleteBuffer(vbo)
+                    else if (canDeleteDirectly) GLES30.glDeleteBuffers(1, intArrayOf(vbo), 0)
+                }
+                if (ibo != 0) {
+                    if (resourceOwner != null) resourceOwner.queueDeleteBuffer(ibo)
+                    else if (canDeleteDirectly) GLES30.glDeleteBuffers(1, intArrayOf(ibo), 0)
+                }
+                if (skinVbo != 0) {
+                    if (resourceOwner != null) resourceOwner.queueDeleteBuffer(skinVbo)
+                    else if (canDeleteDirectly) GLES30.glDeleteBuffers(1, intArrayOf(skinVbo), 0)
+                }
+                if (morphPositionVbo != 0) {
+                    if (resourceOwner != null) resourceOwner.queueDeleteBuffer(morphPositionVbo)
+                    else if (canDeleteDirectly) GLES30.glDeleteBuffers(1, intArrayOf(morphPositionVbo), 0)
+                }
             } catch (_: Throwable) {
             }
         }

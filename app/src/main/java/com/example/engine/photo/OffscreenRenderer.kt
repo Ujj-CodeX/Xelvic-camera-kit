@@ -2060,7 +2060,7 @@ class OffscreenRenderer {
                     }
                 }
             }
-            glbModel.release()
+            glbModel.release(renderGraph.resourceOwner)
         }
 
         // Also ensure a visible projected core at the model's 3D anchor
@@ -2310,10 +2310,14 @@ class OffscreenRenderer {
         try {
             val disp = eglDisplay
             if (disp != null && disp != EGL14.EGL_NO_DISPLAY) {
-                makeCurrent()
-                releaseFbo()
-                releaseBasePhotoResources()
-                renderGraph.release()
+                // GL teardown requires this renderer's context to be current on this thread. If the
+                // pbuffer surface is gone, `makeCurrent` fails and every glDelete* below would be a
+                // GL call with no current context — skip it; the handles die with the context.
+                if (makeCurrent()) {
+                    releaseFbo()
+                    releaseBasePhotoResources()
+                    renderGraph.release()
+                }
                 EGL14.eglMakeCurrent(
                     disp,
                     EGL14.EGL_NO_SURFACE,

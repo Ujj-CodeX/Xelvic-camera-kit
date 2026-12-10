@@ -18,6 +18,8 @@ import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.util.Log
 import android.view.Surface
+import com.example.engine.debug.FrameTraceSections
+import com.example.engine.debug.FrameTracing
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -698,6 +700,10 @@ class VideoRecorderPipeline {
         if (hardwareEncoderActive) {
             val surface = encoderInputSurface
             if (surface != null && sceneFboId != 0) {
+                // Category 9 Phase 0: the GL→encoder hand-off. This is the span that shows up as
+                // encoder back-pressure when the codec cannot keep up with the render rate.
+                val trace = FrameTracing.shared
+                trace.begin(FrameTraceSections.ENCODE_FEED)
                 val submitted = blitSceneFboToEncoderEglSurfaceOnGlThread(
                     sceneFboId = sceneFboId,
                     srcWidth = srcWidth,
@@ -705,6 +711,7 @@ class VideoRecorderPipeline {
                     encoderSurface = surface,
                     presentationTimeNs = presentationTimeNs
                 )
+                trace.end()
                 if (!submitted) {
                     // Fail fast with the real cause: a frame that never reached the encoder cannot be
                     // recovered by draining longer, and continuing would only produce a 0-byte file.
@@ -1634,14 +1641,21 @@ class VideoRecorderPipeline {
     /**
      * Stops the muxer (writing the `moov` atom) while the codec is still alive. Idempotent.
      * Must be called before the video codec is stopped so no encoded sample is lost (R4).
+     *
+     * The attempt is **single-shot**: `muxerStarted` is cleared before `muxer.stop()` runs, so a
+     * stop that throws cannot be retried by `releaseEncoderResources()`/`reset()`. A second
+     * `MediaMuxer.stop()` on the same muxer is what surfaces as an MPEG4Writer duplicate/invalid
+     * stop, and it cannot recover a half-finalised container anyway. Buffered samples are flushed
+     * first, because `flushPendingVideoSamplesLocked` requires `muxerStarted`.
      */
     private fun finalizeMuxerIfStarted() {
         synchronized(muxerLock) {
             if (muxerFinalized) return
-            val muxer = mediaMuxer ?: return
             if (!muxerStarted) return
+            val muxer = mediaMuxer ?: return
+            flushPendingVideoSamplesLocked()
+            muxerStarted = false
             try {
-                flushPendingVideoSamplesLocked()
                 muxer.stop()
                 muxerFinalized = true
             } catch (t: Throwable) {

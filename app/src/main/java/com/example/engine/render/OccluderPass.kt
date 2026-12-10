@@ -144,7 +144,7 @@ class OccluderPass {
     fun init(resourceOwner: GlResourceOwner? = null) {
         // A re-init means the GL context may have changed; drop stale handles without deleting
         // them (they belong to the old context).
-        releaseCustomOccluderModels(delete = false)
+        releaseCustomOccluderModels(delete = false, resourceOwner = null)
         buildEllipsoidMesh(16, 24, ellipsoidHigh, resourceOwner)
         buildEllipsoidMesh(12, 18, ellipsoidMed, resourceOwner)
         buildEllipsoidMesh(8, 12, ellipsoidLow, resourceOwner)
@@ -554,11 +554,11 @@ class OccluderPass {
         }
     }
 
-    private fun releaseCustomOccluderModels(delete: Boolean) {
+    private fun releaseCustomOccluderModels(delete: Boolean, resourceOwner: GlResourceOwner?) {
         if (delete) {
             for (model in customOccluderModels.values) {
                 try {
-                    model?.release()
+                    model?.release(resourceOwner)
                 } catch (_: Throwable) {
                 }
             }
@@ -568,27 +568,66 @@ class OccluderPass {
         lastCustomOccluderDrawCount = 0
     }
 
-    private fun releaseEllipsoid(mesh: EllipsoidMesh) {
-        if (mesh.vao != 0) { delScratch[0] = mesh.vao; GLES30.glDeleteVertexArrays(1, delScratch, 0) }
-        if (mesh.vbo != 0) { delScratch[0] = mesh.vbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
-        if (mesh.ibo != 0) { delScratch[0] = mesh.ibo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+    private fun releaseEllipsoid(mesh: EllipsoidMesh, resourceOwner: GlResourceOwner?) {
+        if (mesh.vao != 0) {
+            if (resourceOwner != null) resourceOwner.queueDeleteVao(mesh.vao)
+            else if (GlContextGuard.isCurrent()) { delScratch[0] = mesh.vao; GLES30.glDeleteVertexArrays(1, delScratch, 0) }
+        }
+        if (mesh.vbo != 0) {
+            if (resourceOwner != null) resourceOwner.queueDeleteBuffer(mesh.vbo)
+            else if (GlContextGuard.isCurrent()) { delScratch[0] = mesh.vbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+        }
+        if (mesh.ibo != 0) {
+            if (resourceOwner != null) resourceOwner.queueDeleteBuffer(mesh.ibo)
+            else if (GlContextGuard.isCurrent()) { delScratch[0] = mesh.ibo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+        }
         mesh.vao = 0; mesh.vbo = 0; mesh.ibo = 0
     }
 
-    fun release() {
+    /**
+     * Releases the occluder meshes.
+     *
+     * With a [resourceOwner] the deletions are queued and drained by the GL thread, like every other
+     * renderer. Without one they are issued directly **only when an EGL context is current on this
+     * thread**: the release path can run after `GLSurfaceView` destroyed the context on pause (GL
+     * thread ownership does not imply a current context), and `glDelete*` then fails with
+     * "call to OpenGL ES API with no current context". The handles are dropped either way, because
+     * the objects died with that context, and the skip is counted in [GlContextGuard].
+     */
+    fun release(resourceOwner: GlResourceOwner? = null) {
+        val canDeleteDirectly = resourceOwner == null && GlContextGuard.isCurrent()
+        if (resourceOwner == null && !canDeleteDirectly) GlContextGuard.recordMissingContextSkip()
         try {
-            releaseCustomOccluderModels(delete = true)
-            releaseEllipsoid(ellipsoidHigh)
-            releaseEllipsoid(ellipsoidMed)
-            releaseEllipsoid(ellipsoidLow)
+            releaseCustomOccluderModels(delete = true, resourceOwner = resourceOwner)
+            releaseEllipsoid(ellipsoidHigh, resourceOwner)
+            releaseEllipsoid(ellipsoidMed, resourceOwner)
+            releaseEllipsoid(ellipsoidLow, resourceOwner)
 
-            if (boxVao != 0) { delScratch[0] = boxVao; GLES30.glDeleteVertexArrays(1, delScratch, 0) }
-            if (boxVbo != 0) { delScratch[0] = boxVbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
-            if (boxIbo != 0) { delScratch[0] = boxIbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+            if (boxVao != 0) {
+                if (resourceOwner != null) resourceOwner.queueDeleteVao(boxVao)
+                else if (canDeleteDirectly) { delScratch[0] = boxVao; GLES30.glDeleteVertexArrays(1, delScratch, 0) }
+            }
+            if (boxVbo != 0) {
+                if (resourceOwner != null) resourceOwner.queueDeleteBuffer(boxVbo)
+                else if (canDeleteDirectly) { delScratch[0] = boxVbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+            }
+            if (boxIbo != 0) {
+                if (resourceOwner != null) resourceOwner.queueDeleteBuffer(boxIbo)
+                else if (canDeleteDirectly) { delScratch[0] = boxIbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+            }
 
-            if (faceMeshVao != 0) { delScratch[0] = faceMeshVao; GLES30.glDeleteVertexArrays(1, delScratch, 0) }
-            if (faceMeshVbo != 0) { delScratch[0] = faceMeshVbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
-            if (faceMeshIbo != 0) { delScratch[0] = faceMeshIbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+            if (faceMeshVao != 0) {
+                if (resourceOwner != null) resourceOwner.queueDeleteVao(faceMeshVao)
+                else if (canDeleteDirectly) { delScratch[0] = faceMeshVao; GLES30.glDeleteVertexArrays(1, delScratch, 0) }
+            }
+            if (faceMeshVbo != 0) {
+                if (resourceOwner != null) resourceOwner.queueDeleteBuffer(faceMeshVbo)
+                else if (canDeleteDirectly) { delScratch[0] = faceMeshVbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+            }
+            if (faceMeshIbo != 0) {
+                if (resourceOwner != null) resourceOwner.queueDeleteBuffer(faceMeshIbo)
+                else if (canDeleteDirectly) { delScratch[0] = faceMeshIbo; GLES30.glDeleteBuffers(1, delScratch, 0) }
+            }
         } catch (_: Throwable) {
         }
         boxVao = 0; boxVbo = 0; boxIbo = 0

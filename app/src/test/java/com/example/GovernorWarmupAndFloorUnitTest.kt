@@ -487,14 +487,20 @@ class GovernorWarmupAndFloorUnitTest {
         assertTrue(highEndGov.governorDisableMsaa)
         assertEquals(320, highEndGov.targetAnalysisSizePx)
 
-        // Because default minAnalysisLongEdgePx == 320, the next overload step must NOT reduce
-        // targetAnalysisSizePx to 256; it must advance to Step 2 (Tier A -> Tier B)
+        // Because default minAnalysisLongEdgePx == 320, the analysis-size step must NOT reduce
+        // targetAnalysisSizePx to 256. The ladder instead advances to the OIT step (S3-1) before
+        // moving to Step 2 (Tier A -> Tier B).
         triggerOverloadStep()
         assertEquals(
             "targetAnalysisSizePx must never drop below default 320px floor",
             320,
             highEndGov.targetAnalysisSizePx
         )
+        assertTrue("Ladder must advance to the OIT step next", highEndGov.governorDisableOit)
+        assertEquals(PerformanceGovernor.DegradationStep.OIT_QUALITY, highEndGov.lastDegradationStep)
+
+        // Step 2: Tier A -> Tier B
+        triggerOverloadStep()
         assertEquals(PerformanceGovernor.Tier.B, highEndGov.currentTier)
     }
 

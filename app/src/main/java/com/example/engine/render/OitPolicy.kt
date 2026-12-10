@@ -41,6 +41,31 @@ object OitPolicy {
     ): Boolean = type in OIT_NODE_TYPES && layer in oitLayers && isEligibleBlend(blend)
 
     /**
+     * True when the peel variant a node will actually bind compiled.
+     *
+     * The peel pass disables blending and writes depth, and a linear program has no `uOitEnabled`
+     * uniform, so it performs no discard: rendering a node whose variant is missing would write it
+     * undisrupted into every layer and then drop it from the sorted pass. Such a node must stay in
+     * the sorted pass instead.
+     *
+     * A `model` with no material resolves to `pbr@1` at draw time when its GLB is PBR
+     * (`ModelRenderer.hasActiveGlbPbr`), which is not known at partition time, so both variants are
+     * required for the unlit case.
+     */
+    fun isProgramAvailable(
+        type: String,
+        templateId: String?,
+        unlitOit: Int,
+        lambertOit: Int,
+        pbrOit: Int
+    ): Boolean = when {
+        type == "sprite" -> unlitOit != 0
+        templateId == "pbr@1" -> pbrOit != 0 || lambertOit != 0
+        templateId == "lambert@1" -> lambertOit != 0
+        else -> unlitOit != 0 && pbrOit != 0
+    }
+
+    /**
      * CPU mirror of the peel discard test: pass 0 keeps fragments nearer than the opaque depth;
      * later passes keep fragments *strictly* farther than the previous layer's peeled depth, so a
      * surface already peeled into layer `i-1` cannot be peeled again into layer `i`.

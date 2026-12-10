@@ -173,11 +173,14 @@ class Category8R7OitUnitTest {
         assertFalse(graph.lastOitResolved)
 
         graph.render(effect, face, evaluator, 64, 64, sceneFboId = 11, sceneDepthTexId = 22)
-        assertTrue("opt-in scene camera + scene depth activates OIT", graph.lastOitActive)
+        // R7 device regression: a peel variant must exist as well. The JVM harness has no GL context,
+        // so no OIT program compiles and OIT fails closed to the sorted pass instead of writing
+        // undisrupted fragments into every layer. See Category8DeviceRegressionUnitTest.
         assertFalse(
-            "no GL targets in the JVM harness: the sorted pass still renders everything",
-            graph.lastOitResolved
+            "OIT without a compiled peel variant must fail closed",
+            graph.lastOitActive
         )
+        assertFalse(graph.lastOitResolved)
         assertEquals(0, graph.lastOitDrawCount)
         assertEquals(
             "OIT-off fallback renders the same transparent props",

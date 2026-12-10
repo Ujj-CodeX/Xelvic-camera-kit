@@ -46,7 +46,7 @@ class PerformanceGovernor @JvmOverloads constructor(
     val isLowEndDevice: Boolean = ThermalMonitor.detectLowEndDevice(context),
     var allowPreviewQualityReduction: Boolean = false,
     val thermalMonitor: ThermalMonitor = ThermalMonitor(context),
-    minAnalysisLongEdgePx: Int = ANALYSIS_SIZE_HIGH_PX,
+    minAnalysisLongEdgePx: Int = DEFAULT_MIN_ANALYSIS_LONG_EDGE_PX,
     var enableTrackerCostThrottle: Boolean = false
 ) : ThermalMonitor.Listener {
 
@@ -59,6 +59,8 @@ class PerformanceGovernor @JvmOverloads constructor(
         TRACKER_CADENCE_AND_ANALYSIS_SIZE,
         /** R6: TAA -> MSAA -> off, demoted before any visual-tier change. */
         AA_QUALITY,
+        /** Category 9 S3-1: four-layer OIT peel -> sorted transparent pass. */
+        OIT_QUALITY,
         PACKAGE_TIER_AND_BEHAVIORS,
         LOD_AND_TEXTURE_SIZE,
         OCCLUDER_SEGMENTS,
@@ -98,6 +100,25 @@ class PerformanceGovernor @JvmOverloads constructor(
         const val ANALYSIS_SIZE_MED_PX = 256
         const val ANALYSIS_SIZE_LOW_PX = 224
         val SUPPORTED_IRIS_ANALYSIS_SIZES = intArrayOf(320, 480, 640)
+
+        /**
+         * Default floor for the analysis long edge (degradation step 1b).
+         *
+         * NOTE (Category 9 S2-1): this currently **equals** [ANALYSIS_SIZE_HIGH_PX], which conflates
+         * the floor with the normal operating point. At this value the ladder's lower rungs are
+         * unreachable: step 1b computes `ANALYSIS_SIZE_MED_PX >= floorPx` as false, so 320 falls
+         * straight to 320, and for a non-iris effect already at 320 the step is a complete no-op.
+         * [ANALYSIS_SIZE_MED_PX] and [ANALYSIS_SIZE_LOW_PX] are therefore dead at defaults, and the
+         * governor's advertised adaptive analysis resolution can only ever adapt upward for iris
+         * effects.
+         *
+         * Lowering this to [ANALYSIS_SIZE_LOW_PX] makes 256 and 224 reachable and is a one-line
+         * change, but it also lowers tracker inference resolution on every overloaded device. That is
+         * a tracking-accuracy trade, not a pure bug fix, so it is deliberately deferred until Phase 0
+         * instrumentation can price the frame-time win (see S2-1's dependency on S1-2). The R6
+         * acceptance test already covers the reachable path via an explicitly configured floor.
+         */
+        const val DEFAULT_MIN_ANALYSIS_LONG_EDGE_PX = ANALYSIS_SIZE_HIGH_PX
 
         // Texture max sizes per tier (README Section 5.13)
         const val TEXTURE_MAX_HIGH = 1024
@@ -192,7 +213,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      * immutable snapshot per epoch (D4).
      */
     fun qualityPlanFor(effect: CompiledEffect): TierPolicy.EffectiveTierConfig =
-        applyAaOverlays(
+        applyRenderCostOverlays(
             TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
         )
 
@@ -229,7 +250,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      */
     fun publishQualityPlan(effect: CompiledEffect): QualityPlan {
         synchronized(qualityPlanLock) {
-            val config = applyAaOverlays(
+            val config = applyRenderCostOverlays(
                 TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
             )
             val previous = publishedQualityPlan
@@ -293,13 +314,31 @@ class PerformanceGovernor @JvmOverloads constructor(
     var governorDisableMsaa: Boolean = false
         private set
 
-    private fun applyAaOverlays(config: TierPolicy.EffectiveTierConfig) =
-        if (!governorDisableTaa && !governorDisableMsaa) {
+    /**
+     * Category 9 S3-1: four-layer OIT peel shed under sustained overload.
+     *
+     * Snap documents OIT as "a significant cost" to be enabled "only for Lenses where it has a
+     * meaningful visual impact". Disabling it falls back to the sorted transparent pass, which is
+     * the same geometry rendered in a different order — so, like the AA overlays, this is shed as a
+     * render-cost knob rather than a package visual tier.
+     */
+    var governorDisableOit: Boolean = false
+        private set
+
+    /**
+     * Folds the governor's render-cost overlays (AA + OIT) onto a resolved tier config.
+     *
+     * This is the only place those overlays are applied, so every consumer of the published plan —
+     * preview, still-photo and offscreen — sees the same demoted state (D4).
+     */
+    private fun applyRenderCostOverlays(config: TierPolicy.EffectiveTierConfig) =
+        if (!governorDisableTaa && !governorDisableMsaa && !governorDisableOit) {
             config
         } else {
             config.copy(
                 disableTaa = config.disableTaa || governorDisableTaa,
-                disableMsaa = config.disableMsaa || governorDisableMsaa
+                disableMsaa = config.disableMsaa || governorDisableMsaa,
+                disableOit = config.disableOit || governorDisableOit
             )
         }
 
@@ -605,7 +644,21 @@ class PerformanceGovernor @JvmOverloads constructor(
     }
 
     /**
-     * Resets governor state to initial device-class defaults at `nowMs`.
+     * Resets **session** governor state to initial device-class defaults at `nowMs`.
+     *
+     * Session state is everything the governor learned from the frames it has seen: the runtime
+     * tier, the degradation ladder's positions, hysteresis timers, back-off counters and the
+     * published plan. It is correct to discard that when a new Lens is loaded.
+     *
+     * **Device-environment latches are deliberately preserved.** Thermal status and memory pressure
+     * describe the *device*, not the session: loading a different Lens does not cool the SoC or free
+     * RAM, so clearing them here would let a freshly loaded Lens restart at full quality on a device
+     * that is actively throttling or starved — exactly when restraint matters most. They are released
+     * at their real boundary instead: [ThermalMonitor.clearMemoryPressure] on foreground/resume
+     * (`CameraController.onResume`) and the platform thermal listener for status.
+     *
+     * The capability plane ([capability]) is immutable and is therefore never touched; the runtime
+     * tier is re-derived from it, so a reset can never exceed the device's measured class.
      */
     fun reset(nowMs: Long = System.currentTimeMillis()) {
         currentTier = capability.startingTier
@@ -618,10 +671,11 @@ class PerformanceGovernor @JvmOverloads constructor(
         isPreviewQualityReduced = false
         governorDisableTaa = false
         governorDisableMsaa = false
-        // Release the latched memory-pressure flag; it has no natural clear path from Android.
-        // Clears the monitor too so its latch cannot desync from this copy.
-        isMemoryPressured = false
-        thermalMonitor.clearMemoryPressure()
+        governorDisableOit = false
+        // Re-sync the device-environment latches from the monitor (the authoritative copy) so this
+        // mirror can never desync, but do not clear them — see the KDoc above.
+        isMemoryPressured = thermalMonitor.isMemoryPressured
+        thermalStatus = thermalMonitor.currentThermalStatus
         lastDegradationStep = DegradationStep.NONE
         lastTransitionReason = "none"
         frameWindowCount = 0
@@ -932,6 +986,18 @@ class PerformanceGovernor @JvmOverloads constructor(
             return false
         }
 
+        // Priority 1d (S3-1): shed the opt-in four-layer OIT peel before touching any package tier.
+        // Snap calls OIT "a significant cost"; unlike the AA overlays above it changes the rendered
+        // transparency order, so it sits behind `allowVisualTierDemotion` to preserve the rule that
+        // visual output is never demoted by tracker age or cost alone.
+        if (!governorDisableOit) {
+            governorDisableOit = true
+            lastDegradationStep = DegradationStep.OIT_QUALITY
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Step 1d ($reason): OIT peel disabled")
+            return true
+        }
+
         // Priority 2: Move to a lower package tier (A -> B -> C), respecting packageMinTier
         val nextLowerTier = when (currentTier) {
             Tier.A -> Tier.B
@@ -1042,6 +1108,16 @@ class PerformanceGovernor @JvmOverloads constructor(
             maxTextureSize = if (maxTextureSize < TEXTURE_MAX_MED) TEXTURE_MAX_MED else TEXTURE_MAX_HIGH
             recordTransitionReason(reason)
             Log.i(TAG, "Promoted ($reason): maxTextureSize -> $maxTextureSize")
+            return true
+        }
+
+        // S3-1: restore the OIT peel, mirroring its position below the package-tier and texture
+        // steps in the degradation ladder.
+        if (governorDisableOit) {
+            governorDisableOit = false
+            lastDegradationStep = DegradationStep.OIT_QUALITY
+            recordTransitionReason(reason)
+            Log.i(TAG, "Promoted ($reason): OIT peel re-enabled")
             return true
         }
 

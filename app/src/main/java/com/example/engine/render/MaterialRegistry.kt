@@ -589,7 +589,17 @@ class MaterialRegistry {
         // (GL_LESS, depth writes on) then stores the peeled depth for the next pass.
         // -----------------------------------------------------------------------------------------
 
-        /** Injects the OIT peel-discard block into a fragment shader source. */
+        /**
+         * Injects the OIT peel-discard block into a fragment shader source.
+         *
+         * Every injected declaration that needs a default precision is explicitly qualified. The
+         * injection point is immediately after `#version 300 es`, i.e. **before** the shader's own
+         * `precision` statement, and GLSL ES 3.00 fragment shaders have no default float precision —
+         * an unqualified `vec2` there fails to compile ("no default precision defined for variable
+         * 'uOitInvViewport'"). `int` and `sampler2D` have defaults in the fragment language, `float`
+         * does not, which is why only the vec2 needs `highp` (the same pattern as R4c's log-depth
+         * injection).
+         */
         fun buildOitFragmentShader(source: String): String {
             val withDecl = source.replaceFirst(
                 "#version 300 es",
@@ -597,7 +607,7 @@ class MaterialRegistry {
                     "uniform int uOitEnabled;\n" +
                     "uniform int uOitPass;\n" +
                     "uniform sampler2D uOitPrevDepth;\n" +
-                    "uniform vec2 uOitInvViewport;"
+                    "uniform highp vec2 uOitInvViewport;"
             )
             val mainOpen = withDecl.indexOf("void main() {")
             if (mainOpen < 0) return withDecl
@@ -1057,6 +1067,30 @@ class MaterialRegistry {
     var programLambertOit = 0; private set
     var programPbrOit = 0; private set
 
+    /**
+     * R7: true when the peel variant a node will actually bind exists.
+     *
+     * A node whose variant failed to compile must not be rendered into a peel layer: the peel pass
+     * disables blending and writes depth, and a linear program (no `uOitEnabled`) performs no
+     * discard, so the node would be written undisrupted into every layer and then dropped from the
+     * sorted pass. Callers keep such a node in the sorted pass instead.
+     *
+     * A `model` with no material resolves to `pbr@1` at draw time when its GLB is PBR
+     * (`ModelRenderer.hasActiveGlbPbr`), which is not known at partition time, so both variants must
+     * exist for the unlit case.
+     */
+    fun oitProgramAvailableFor(type: String, templateId: String?): Boolean = OitPolicy.isProgramAvailable(
+        type = type,
+        templateId = templateId,
+        unlitOit = programUnlitOit,
+        lambertOit = programLambertOit,
+        pbrOit = programPbrOit
+    )
+
+    /** True when at least one peel variant compiled, i.e. OIT can run at all. */
+    val hasAnyOitProgram: Boolean
+        get() = programUnlitOit != 0 || programLambertOit != 0 || programPbrOit != 0
+
     fun init() {
         programUnlit = 0
         programLambert = 0
@@ -1105,17 +1139,30 @@ class MaterialRegistry {
         }
     }
 
+    /**
+     * Deletes every registered program.
+     *
+     * GL thread ownership does not imply a current EGL context: this runs on the release path, which
+     * can execute after `GLSurfaceView` destroyed the context on pause. Without a current context the
+     * programs are already gone, so the ids are dropped without issuing `glDeleteProgram` and the
+     * skip is counted in [GlContextGuard] (see that type for why a silent skip would be wrong).
+     */
     fun release() {
-        try {
-            val progs = intArrayOf(
-                programUnlit, programLambert, programPbr, programFaceTexture, programOccluder,
-                programUnlitLog, programLambertLog, programPbrLog, programFaceTextureLog,
-                programOccluderLog, programUnlitOit, programLambertOit, programPbrOit
-            )
-            for (p in progs) {
-                if (p != 0) GLES30.glDeleteProgram(p)
+        val canDeleteDirectly = GlContextGuard.isCurrent()
+        if (!canDeleteDirectly) {
+            GlContextGuard.recordMissingContextSkip()
+        } else {
+            try {
+                val progs = intArrayOf(
+                    programUnlit, programLambert, programPbr, programFaceTexture, programOccluder,
+                    programUnlitLog, programLambertLog, programPbrLog, programFaceTextureLog,
+                    programOccluderLog, programUnlitOit, programLambertOit, programPbrOit
+                )
+                for (p in progs) {
+                    if (p != 0) GLES30.glDeleteProgram(p)
+                }
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
         }
         programUnlit = 0
         programLambert = 0

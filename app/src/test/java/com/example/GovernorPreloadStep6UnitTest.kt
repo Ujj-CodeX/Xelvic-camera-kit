@@ -149,6 +149,12 @@ class GovernorPreloadStep6UnitTest {
         assertTrue(gov.governorDisableMsaa)
         assertEquals(PerformanceGovernor.DegradationStep.AA_QUALITY, gov.lastDegradationStep)
 
+        // Priority 1d (S3-1): OIT peel shed before any package-tier change
+        sustainOverloadAndTriggerStep()
+        assertTrue("OIT must be shed before the package tier changes", gov.governorDisableOit)
+        assertEquals(PerformanceGovernor.DegradationStep.OIT_QUALITY, gov.lastDegradationStep)
+        assertEquals("OIT is a render-cost step, not a tier change", PerformanceGovernor.Tier.A, gov.currentTier)
+
         // Priority 2: Package tier A -> B -> C
         sustainOverloadAndTriggerStep()
         assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
@@ -685,8 +691,8 @@ class GovernorPreloadStep6UnitTest {
         }
 
         // Walk the priority ladder to the first package-tier demotion (A -> B).
-        // 3 cadence + 2 analysis + 2 AA (R6) + 1 tier = 8 triggers to reach tier B.
-        repeat(8) { sustainOverloadAndTriggerStep() }
+        // 3 cadence + 2 analysis + 2 AA (R6) + 1 OIT (S3-1) + 1 tier = 9 triggers to reach tier B.
+        repeat(9) { sustainOverloadAndTriggerStep() }
         assertEquals(PerformanceGovernor.Tier.B, governor.currentTier)
 
         val planB = governor.publishQualityPlan(effect)
@@ -781,8 +787,8 @@ class GovernorPreloadStep6UnitTest {
             high.recordFrameDuration(durationMs = 45.0f, nowMs = t)
         }
 
-        // 3 cadence + 2 analysis + 2 AA (R6) + 1 tier = 8 triggers to reach tier B.
-        repeat(8) { sustainOverloadAndTriggerStep() }
+        // 3 cadence + 2 analysis + 2 AA (R6) + 1 OIT (S3-1) + 1 tier = 9 triggers to reach tier B.
+        repeat(9) { sustainOverloadAndTriggerStep() }
         assertEquals("Runtime tier must move with load", PerformanceGovernor.Tier.B, high.currentTier)
         assertEquals(
             "Capability must not move with runtime load",

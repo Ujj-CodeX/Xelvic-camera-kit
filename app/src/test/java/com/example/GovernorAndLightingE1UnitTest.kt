@@ -272,41 +272,64 @@ class GovernorAndLightingE1UnitTest {
             }
         }
 
-        // Simulate 120 seconds (2,400 steps of 50 ms) of borderline load
-        var tierBFramesLast45s = 0
-        var totalFramesLast45s = 0
-        var transitionsInLast30sWindow = 0
+        // One steady-state cycle is: the promotion backoff (30s) sitting on Tier B, then the dwell
+        // window (3s) plus demote delay (1.5s) spent back on Tier A before the next demotion.
+        //
+        // Measure exactly one whole cycle, starting the instant the governor demotes back to Tier B
+        // with the backoff saturated. This makes the Tier-B fraction phase-independent: an arbitrary
+        // window catches either one or two Tier-A excursions depending on where its boundary lands
+        // relative to the cycle, and the initial ladder descent shifts that phase. (Adding the S3-1
+        // OIT rung lengthened that descent by one dwell, which is what moved this test's old
+        // fixed 45s window from one excursion onto two.)
+        val maxBackoffMs = PerformanceGovernor.PROMOTE_BACKOFF_SCHEDULE_MS.last()
+        val cycleSteps = (
+            (maxBackoffMs + PerformanceGovernor.DWELL_WINDOW_MS +
+                PerformanceGovernor.DEMOTE_DELAY_MS) / 50L
+            ).toInt()
+
+        var windowEndStep: Int? = null
+        var tierBFramesInWindow = 0
+        var framesInWindow = 0
+        var transitionsInWindow = 0
         var prevTier = gov.currentTier
 
-        for (step in 1..2400) {
+        // Simulate 200 seconds of borderline load (4,000 steps of 50 ms).
+        for (step in 1..4000) {
             stepBorderlineFrame(50L)
-            if (step > 1500) { // Last 45 seconds of the 120s simulation (after backoff reaches 30s)
-                totalFramesLast45s++
-                if (gov.currentTier == PerformanceGovernor.Tier.B) {
-                    tierBFramesLast45s++
-                }
+            if (windowEndStep == null &&
+                gov.currentPromotionBackoffMs == maxBackoffMs &&
+                gov.currentTier == PerformanceGovernor.Tier.B &&
+                prevTier == PerformanceGovernor.Tier.A
+            ) {
+                // Just demoted back to Tier B with the backoff saturated: open one whole cycle here.
+                windowEndStep = step + cycleSteps
             }
-            if (step > 1800) { // Final 30 seconds
+            if (windowEndStep != null && step <= windowEndStep) {
+                framesInWindow++
+                if (gov.currentTier == PerformanceGovernor.Tier.B) {
+                    tierBFramesInWindow++
+                }
                 if (gov.currentTier != prevTier) {
-                    transitionsInLast30sWindow++
+                    transitionsInWindow++
                 }
             }
             prevTier = gov.currentTier
         }
 
+        assertTrue("Steady-state window must have opened", windowEndStep != null)
         assertEquals(
             "Promotion backoff must reach 30s under repeated borderline Tier A -> Tier B demotions",
-            30_000L,
+            maxBackoffMs,
             gov.currentPromotionBackoffMs
         )
-        val tierBFraction = tierBFramesLast45s.toFloat() / totalFramesLast45s.toFloat()
+        val tierBFraction = tierBFramesInWindow.toFloat() / framesInWindow.toFloat()
         assertTrue(
-            "Governor must settle predominantly on Tier B (expected >= 85% of time on Tier B, got ${(tierBFraction * 100f).toInt()}%)",
+            "Governor must settle predominantly on Tier B (expected >= 85% of one steady-state cycle on Tier B, got ${(tierBFraction * 100f).toInt()}%)",
             tierBFraction >= 0.85f
         )
         assertTrue(
-            "Governor must not oscillate every few seconds once settled (transitions in 30s window=$transitionsInLast30sWindow)",
-            transitionsInLast30sWindow <= 2
+            "Governor must not oscillate every few seconds once settled (transitions in one cycle=$transitionsInWindow)",
+            transitionsInWindow <= 2
         )
     }
 

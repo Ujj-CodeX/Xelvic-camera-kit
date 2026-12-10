@@ -8,6 +8,8 @@ import android.opengl.GLUtils
 import com.example.engine.capture.CameraInputSurface
 import com.example.engine.capture.FrameClock
 import com.example.engine.capture.FrameRing
+import com.example.engine.debug.FrameTraceSections
+import com.example.engine.debug.FrameTracing
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.photo.OffscreenRenderer
@@ -217,6 +219,20 @@ abstract class BaseCompositionSurface(
 
     override var activeEffect: CompiledEffect? = null
 
+    /**
+     * D4/S1-1: the tier configuration resolved and published for the frame currently being rendered.
+     *
+     * Set by [renderFrame] / [renderFrameMulti] *before* Pass 1, so every AA decision in the frame
+     * reads one snapshot: the MSAA allocation in [SingleSceneCompositionSurface] Pass 1 and the TAA
+     * decision in `RenderGraph`. Resolving AA from the static tier instead would silently ignore the
+     * governor's `governorDisableTaa`/`governorDisableMsaa` overlays, making the degradation ladder's
+     * AA step a bookkeeping no-op on the live preview path. Null before the first frame or when no
+     * effect is active.
+     */
+    @Volatile
+    protected var frameTierConfig: TierPolicy.EffectiveTierConfig? = null
+        private set
+
     protected var hasInitializedOnce: Boolean = false
 
     /**
@@ -264,12 +280,18 @@ abstract class BaseCompositionSurface(
     /**
      * Idempotent GL resource release on the GL thread (used on `ON_STOP` and `release()`).
      * Guaranteed never to double-free if called multiple times.
+     *
+     * Fails closed when the caller is not the bound GL thread: releasing GL resources from a thread
+     * without a current context is the source of "call to OpenGL ES API with no current context",
+     * and the resources would leak anyway. The flags stay set so the GL thread can still release.
      */
     fun releaseGlResourcesOnGlThread(): Boolean {
+        if (!renderGraph.resourceOwner.bindGlThread()) {
+            return false
+        }
         if (!areGlResourcesAllocated && !renderGraph.areGlResourcesAllocated) {
             return false
         }
-        renderGraph.resourceOwner.bindGlThread()
         onReleaseSurfaceGlResources()
         renderGraph.release()
         areGlResourcesAllocated = false
@@ -371,6 +393,11 @@ abstract class BaseCompositionSurface(
         if (isPaused || isStopped || !isSurfaceReady) return
         renderGraph.resourceOwner.bindGlThread()
 
+        // Category 9 Phase 0: composition-submission span. Placed after every early return so the
+        // section stays balanced on all paths; RenderGraph's per-pass sections nest inside it.
+        val trace = FrameTracing.shared
+        trace.begin(FrameTraceSections.RENDER_FRAME)
+
         // Lazy first draw / post-stop restoration via the single idempotent entry point
         ensureGlResourcesOnGlThread()
 
@@ -383,22 +410,32 @@ abstract class BaseCompositionSurface(
             faceState
         }
 
-        // Pass 1: Surface-specific background handling (transparent clear vs single-scene camera pass)
-        executePass1Background(effectiveFaceState)
-
-        // Scene evaluation & Passes 2–9 using identical CompiledEffect and FaceState
+        // D4/S1-1: publish the immutable session plan *before* Pass 1. Pass 1 performs the live MSAA
+        // allocation decision, and the governor's AA demotion (`governorDisableTaa`/`governorDisableMsaa`)
+        // is only observable through this snapshot. Publishing after Pass 1 left the ladder's AA step
+        // latched but unapplied on the live preview path (see `frameTierConfig`).
         val effect = activeEffect
-        if (effect != null) {
+        val effectiveTier = if (effect != null) {
             if (governor != null) {
                 governor.packageMinTier = effect.minTier
             }
             // D4: publish the immutable session plan once per frame at this render boundary.
-            val effectiveTier = governor?.publishQualityPlan(effect)?.config
+            governor?.publishQualityPlan(effect)?.config
                 ?: TierPolicy.applyEffectiveTier(
                     effect = effect,
                     requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
                     governorMaxTextureSize = 1024
                 )
+        } else {
+            null
+        }
+        frameTierConfig = effectiveTier
+
+        // Pass 1: Surface-specific background handling (transparent clear vs single-scene camera pass)
+        executePass1Background(effectiveFaceState)
+
+        // Scene evaluation & Passes 2–9 using identical CompiledEffect and FaceState
+        if (effect != null && effectiveTier != null) {
 
             // 1. Evaluate SignalBus in topological order into float slots
             effect.signalBus.evaluate(effectiveFaceState, renderTimeSec)
@@ -470,6 +507,9 @@ abstract class BaseCompositionSurface(
                 viewportHeight = sceneRenderHeight(),
                 governor = governor,
                 frameContext = frameCtx,
+                // D4/S1-1: hand the render graph the exact snapshot published above, so its AA
+                // decision cannot drift from the MSAA decision Pass 1 already made.
+                tierConfig = effectiveTier,
                 renderOverlayNodes = !separatesOverlayTarget,
                 sceneFboId = sceneFboForPasses(),
                 sceneColorTexId = sceneColorTexForPasses(),
@@ -487,6 +527,7 @@ abstract class BaseCompositionSurface(
             renderGraph.textures.stepFrameUploads(maxUploadsPerFrame = 1)
             onAfterRenderGraph(null, effectiveFaceState)
         }
+        trace.end()
     }
 
     // Additional per-face runtimes. Index 0 is always the primary effect/evaluator above.
@@ -535,10 +576,28 @@ abstract class BaseCompositionSurface(
             )
         }
         val primaryFaceState = effectiveStates[0]
+
+        // D4/S1-1: publish before Pass 1, exactly as `renderFrame` does, so the MSAA allocation
+        // reads the same snapshot the rest of the frame consumes.
+        val effect = activeEffect
+        val effectiveTier = if (effect != null) {
+            if (governor != null) {
+                governor.packageMinTier = effect.minTier
+            }
+            governor?.publishQualityPlan(effect)?.config
+                ?: TierPolicy.applyEffectiveTier(
+                    effect = effect,
+                    requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+                    governorMaxTextureSize = 1024
+                )
+        } else {
+            null
+        }
+        frameTierConfig = effectiveTier
+
         executePass1Background(primaryFaceState)
 
-        val effect = activeEffect
-        if (effect == null) {
+        if (effect == null || effectiveTier == null) {
             additionalFaceRuntimes.clear()
             additionalFaceRuntimesEffect = null
             renderGraph.resourceOwner.drainPendingDeletions()
@@ -546,15 +605,10 @@ abstract class BaseCompositionSurface(
             onAfterRenderGraph(null, primaryFaceState)
             return
         }
-        if (governor != null) {
-            governor.packageMinTier = effect.minTier
-        }
-        val effectiveTier = governor?.publishQualityPlan(effect)?.config
-            ?: TierPolicy.applyEffectiveTier(
-                effect = effect,
-                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                governorMaxTextureSize = 1024
-            )
+
+        // Category 9 Phase 0: multi-face composition span (see `renderFrame`).
+        val trace = FrameTracing.shared
+        trace.begin(FrameTraceSections.RENDER_FRAME)
 
         ensureAdditionalFaceRuntimes(effect, effectiveStates.size)
 
@@ -602,6 +656,7 @@ abstract class BaseCompositionSurface(
             viewportHeight = sceneRenderHeight(),
             governor = governor,
             frameContext = frameCtx,
+            tierConfig = effectiveTier,
             additionalInstances = instances.drop(1),
             renderOverlayNodes = !separatesOverlayTarget,
             sceneFboId = sceneFboForPasses(),
@@ -612,6 +667,7 @@ abstract class BaseCompositionSurface(
             sceneMsaaSamples = sceneSamplesForPasses()
         )
         onAfterRenderGraph(effect, primaryFaceState)
+        trace.end()
     }
 
     private fun ensureAdditionalFaceRuntimes(effect: CompiledEffect, activeFaceCount: Int) {
@@ -804,6 +860,14 @@ class SingleSceneCompositionSurface(
 
     val currentSceneSampleCount: Int
         get() = if (msaaSceneFbo != 0) msaaSceneSamples else 1
+
+    /**
+     * D4/S1-1: the sample count [resolveSceneMsaaSamples] selected for the current frame, recorded
+     * before the GL-context guard so the live-path AA wiring stays verifiable without an EGL context
+     * (`currentSceneSampleCount` reports the *allocated* target, which needs a real context).
+     */
+    var lastResolvedSceneSamples: Int = 1
+        private set
 
     override val separatesOverlayTarget: Boolean = true
 
@@ -1293,32 +1357,17 @@ class SingleSceneCompositionSurface(
     /**
      * R3: creates the multisample scene draw target when the `$scene` target requests MSAA and the
      * policy allows it. The pool-owned single-sample `$scene` target is the resolve destination.
+     *
+     * [requested] is resolved by [resolveSceneMsaaSamples] from the published frame plan; this method
+     * only owns the GL allocation, so the decision stays testable without an EGL context.
      */
-    private fun ensureSceneMsaa(effect: CompiledEffect?, width: Int, height: Int) {
-        if (!hasActiveGlContext()) {
+    private fun ensureSceneMsaa(requested: Int, width: Int, height: Int) {
+        if (requested <= 1) {
             releaseSceneMsaa()
             return
         }
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
-        val requested = if (effect == null) {
-            1
-        } else {
-            val tier = TierPolicy.resolveEffectiveTier(
-                effect = effect,
-                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                governorMaxTextureSize = 1024
-            )
-            MsaaPolicy.resolveSamples(
-                effect,
-                tier.disableMsaa,
-                taaActive = TaaPolicy.isActive(effect, tier.disableTaa)
-            )
-        }
-        if (requested <= 1) {
-            releaseSceneMsaa()
-            return
-        }
 
         val maxSamples = try {
             val out = IntArray(1)
@@ -1386,6 +1435,31 @@ class SingleSceneCompositionSurface(
         } catch (_: Throwable) {
             releaseSceneMsaa()
         }
+    }
+
+    /**
+     * D4/S1-1: the sample count the live `$scene` target must use this frame.
+     *
+     * Resolved from [frameTierConfig] — the plan published by the enclosing [renderFrame] /
+     * [renderFrameMulti] — never by re-resolving the static tier. `TierPolicy.resolveEffectiveTier`
+     * alone cannot see the governor's AA overlays, so re-resolving here would leave the ladder's
+     * `governorDisableMsaa`/`governorDisableTaa` step latched but unapplied on the live path.
+     *
+     * The fallback only runs when no frame plan has been published (direct Pass-1 invocation, e.g.
+     * from a test); it preserves the pre-S1-1 behaviour exactly.
+     */
+    private fun resolveSceneMsaaSamples(effect: CompiledEffect?): Int {
+        if (effect == null) return 1
+        val config = frameTierConfig ?: TierPolicy.resolveEffectiveTier(
+            effect = effect,
+            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
+            governorMaxTextureSize = 1024
+        )
+        return MsaaPolicy.resolveSamples(
+            effect,
+            config.disableMsaa,
+            taaActive = TaaPolicy.isActive(effect, config.disableTaa)
+        )
     }
 
     private fun releaseSceneMsaa() {
@@ -1513,10 +1587,20 @@ class SingleSceneCompositionSurface(
         }
         lastShaderMirrorXUniform = if (shouldMirrorInShader) 1 else 0
 
-        if (!hasActiveGlContext()) return
+        // D4/S1-1: resolve the scene AA decision from the plan published for this frame before the
+        // GL guard. The decision is CPU-side and independent of GL, so making it once here keeps it
+        // observable without an EGL context — this is what proves the ladder's AA step reaches the
+        // live path, which `currentSceneSampleCount` (the *allocated* target) cannot do off-device.
+        val requestedSamples = resolveSceneMsaaSamples(activeEffect)
+        lastResolvedSceneSamples = requestedSamples
+
+        if (!hasActiveGlContext()) {
+            releaseSceneMsaa()
+            return
+        }
         ensureSceneFbo(renderW, renderH)
         ensureCameraCopyFbo(renderW, renderH)
-        ensureSceneMsaa(activeEffect, renderW, renderH)
+        ensureSceneMsaa(requestedSamples, renderW, renderH)
         val sceneDrawFbo = if (msaaSceneFbo != 0) msaaSceneFbo else sceneFbo
 
         // R1.2: render the camera into a sampleable 2D copy first. `$camera` custom-pass reads

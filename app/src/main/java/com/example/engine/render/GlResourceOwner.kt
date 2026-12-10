@@ -45,9 +45,30 @@ class GlResourceOwner {
 
     /**
      * Binds the current thread as the authoritative GL render thread.
+     *
+     * Ownership is **sticky**: an already-bound owner never adopts a different thread. Returning
+     * `false` means the caller is not the GL thread, so it must not perform GL work (and callers
+     * that release resources do fail closed on it). Silently re-binding would move ownership to a
+     * thread without a current context, turning every later teardown into
+     * "call to OpenGL ES API with no current context".
      */
-    fun bindGlThread(threadId: Long = Thread.currentThread().id) {
-        glThreadId = threadId
+    fun bindGlThread(threadId: Long = Thread.currentThread().id): Boolean {
+        val bound = glThreadId
+        if (bound == -1L) {
+            glThreadId = threadId
+            return true
+        }
+        return bound == threadId
+    }
+
+    /**
+     * Non-mutating "am I the GL thread" predicate for *diagnostic* call sites (lifecycle code that
+     * runs on the main thread). [isOnGlThread] increments [crossThreadViolationCount], so using it
+     * as a benign test would pollute the counter that is supposed to reveal real violations.
+     */
+    fun isBoundGlThread(): Boolean {
+        val bound = glThreadId
+        return bound == -1L || Thread.currentThread().id == bound
     }
 
     /**
@@ -280,8 +301,16 @@ class GlResourceOwner {
             }
             trackedPrograms.clear()
         }
+        synchronized(trackedRenderbuffers) {
+            if (glActive) {
+                for (r in trackedRenderbuffers) {
+                    tempArr[0] = r
+                    GLES30.glDeleteRenderbuffers(1, tempArr, 0)
+                }
+            }
+            trackedRenderbuffers.clear()
+        }
         synchronized(trackedFramebuffers) { trackedFramebuffers.clear() }
-        synchronized(trackedRenderbuffers) { trackedRenderbuffers.clear() }
         contextGeneration++
         Log.i(TAG, "Released all tracked OpenGL resources (generation=$contextGeneration)")
     }

@@ -9,6 +9,11 @@ shipped with OIT as a documented, deliberate remainder
 `cameras[].oitLayers`. When no camera opts in, transparency keeps the untouched R0
 `renderOrder` + z sort, so the OIT-off baseline is unchanged by construction.
 
+> **Device correction (2026-12-09):** the first physical-device run failed every peel variant to
+> compile — the injected `uniform vec2 uOitInvViewport;` landed before the shader's own default
+> float precision. It is now `uniform highp vec2`, and OIT fails closed when a peel variant is
+> missing. See [`category8_device_regression_p1.md`](category8_device_regression_p1.md) §1–2.
+
 Focused verification: **7/7** (`Category8R7OitUnitTest`). Full suite: **480/480** (64 + 1 classes).
 
 ---

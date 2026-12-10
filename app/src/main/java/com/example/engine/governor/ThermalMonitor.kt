@@ -7,6 +7,8 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
+import com.example.engine.debug.FrameTraceSections
+import com.example.engine.debug.FrameTracing
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
 
@@ -203,9 +205,15 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
     fun reportThermalStatus(status: Int) {
         val clamped = status.coerceIn(THERMAL_STATUS_NONE, THERMAL_STATUS_SHUTDOWN)
         currentThermalStatus = clamped
+        // Category 9 Phase 0: mark the exact instant the platform changed the device's thermal state.
+        // Transitions are rare, so this costs nothing in steady state and lets a Perfetto capture align
+        // a frame-time change against a thermal event.
+        val trace = FrameTracing.shared
+        trace.begin(FrameTraceSections.THERMAL)
         for (l in listeners) {
             l.onThermalStatusChanged(clamped)
         }
+        trace.end()
     }
 
     /**
@@ -214,7 +222,9 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
      * Only genuine pressure levels latch the flag. `TRIM_MEMORY_UI_HIDDEN` is numerically above
      * `TRIM_MEMORY_RUNNING_LOW` but reports UI visibility, not memory pressure, so it must not
      * demote the session. Android has no "memory recovered" callback, so the flag is released
-     * explicitly through [clearMemoryPressure] at foreground and reset boundaries.
+     * explicitly through [clearMemoryPressure] at the foreground boundary
+     * (`CameraController.onResume`). It is deliberately *not* released by
+     * [PerformanceGovernor.reset], because loading a different Lens does not free RAM.
      */
     fun reportMemoryTrim(level: Int, lowMemory: Boolean = false) {
         lastTrimMemoryLevel = level
@@ -237,7 +247,8 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
 
     /**
      * Clears latched memory pressure and notifies listeners, so a governor holding its own copy
-     * of the flag releases it. Call on foreground/resume and on session reset.
+     * of the flag releases it. Call on foreground/resume — **not** on a Lens/package switch, since
+     * the device's memory situation is unchanged by which Lens is loaded.
      */
     fun clearMemoryPressure() {
         lastTrimMemoryLevel = 0

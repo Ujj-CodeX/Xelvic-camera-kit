@@ -11,9 +11,14 @@ import android.os.SystemClock
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
+import com.example.BuildConfig
 import com.example.engine.capture.CameraInputSurface
 import com.example.engine.capture.CameraSession
 import com.example.engine.capture.FrameClock
+import com.example.engine.debug.AndroidProcessMemoryBackend
+import com.example.engine.debug.GlTimerQueryBackend
+import com.example.engine.debug.MetricAvailability
+import com.example.engine.debug.Phase0Telemetry
 import com.example.engine.debug.LatencyProbe
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
@@ -27,6 +32,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -42,6 +49,9 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "XelvicGlSurfaceView"
+
+        /** Bounded wait for GL cleanup to run before the EGL context is destroyed. */
+        private const val GL_RELEASE_WAIT_MS = 500L
     }
 
     var signalPipeline: SignalPipeline? = null
@@ -117,18 +127,60 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     }
     var activeEffect: CompiledEffect? = null
         set(value) {
+            val previousPackageId = field?.packageId
             field = value
             transparentOverlaySurface.activeEffect = value
             singleSceneSurface.activeEffect = value
             updateCompositionModeForCurrentState()
+            // S3-4: a genuine package change is a session boundary. Without this, back-off counters,
+            // transition reasons and the latched AA/OIT demotions leaked across Lens switches, so
+            // the HUD could describe a session that had already ended and a fresh Lens inherited the
+            // previous one's demoted state.
+            //
+            // Guarded on package identity because CameraScreen assigns this property from an
+            // `AndroidView(update = { ... })` lambda, which re-runs on every recomposition with an
+            // unchanged value — an unguarded reset would restart the governor's dwell window every
+            // frame and freeze it.
+            if (previousPackageId != value?.packageId) {
+                governor.reset(nowMs = FrameClock.elapsedRealtimeNs() / 1_000_000L)
+                // Category 9 Phase 0 LAT: arm at selection, where the user's wait actually begins.
+                phase0Telemetry.activation.markPackageReady(FrameClock.elapsedRealtimeNs())
+            }
         }
     var governor: PerformanceGovernor = PerformanceGovernor(context)
         set(value) {
             field = value
-            field.onMemoryTrimRequested = {
-                renderGraph.textures.trimToFraction(0.5f)
-            }
+            field.onMemoryTrimRequested = { onMemoryPressureTrim() }
         }
+
+    /**
+     * Category 9 Phase 0 instrumentation. Telemetry only: it observes the frame, and nothing it records
+     * feeds a governor decision, so enabling it cannot change rendered output.
+     *
+     * The GPU timer is capability-gated (absent `EXT_disjoint_timer_query` ⇒ permanently
+     * [MetricAvailability.UNAVAILABLE], never a `0 ms` reading), and the engine-owned GPU bytes are the
+     * engine's own model of its allocations — reported as an estimate, not a driver measurement.
+     *
+     * The package id and core count are taken from the running device so the emitted Perfetto config
+     * names the real `atrace_apps` (without which none of the engine's trace sections are captured) and
+     * sizes the ring buffer correctly.
+     *
+     * [isLoggingEnabled] follows `BuildConfig.DEBUG`, so a debug APK emits a report to logcat every 2 s
+     * with no setup — which is what device verification needs — while a release build is silent by
+     * construction. Set [Phase0Telemetry.isLoggingEnabled] to `false` to quiet it at runtime.
+     */
+    val phase0Telemetry: Phase0Telemetry = Phase0Telemetry(
+        gpuTimerBackend = GlTimerQueryBackend(),
+        memoryBackend = AndroidProcessMemoryBackend(context),
+        engineRenderTargetBytes = { renderGraph.rtPool.totalAllocatedBytes },
+        engineTextureBytes = { renderGraph.textures.totalBytes },
+        appPackage = context.packageName ?: "",
+        cpuCores = Runtime.getRuntime().availableProcessors(),
+        isLoggingEnabled = BuildConfig.DEBUG
+    )
+
+    /** Package the LAT probe is currently armed for; a change re-arms it. */
+    private var latArmedPackageId: String? = null
 
     val renderGraph = RenderGraph()
     private val evaluator = SceneEvaluator(maxNodes = 64)
@@ -295,9 +347,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         private set
 
     init {
-        governor.onMemoryTrimRequested = {
-            renderGraph.textures.trimToFraction(0.5f)
-        }
+        governor.onMemoryTrimRequested = { onMemoryPressureTrim() }
         setEGLContextClientVersion(3)
         // Request 8-bit RGBA with 24-bit depth (falling back to 16-bit depth if 24-bit is unavailable)
         setEGLConfigChooser(Depth24Fallback16ConfigChooser { chosenDepth ->
@@ -315,6 +365,26 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         renderMode = RENDERMODE_CONTINUOUSLY
         logRenderModeAtStartup()
         registerChoreographerOnMainThread()
+    }
+
+    /**
+     * Category 9 S2-3: memory-pressure response.
+     *
+     * Trims both GPU allocation classes the renderer owns — the cached texture LRU and the free half
+     * of the render-target pool. Previously only the texture cache was trimmed, so on a genuinely
+     * low-memory device the engine released the cheaper class and kept the more expensive one.
+     *
+     * Note the render-target trim covers [RenderGraph.rtPool] only. The MSAA scene attachments
+     * (`CompositionSurface`), TAA history (`TaaRenderer`) and OIT peel targets (`OitRenderer`) are
+     * owned outside the pool and are released on pause/teardown rather than on memory pressure.
+     * Safe to call from any thread; GL deletion is queued on the resource owner.
+     */
+    private fun onMemoryPressureTrim() {
+        renderGraph.textures.trimToFraction(0.5f)
+        val released = renderGraph.rtPool.trimToFraction(0.5f, renderGraph.resourceOwner)
+        if (released > 0L) {
+            Log.w(TAG, "Memory pressure: released $released bytes of pooled render targets")
+        }
     }
 
     override fun draw(canvas: android.graphics.Canvas) {
@@ -589,14 +659,32 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         if (!transparentOverlaySurface.isPaused) {
             onPause()
         }
+        val latch = CountDownLatch(1)
         val releaseTask = Runnable {
-            transparentOverlaySurface.onStop()
-            singleSceneSurface.onStop()
+            try {
+                transparentOverlaySurface.onStop()
+                singleSceneSurface.onStop()
+            } finally {
+                latch.countDown()
+            }
         }
-        glReleaseQueuedBeforeSuperOnPauseCount++
-        queueEvent(releaseTask)
-        if (renderGraph.resourceOwner.isOnGlThread()) {
+        if (renderGraph.resourceOwner.isBoundGlThread()) {
             releaseTask.run()
+        } else {
+            glReleaseQueuedBeforeSuperOnPauseCount++
+            queueEvent(releaseTask)
+            // GL thread ownership is not the same guarantee as a current EGL context:
+            // `super.onPause()` (GLSurfaceView.onPause) destroys the EGL surface/context on the GL
+            // thread, and a task still queued at that point runs afterwards with no current context
+            // — the source of "call to OpenGL ES API with no current context". Waiting here leaves
+            // the pause request unset until cleanup has run against the live context. The wait is
+            // bounded so a wedged GL thread cannot block the main thread; on timeout the release
+            // paths still fail closed through `GlContextGuard`.
+            try {
+                latch.await(GL_RELEASE_WAIT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
         isGlThreadStopped = true
         super.onPause()
@@ -716,6 +804,10 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         applyRenderThreadPriorityOnGlThread()
         val drawStartNano = System.nanoTime()
         val nowElapsedNs = FrameClock.elapsedRealtimeNs()
+
+        // Category 9 Phase 0: open the frame's trace section and GPU timer. Telemetry only — nothing
+        // recorded here is read by the governor, so this cannot change rendering output.
+        phase0Telemetry.onFrameStart(nowElapsedNs)
 
         // Compute frame-to-frame interval from Choreographer vsync timestamp (normalized by GL frames
         // drawn since the last vsync so a delayed Main-Thread Choreographer callback never double-counts
@@ -893,6 +985,41 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             conversionMs = convMs,
             inferenceMs = infMs
         )
+
+        // Category 9 Phase 0: close the frame. `cpuFrameMs` is the measured CPU frame-processing time
+        // (the reference's FPT) — the whole onDrawFrame CPU span, not just command submission — and is
+        // recorded separately from `drawCpuDurationMs`, which the governor keeps as a debug-only stat.
+        val cpuFrameMs = (System.nanoTime() - drawStartNano) / 1_000_000f
+        recordActivationProgress(nowElapsedNs)
+        phase0Telemetry.onFrameEnd(
+            frameIntervalMs = frameIntervalMs,
+            cpuFrameMs = cpuFrameMs,
+            vsyncTimestampNs = latestChoreographerFrameTimeNs,
+            thermalStatus = governor.thermalStatus,
+            memoryPressured = governor.thermalMonitor.isMemoryPressured,
+            nowNs = nowElapsedNs
+        )
+    }
+
+    /**
+     * Category 9 Phase 0 LAT probe.
+     *
+     * The probe is **armed in the [activeEffect] setter**, at the instant the Lens is selected — that is
+     * the moment the user perceives, and it happens on the main thread potentially several frames before
+     * anything renders. This method only closes it, at the end of the first frame submitted after that.
+     *
+     * The previous implementation armed here, at frame end, gated on the preloader's readiness stages.
+     * That could never yield a value: readiness is only observable at the end of a frame, and the first
+     * presented frame was then the same frame — so the probe either closed at ≈0 ms or, when the stage
+     * gate never matched, never closed at all. On device 2 it reported `n/a` for all 61 reports across
+     * five Lens switches, and nothing in the output distinguished "not armed" from "not supported".
+     *
+     * [LIMITATION] The end point is the end of `onDrawFrame`, where `GLSurfaceView` submits the buffer;
+     * the real present follows up to one display period later. LAT is accurate to ~±1 vsync and is
+     * measured on this device — the reference's 650 ms threshold transfers, its published figure does not.
+     */
+    private fun recordActivationProgress(nowElapsedNs: Long) {
+        phase0Telemetry.activation.markFramePresented(nowElapsedNs)
     }
 
     /**
@@ -1018,13 +1145,25 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
 
     fun release() {
         unregisterChoreographerOnMainThread()
+        val latch = CountDownLatch(1)
         val task = Runnable {
-            transparentOverlaySurface.release()
-            singleSceneSurface.release()
+            try {
+                transparentOverlaySurface.release()
+                singleSceneSurface.release()
+            } finally {
+                latch.countDown()
+            }
         }
-        queueEvent(task)
-        if (renderGraph.resourceOwner.isOnGlThread()) {
+        if (renderGraph.resourceOwner.isBoundGlThread()) {
             task.run()
+        } else {
+            queueEvent(task)
+            // Same ordering rule as `onStop`: release while the EGL context is still current.
+            try {
+                latch.await(GL_RELEASE_WAIT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 }

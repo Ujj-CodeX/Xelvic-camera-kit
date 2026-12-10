@@ -1,0 +1,201 @@
+package com.example.engine.debug
+
+/**
+ * Category 9 Phase 0 — evidence-based bottleneck attribution.
+ *
+ * The reference's central diagnostic question is whether a frame is CPU-bound, GPU-bound,
+ * display-capped or thermally limited, because each has a different remedy. Before Phase 0 the engine
+ * could not answer it: the governor saw one blended frame interval, and there was no GPU time, no
+ * present attribution and no CADENCE to compare against.
+ *
+ * Every verdict carries the evidence that produced it, and a verdict is only reached when the signal it
+ * depends on is actually available — otherwise the answer is [Bottleneck.UNKNOWN] with the missing
+ * signal named. A confident-looking guess is worse than an admitted unknown here, because it would
+ * send someone optimising the wrong subsystem.
+ *
+ * [Bottleneck.DISPLAY_CAPPED] is the case the reference highlights and the engine previously could not
+ * detect at all: a healthy workload whose frame interval sits at the panel period. It is *not* a
+ * performance problem — no amount of optimisation moves it — and the Phase-0 governor still cannot
+ * distinguish it, which is exactly why turning this into a policy input is Phase 1+ work.
+ *
+ * Reusable [AttributionInputs] means attribution itself allocates nothing; the description string is
+ * regenerated only when the verdict changes.
+ */
+class BottleneckAttributor {
+
+    var current: Bottleneck = Bottleneck.UNKNOWN
+        private set
+
+    /** Human-readable justification for [current]; regenerated only on a verdict change. */
+    var evidence: String = "insufficient data"
+        private set
+
+    private var cachedBottleneck: Bottleneck? = null
+
+    fun attribute(input: AttributionInputs): Bottleneck {
+        val verdict = classify(input)
+        current = verdict
+        if (cachedBottleneck != verdict) {
+            cachedBottleneck = verdict
+            evidence = describe(verdict, input)
+        }
+        return verdict
+    }
+
+    private fun classify(input: AttributionInputs): Bottleneck {
+        val frame = input.frameIntervalMs
+        if (!frame.isFinite() || frame <= 0f) return Bottleneck.UNKNOWN
+
+        val cadence = input.cadenceMs
+        val hasCadence = cadence.isFinite() && cadence > 0f
+        // "Met the display's own period" — with a small tolerance for ordinary jitter.
+        val healthyCeiling = if (hasCadence) cadence * CADENCE_TOLERANCE else FALLBACK_HEALTHY_MS
+
+        if (frame <= healthyCeiling) {
+            // The frame kept up with the panel. That is not automatically *healthy*: if the panel's own
+            // period is long, the achievable rate is capped by the display no matter how light the
+            // workload is — the exact case the reference highlights (≈33 ms on a 30 Hz device reads as
+            // "slow" while nothing the engine does is at fault). Distinguished so nobody optimises it.
+            return if (hasCadence && cadence >= LOW_CADENCE_MS) {
+                Bottleneck.DISPLAY_CAPPED
+            } else {
+                Bottleneck.HEALTHY
+            }
+        }
+
+        if (input.thermalStatus >= THERMAL_STATUS_MODERATE) return Bottleneck.THERMALLY_THROTTLED
+        if (input.isMemoryPressured || input.isUnderReclaim) return Bottleneck.MEMORY_RECLAIM
+
+        val gpu = input.gpuMs
+        if (gpu.isFinite() && gpu > GPU_BOUND_MS) return Bottleneck.GPU_BOUND
+
+        val cpu = input.cpuDrawMs
+        if (cpu.isFinite() && cpu > frame * CPU_SHARE) return Bottleneck.CPU_BOUND
+
+        val encoder = input.encoderDrainMs
+        if (encoder.isFinite() && encoder > frame * ENCODER_SHARE) return Bottleneck.ENCODER_BOUND
+
+        val age = input.trackerAgeMs
+        if (age.isFinite() && age > TRACKER_AGE_MS) return Bottleneck.TRACKER_WAIT
+
+        // Frame is slow, but the signals that would say *why* were not measured. Say so rather than
+        // guessing — a confident misdiagnosis sends someone optimising the wrong subsystem.
+        return Bottleneck.UNKNOWN
+    }
+
+    private fun describe(verdict: Bottleneck, input: AttributionInputs): String = when (verdict) {
+        Bottleneck.HEALTHY ->
+            "frame ${fmt(input.frameIntervalMs)}ms within cadence ${fmt(input.cadenceMs)}ms"
+
+        Bottleneck.THERMALLY_THROTTLED ->
+            "thermal status ${input.thermalStatus} >= MODERATE while frame ${fmt(input.frameIntervalMs)}ms"
+
+        Bottleneck.MEMORY_RECLAIM -> buildString(64) {
+            append("memory pressure=").append(input.isMemoryPressured)
+            // Distinguish "measured, no reclaim" from "reclaim was never measurable". On device 2 the
+            // page-scan counters are UNAVAILABLE, and the old text printed `reclaim=false`, which reads
+            // as a measurement the platform never made.
+            append(", reclaim=")
+            when (input.reclaimAvailability) {
+                MetricAvailability.MEASURED -> append(input.isUnderReclaim)
+                else -> append(input.reclaimAvailability.name)
+            }
+        }
+
+        Bottleneck.GPU_BOUND ->
+            "gpu ${fmt(input.gpuMs)}ms > ${GPU_BOUND_MS.toInt()}ms (reference GPU-bound threshold)"
+
+        Bottleneck.CPU_BOUND ->
+            "cpuDraw ${fmt(input.cpuDrawMs)}ms > ${(CPU_SHARE * 100).toInt()}% of frame ${fmt(input.frameIntervalMs)}ms"
+
+        Bottleneck.ENCODER_BOUND ->
+            "encoderDrain ${fmt(input.encoderDrainMs)}ms > ${(ENCODER_SHARE * 100).toInt()}% of frame ${fmt(input.frameIntervalMs)}ms"
+
+        Bottleneck.TRACKER_WAIT ->
+            "tracker age ${fmt(input.trackerAgeMs)}ms > ${TRACKER_AGE_MS.toInt()}ms"
+
+        Bottleneck.DISPLAY_CAPPED ->
+            "frame ${fmt(input.frameIntervalMs)}ms at panel cadence ${fmt(input.cadenceMs)}ms with no engine cost accounting for it"
+
+        Bottleneck.UNKNOWN -> buildString(96) {
+            append("frame ").append(fmt(input.frameIntervalMs)).append("ms; ")
+            if (!input.gpuMs.isFinite()) append("gpuTime=UNAVAILABLE ")
+            if (!input.cadenceMs.isFinite()) append("cadence=UNAVAILABLE ")
+            if (!input.encoderDrainMs.isFinite()) append("encoderDrain=UNAVAILABLE")
+        }.trim()
+    }
+
+    private fun fmt(value: Float): String =
+        if (value.isFinite()) String.format(java.util.Locale.US, "%.1f", value) else "n/a"
+
+    fun reset() {
+        current = Bottleneck.UNKNOWN
+        evidence = "insufficient data"
+        cachedBottleneck = null
+    }
+
+    private companion object {
+        /** `ThermalMonitor.THERMAL_STATUS_MODERATE`; duplicated so this stays policy-independent. */
+        const val THERMAL_STATUS_MODERATE = 2
+
+        /** The reference's GPU-bound signature: GPU completion itself exceeds 25 ms. */
+        const val GPU_BOUND_MS = 25f
+
+        /** Frame is "at cadence" within this multiple of the estimated panel period. */
+        const val CADENCE_TOLERANCE = 1.25f
+
+        /**
+         * A panel period at or above this reads as a *limit*, not as a healthy frame: ≈40 Hz. Below it
+         * the frame is simply fast; at or above it, the achievable rate is capped by the display.
+         */
+        const val LOW_CADENCE_MS = 25f
+
+        /** Fallback health ceiling when the cadence is not yet known. */
+        const val FALLBACK_HEALTHY_MS = 20f
+
+        const val CPU_SHARE = 0.7f
+        const val ENCODER_SHARE = 0.5f
+        const val TRACKER_AGE_MS = 120f
+    }
+}
+
+enum class Bottleneck {
+    HEALTHY,
+    CPU_BOUND,
+    GPU_BOUND,
+    DISPLAY_CAPPED,
+    THERMALLY_THROTTLED,
+    MEMORY_RECLAIM,
+    ENCODER_BOUND,
+    TRACKER_WAIT,
+    UNKNOWN
+}
+
+/** Reusable input holder so per-frame attribution allocates nothing. */
+class AttributionInputs {
+    var frameIntervalMs: Float = Float.NaN
+    var cpuDrawMs: Float = Float.NaN
+    var gpuMs: Float = Float.NaN
+    var cadenceMs: Float = Float.NaN
+    var thermalStatus: Int = 0
+    var isMemoryPressured: Boolean = false
+
+    /** Whether `/proc/vmstat` reclaim counters were readable — never assume `false` means "measured". */
+    var reclaimAvailability: MetricAvailability = MetricAvailability.UNAVAILABLE
+    var isUnderReclaim: Boolean = false
+    var encoderDrainMs: Float = Float.NaN
+    var trackerAgeMs: Float = Float.NaN
+
+    fun reset() {
+        frameIntervalMs = Float.NaN
+        cpuDrawMs = Float.NaN
+        gpuMs = Float.NaN
+        cadenceMs = Float.NaN
+        thermalStatus = 0
+        isMemoryPressured = false
+        reclaimAvailability = MetricAvailability.UNAVAILABLE
+        isUnderReclaim = false
+        encoderDrainMs = Float.NaN
+        trackerAgeMs = Float.NaN
+    }
+}

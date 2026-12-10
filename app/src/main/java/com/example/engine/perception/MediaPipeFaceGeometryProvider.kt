@@ -13,6 +13,8 @@ import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.example.engine.capture.AnalysisFrame
 import com.example.engine.capture.FrameClock
+import com.example.engine.debug.FrameTraceSections
+import com.example.engine.debug.FrameTracing
 import com.example.engine.flow.DenseFlowPipeline
 import com.example.engine.flow.FlowRoi
 import com.example.engine.governor.PerformanceGovernor
@@ -2957,6 +2959,14 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
             lastScaledWidth = dstW
             lastScaledHeight = dstH
 
+            // Category 9 Phase 0: the synchronous YUV→scaled-bitmap conversion. This is the one
+            // perception stage that runs start-to-finish on a single thread, so it is the one that can
+            // be a real Trace section. Face inference is dispatched asynchronously and completes on a
+            // different thread, so it is deliberately NOT bracketed here: `android.os.Trace` sections
+            // are thread-local and a section spanning the hand-off would render as a broken span in
+            // Perfetto. Inference cost is carried as a measured number (`inferenceMs`) instead.
+            val trace = FrameTracing.shared
+            trace.begin(FrameTraceSections.YUV_CONVERT)
             val resultBitmap = if (conversionMode == ConversionMode.FAST) {
                 convertAndTransformFastIntoSlot(
                     imageProxy = imageProxy,
@@ -2982,6 +2992,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                     slot = slot
                 )
             }
+            trace.end()
 
             lastUnpackMs = slot.lastUnpackMs
             lastYuvToRgbMs = slot.lastYuvToRgbMs
@@ -2989,6 +3000,9 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
             lastRotateScaleMs = slot.lastRotateScaleMs
             resultBitmap
         } catch (t: Throwable) {
+            // Phase 0: close the conversion section when the throw happened after it opened. The
+            // thread-local depth guard makes this a no-op when the throw preceded the `begin`.
+            FrameTracing.shared.end()
             Log.e(TAG, "Throwable converting ImageProxy in slot ${slot.index}: ${t.message}", t)
             slot.lastConversionSucceeded = false
             null

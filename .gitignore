@@ -18,3 +18,9 @@ local.properties
 debug.keystore
 
 docs/research.zip
+# Device captures (tools/capture_device_evidence.py) — traces are ~90 MB each.
+device_evidence/
+
+*.pftrace
+/device_2_test/
+/device_evidence/

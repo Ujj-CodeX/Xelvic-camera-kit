@@ -230,6 +230,63 @@ class RtPool {
         tempPool.clear()
     }
 
+    /**
+     * Drops every pooled handle **without** issuing GL calls.
+     *
+     * Used after an EGL context loss: the names belong to the destroyed context. Deleting them
+     * against the new context is invalid and can destroy unrelated live objects whose names have
+     * been reused. The memory is already gone with the old context.
+     */
+    fun discardAllReferences() {
+        namedTargets.clear()
+        tempPool.clear()
+    }
+
+    /**
+     * Category 9 S2-3: memory-pressure trim. Releases **free** (not in-use) temporary targets until
+     * the pool retains at most [targetFraction] of its current temporary byte budget, mirroring
+     * [TextureCache.trimToFraction].
+     *
+     * Only the temporary pool is trimmed. Named targets hold this frame's live render targets — the
+     * `$scene` target, declared `$rt:*` chains and `$mask:*` region masks — and releasing them
+     * mid-session would break the pass graph, not relieve pressure. They are re-acquired on demand
+     * by [acquireNamed] and are reclaimed by [releaseAll] at teardown.
+     *
+     * Safe to call from any thread: deletion is queued on [GlResourceOwner].
+     *
+     * @return the number of bytes released.
+     */
+    fun trimToFraction(targetFraction: Float = 0.5f, resourceOwner: GlResourceOwner? = null): Long {
+        val fraction = targetFraction.coerceIn(0f, 1f)
+        var totalTempBytes = 0L
+        for (t in tempPool) {
+            totalTempBytes += t.byteSize
+        }
+        var targetBytes = (totalTempBytes * fraction).toLong()
+        var released = 0L
+        val iterator = tempPool.iterator()
+        while (iterator.hasNext()) {
+            val candidate = iterator.next()
+            // Never release a target still leased by the frame in flight.
+            if (candidate.inUse) continue
+            if (totalTempBytes - released <= targetBytes) break
+            iterator.remove()
+            released += candidate.byteSize
+            deleteTargetGlResources(candidate, resourceOwner)
+        }
+        return released
+    }
+
+    /** Bytes held by temporary targets currently free for reuse. */
+    val freeTempBytes: Long
+        get() {
+            var sum = 0L
+            for (t in tempPool) {
+                if (!t.inUse) sum += t.byteSize
+            }
+            return sum
+        }
+
     private fun normalizeTargetName(name: String): String {
         val trimmed = name.trim()
         return if (trimmed.startsWith("$")) trimmed else "\$rt:$trimmed"
@@ -442,7 +499,7 @@ class RtPool {
                     }
                 }
             }
-            if (resourceOwner.isOnGlThread()) {
+            if (resourceOwner.isBoundGlThread()) {
                 resourceOwner.drainPendingDeletions()
             }
         } else if (hasActiveGlContext()) {

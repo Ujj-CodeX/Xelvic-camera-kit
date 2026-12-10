@@ -22,7 +22,14 @@ object TierPolicy {
         val paramOverrides: Map<String, Float> = emptyMap(),
         val disableMsaa: Boolean = false,
         /** R5: disables TAA before MSAA/visual demotion. */
-        val disableTaa: Boolean = false
+        val disableTaa: Boolean = false,
+        /**
+         * Category 9 S3-1: disables the opt-in four-layer OIT peel, falling back to the sorted
+         * transparent pass. Set only by the governor overlay ([PerformanceGovernor.governorDisableOit]);
+         * unlike MSAA/TAA there is no package-level `tiers[].disableOit` field, because OIT is
+         * declared on the camera (`cameras[].oitLayers`) rather than the tier.
+         */
+        val disableOit: Boolean = false
     )
 
     private val TIER_ORDER = listOf(
