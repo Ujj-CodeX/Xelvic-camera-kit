@@ -64,6 +64,15 @@ class Phase0Telemetry(
     val pacing = FramePacingMonitor()
 
     private val cpuFrameStats = RollingStats(cpuCapacity)
+
+    /**
+     * Back-buffer acquisition wait, excluded from [cpuFrameMsP50]. This is a display-pipeline cost,
+     * not engine work — on the reference device it is the frame's largest single component.
+     */
+    private val bufferAcquireStats = RollingStats(cpuCapacity)
+
+    /** Synchronous still-photo readback (glFinish), excluded from [cpuFrameMsP50]. Rare. */
+    private val snapshotReadbackStats = RollingStats(cpuCapacity)
     private val attributionInputs = AttributionInputs()
 
     /** Measured CPU frame-processing time (FPT) for the most recent frame, in ms. */
@@ -95,6 +104,9 @@ class Phase0Telemetry(
         memoryPressured: Boolean,
         encoderDrainMs: Float = Float.NaN,
         trackerAgeMs: Float = Float.NaN,
+        // Appended rather than inserted: existing positional call sites must keep binding.
+        bufferAcquireMs: Float = Float.NaN,
+        snapshotReadbackMs: Float = Float.NaN,
         nowNs: Long = clock()
     ) {
         frameCount++
@@ -102,6 +114,12 @@ class Phase0Telemetry(
         if (cpuFrameMs.isFinite()) {
             lastCpuFrameMs = cpuFrameMs
             cpuFrameStats.add(cpuFrameMs)
+        }
+        if (bufferAcquireMs.isFinite()) bufferAcquireStats.add(bufferAcquireMs)
+        // Recorded only when a snapshot actually happened: this is a rare blocking event, and folding
+        // its zeros into the window would report a p50 that describes nothing.
+        if (snapshotReadbackMs.isFinite() && snapshotReadbackMs > 0f) {
+            snapshotReadbackStats.add(snapshotReadbackMs)
         }
         pacing.recordFrame(frameIntervalMs, vsyncTimestampNs)
         gpu.endFrame()
@@ -168,11 +186,23 @@ class Phase0Telemetry(
     fun cpuFrameMsP95(): Float = cpuFrameStats.p95()
 
     /**
+     * Back-buffer acquisition percentiles. Measured because it is the device's actual bottleneck, and
+     * excluded from [cpuFrameMsP50] because it is a display-pipeline cost rather than CPU work.
+     */
+    fun bufferAcquireMsP50(): Float = bufferAcquireStats.p50()
+    fun bufferAcquireMsP95(): Float = bufferAcquireStats.p95()
+
+    /** Still-photo readback percentiles. Rare; excluded from [cpuFrameMsP50]. */
+    fun snapshotReadbackMsP95(): Float = snapshotReadbackStats.p95()
+
+    /**
      * Per-metric availability, so a reader can tell a measured figure from a modelled one and from a
      * capability this device does not have.
      */
     fun availabilityReport(): List<Pair<String, MetricAvailability>> = listOf(
         "cpuFrameMs" to if (cpuFrameStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
+        "bufferAcquireMs" to if (bufferAcquireStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
+        "snapshotReadbackMs" to if (snapshotReadbackStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
         "gpuFrameMs" to gpu.availability,
         "displayCadence" to pacing.cadenceAvailability,
         "latMs" to activation.availability,
@@ -182,26 +212,53 @@ class Phase0Telemetry(
         "pendingBufferOscillation" to pacing.pendingBufferOscillationAvailability
     )
 
+    /**
+     * A metric whose availability is `UNAVAILABLE` has no value — it is not a zero, and it is not a
+     * `false`. Printing one anyway is how a reader mistakes "could not be read" for "measured nothing":
+     * on the reference device this telemetry reported `pgscanKswapdDelta=0` while `/proc/vmstat` had
+     * never been readable, and the bottleneck attributor simultaneously emitted `MEMORY_RECLAIM` with
+     * `reclaim=false` on the strength of it.
+     */
+    private fun measured(availability: MetricAvailability?, value: String): String =
+        if (availability == null || availability == MetricAvailability.UNAVAILABLE) "n/a" else value
+
     /** Single-line-per-metric report. Allocates; intended for a HUD/CSV boundary, not the frame loop. */
     fun report(): String = buildString(1024) {
+        val availability = availabilityReport().toMap()
         appendLine("Phase 0 telemetry (monotonic FrameClock domain)")
-        for ((name, availability) in availabilityReport()) {
-            appendLine("  availability $name = ${availability.name}")
+        for ((name, state) in availabilityReport()) {
+            appendLine("  availability $name = ${state.name}")
         }
         appendLine("  frames=${frameCount} traceSections=${tracing.sectionsEmitted}")
-        appendLine("  cpuFrameMs p50=${fmt(cpuFrameMsP50())} p95=${fmt(cpuFrameMsP95())}")
-        appendLine("  gpuFrameMs p50=${fmt(gpu.gpuFrameMsP50())} p95=${fmt(gpu.gpuFrameMsP95())} samples=${gpu.sampleCount} disjointDiscards=${gpu.disjointDiscardCount}")
+        appendLine("  cpuFrameMs p50=${measured(availability["cpuFrameMs"], fmt(cpuFrameMsP50()))} p95=${measured(availability["cpuFrameMs"], fmt(cpuFrameMsP95()))}")
+        appendLine("  bufferAcquireMs p50=${measured(availability["bufferAcquireMs"], fmt(bufferAcquireMsP50()))} p95=${measured(availability["bufferAcquireMs"], fmt(bufferAcquireMsP95()))} snapshotReadbackMs p95=${measured(availability["snapshotReadbackMs"], fmt(snapshotReadbackMsP95()))} (both excluded from cpuFrameMs)")
+        appendLine("  gpuFrameMs p50=${measured(availability["gpuFrameMs"], fmt(gpu.gpuFrameMsP50()))} p95=${measured(availability["gpuFrameMs"], fmt(gpu.gpuFrameMsP95()))} samples=${gpu.sampleCount} disjointDiscards=${gpu.disjointDiscardCount}")
         appendLine("  frameIntervalMs p50=${fmt(pacing.frameIntervalP50())} p95=${fmt(pacing.frameIntervalP95())} p99=${fmt(pacing.frameIntervalP99())}")
-        appendLine("  displayHz=${fmt(pacing.displayHz)} cadenceMs=${fmt(pacing.cadenceMs)} missedVsyncRatio=${fmt(pacing.missedVsyncRatio)}")
-        appendLine("  latMs=${fmt(activation.activationMs)} budgetMs=${activation.budgetMs} withinBudget=${activation.isWithinBudget}")
-        appendLine("  residentRamMb=${fmt(memory.residentRamMb)} javaHeapMb=${fmt(memory.javaHeapBytes / 1048576.0f)} nativeHeapMb=${fmt(memory.nativeHeapBytes / 1048576.0f)}")
-        appendLine("  engineOwnedGpuBytes=${memory.engineOwnedGpuBytes}")
-        appendLine("  pgscanKswapdDelta=${memory.pgscanKswapdDelta} pgscanDirectDelta=${memory.pgscanDirectDelta} underReclaim=${memory.isUnderMemoryReclaim}")
+        appendLine("  displayHz=${measured(availability["displayCadence"], fmt(pacing.displayHz))} cadenceMs=${measured(availability["displayCadence"], fmt(pacing.cadenceMs))} missedVsyncRatio=${measured(availability["displayCadence"], fmt(pacing.missedVsyncRatio))}")
+        // The probe's own state is printed alongside LAT. An absent activation time must say *why* it is
+        // absent: "never armed" (a wiring gap) and "armed but no frame presented" (an ordering gap) have
+        // different owners, and an opaque n/a cannot tell them apart.
+        appendLine(
+            "  latMs=${fmt(activation.activationMs)} budgetMs=${activation.budgetMs} " +
+                "withinBudget=${measured(availability["latMs"], activation.isWithinBudget.toString())} " +
+                "state=${activation.state.name}"
+        )
+        appendLine("  residentRamMb=${measured(availability["residentRamMb"], fmt(memory.residentRamMb))} javaHeapMb=${measured(availability["residentRamMb"], fmt(memory.javaHeapBytes / 1048576.0f))} nativeHeapMb=${measured(availability["residentRamMb"], fmt(memory.nativeHeapBytes / 1048576.0f))}")
+        // Reported as two components as well as a sum: a total that moves cannot say which pool moved,
+        // and the render-target pool and the texture cache have different owners and different trim paths.
+        appendLine(
+            "  engineOwnedGpuBytes=${measured(availability["engineOwnedGpuBytes"], memory.engineOwnedGpuBytes.toString())} " +
+                "rtPoolBytes=${measured(availability["engineOwnedGpuBytes"], memory.rtPoolBytes.toString())} " +
+                "textureCacheBytes=${measured(availability["engineOwnedGpuBytes"], memory.textureCacheBytes.toString())}"
+        )
+        appendLine("  pgscanKswapdDelta=${measured(availability["pageScanReclaim"], memory.pgscanKswapdDelta.toString())} pgscanDirectDelta=${measured(availability["pageScanReclaim"], memory.pgscanDirectDelta.toString())} underReclaim=${measured(availability["pageScanReclaim"], memory.isUnderMemoryReclaim.toString())}")
         appendLine("  bottleneck=${attributor.current.name} evidence=${attributor.evidence}")
     }
 
     fun resetSession() {
         cpuFrameStats.reset()
+        bufferAcquireStats.reset()
+        snapshotReadbackStats.reset()
         memory.reset()
         pacing.reset()
         activation.reset()

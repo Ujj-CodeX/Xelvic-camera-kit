@@ -369,6 +369,39 @@ class Category9Phase0InstrumentationUnitTest {
     }
 
     /**
+     * W8/C11-adjacent: `atrace_categories` is a *repeated* field — each category must be its own
+     * occurrence. Concatenating them onto one line (`"sched" "freq" ...`) is not a valid
+     * repeated-field encoding; it parses into a single nonsensical category name, so the capture
+     * records nothing the engine asked for and nothing fails. This asserts the format itself, which
+     * the "file matches the generator" test cannot: that one would happily bless a generator emitting
+     * the broken form, as it did until now.
+     */
+    @Test
+    fun perfettoConfigEmitsEachCategoryAsItsOwnRepeatedField() {
+        val config = PerfettoConfig.build(cpuCores = 8, appPackage = HOST_PACKAGE)
+        for (category in PerfettoConfig.ALL_CATEGORIES) {
+            assertTrue(
+                "category '$category' must be its own atrace_categories occurrence",
+                config.contains("atrace_categories: \"$category\"\n")
+            )
+        }
+        assertTrue(
+            "W9: without SurfaceFlinger's own slices the trace shows the app waiting in dequeueBuffer " +
+                "but not what SurfaceFlinger was doing with the buffers",
+            config.contains("atrace_categories: \"surfaceflinger\"\n")
+        )
+        assertFalse(
+            "the space-concatenated form is not a valid repeated-field encoding",
+            config.contains("atrace_categories: \"sched\" \"freq\"")
+        )
+        assertTrue(
+            "write_into_file without a flush period is reported by Perfetto as a config error and " +
+                "loses the trace if the session aborts",
+            config.contains("flush_period_ms:")
+        )
+    }
+
+    /**
      * `tools/perfetto_phase0.cfg` is the artefact an engineer pushes to a device. It must be exactly what
      * the generator produces, or a capture would be configured from a file that no longer matches the
      * code that documents it. Regenerate the file rather than editing it when the generator changes.
@@ -490,7 +523,13 @@ class Category9Phase0InstrumentationUnitTest {
         )
         assertEquals(
             Bottleneck.MEMORY_RECLAIM,
-            classify { frameIntervalMs = 40f; cadenceMs = 16.6f; isUnderReclaim = true }
+            classify {
+                frameIntervalMs = 40f; cadenceMs = 16.6f
+                // A reclaim verdict now requires the counters to have actually been read: the flag
+                // alone is not a measurement.
+                isUnderReclaim = true
+                reclaimAvailability = MetricAvailability.MEASURED
+            }
         )
         assertEquals(
             Bottleneck.ENCODER_BOUND,
@@ -519,6 +558,79 @@ class Category9Phase0InstrumentationUnitTest {
 
         input.frameIntervalMs = Float.NaN
         assertEquals(Bottleneck.UNKNOWN, attributor.attribute(input))
+    }
+
+    /**
+     * W5/C3: a latched pressure flag is a *condition*; only a measured page-scan reclaim is a *cause*.
+     * On device 2 the counters were UNAVAILABLE and the single old verdict asserted `MEMORY_RECLAIM`
+     * while its own evidence line said `reclaim=false` — a claim the platform never made.
+     */
+    @Test
+    fun latchedPressureIsNotReportedAsReclaim() {
+        // A fresh attributor per scenario: evidence is regenerated only when the verdict changes, so
+        // reusing one across two MEMORY_PRESSURE cases would read the first case's cached text.
+        fun attribute(block: AttributionInputs.() -> Unit): BottleneckAttributor {
+            val attributor = BottleneckAttributor()
+            val input = AttributionInputs()
+            input.frameIntervalMs = 40f
+            input.cadenceMs = 16.6f
+            input.block()
+            attributor.attribute(input)
+            return attributor
+        }
+
+        // Pressure latched, counters never readable — the exact device-2 shape.
+        val unreadable = attribute {
+            isMemoryPressured = true
+            reclaimAvailability = MetricAvailability.UNAVAILABLE
+        }
+        assertEquals(Bottleneck.MEMORY_PRESSURE, unreadable.current)
+        assertTrue(
+            "the evidence must name the condition that actually fired",
+            unreadable.evidence.contains("memory pressure latched")
+        )
+        assertTrue(unreadable.evidence.contains("reclaim=UNAVAILABLE"))
+        assertFalse(
+            "an unmeasured reclaim must never be asserted as false",
+            unreadable.evidence.contains("reclaim=false")
+        )
+
+        // Counters readable, no reclaim in progress: still a condition, now explicitly "none measured".
+        val noneMeasured = attribute {
+            isMemoryPressured = true
+            reclaimAvailability = MetricAvailability.MEASURED
+            isUnderReclaim = false
+        }
+        assertEquals(Bottleneck.MEMORY_PRESSURE, noneMeasured.current)
+        assertTrue(noneMeasured.evidence.contains("reclaim=none measured"))
+
+        // A measured reclaim is the only thing that earns the cause verdict.
+        val measured = attribute {
+            isMemoryPressured = true
+            reclaimAvailability = MetricAvailability.MEASURED
+            isUnderReclaim = true
+        }
+        assertEquals(Bottleneck.MEMORY_RECLAIM, measured.current)
+        assertTrue(measured.evidence.contains("page-scan reclaim active"))
+        assertFalse(measured.evidence.contains("reclaim=false"))
+    }
+
+    /**
+     * A reclaim flag with unreadable counters is not evidence of anything: the counters are what make
+     * it a measurement, so the verdict must degrade to the condition rather than the cause.
+     */
+    @Test
+    fun reclaimFlagIsIgnoredWhenTheCountersWereNeverReadable() {
+        val attributor = BottleneckAttributor()
+        val input = AttributionInputs()
+        input.frameIntervalMs = 40f
+        input.cadenceMs = 16.6f
+        input.isMemoryPressured = true
+        input.isUnderReclaim = true
+        input.reclaimAvailability = MetricAvailability.UNAVAILABLE
+
+        assertEquals(Bottleneck.MEMORY_PRESSURE, attributor.attribute(input))
+        assertFalse(attributor.evidence.contains("reclaim=false"))
     }
 
     @Test
@@ -604,6 +716,177 @@ class Category9Phase0InstrumentationUnitTest {
             MetricAvailability.UNAVAILABLE,
             hub.availabilityReport().toMap()["cpuFrameMs"]
         )
+    }
+
+    /**
+     * W2/C2: the back-buffer acquisition wait is a display-pipeline cost, not CPU work. It must be
+     * reported in its own right and must NOT appear inside `cpuFrameMs`. On the reference device this
+     * is the difference between a 4 ms CPU figure and a 13.6 ms one — and the contaminated figure was
+     * what the bottleneck attributor compared against the frame interval.
+     */
+    @Test
+    fun bufferAcquireTimeIsReportedSeparatelyAndNotFoldedIntoTheCpuFigure() {
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+        repeat(40) { i ->
+            hub.onFrameStart(0L)
+            hub.onFrameEnd(
+                frameIntervalMs = 16.6f,
+                cpuFrameMs = 4.0f,
+                vsyncTimestampNs = 0L,
+                thermalStatus = 0,
+                memoryPressured = false,
+                bufferAcquireMs = 9.6f,
+                nowNs = i * 100_000_000L
+            )
+        }
+
+        val availability = hub.availabilityReport().toMap()
+        assertEquals(MetricAvailability.MEASURED, availability["cpuFrameMs"])
+        assertEquals(MetricAvailability.MEASURED, availability["bufferAcquireMs"])
+        assertEquals(4.0f, hub.cpuFrameMsP95(), 0.01f)
+        assertEquals(9.6f, hub.bufferAcquireMsP95(), 0.01f)
+    }
+
+    /**
+     * W2/C2: a still-photo readback is a rare blocking event. Its zero on ordinary frames must not be
+     * folded into the window — that would report a p50 describing nothing — and it must not reach
+     * `cpuFrameMs` either.
+     */
+    @Test
+    fun snapshotReadbackIsRecordedOnlyWhenASnapshotOccurred() {
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+        repeat(20) { i ->
+            hub.onFrameStart(0L)
+            hub.onFrameEnd(
+                frameIntervalMs = 16.6f,
+                cpuFrameMs = 3.0f,
+                vsyncTimestampNs = 0L,
+                thermalStatus = 0,
+                memoryPressured = false,
+                bufferAcquireMs = 1.0f,
+                snapshotReadbackMs = 0f,
+                nowNs = i * 100_000_000L
+            )
+        }
+        assertEquals(
+            "a zero readback must not count as a sample",
+            MetricAvailability.UNAVAILABLE,
+            hub.availabilityReport().toMap()["snapshotReadbackMs"]
+        )
+
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(
+            frameIntervalMs = 16.6f,
+            cpuFrameMs = 3.0f,
+            vsyncTimestampNs = 0L,
+            thermalStatus = 0,
+            memoryPressured = false,
+            bufferAcquireMs = 1.0f,
+            snapshotReadbackMs = 42.0f,
+            nowNs = 3_000_000_000L
+        )
+        assertEquals(
+            MetricAvailability.MEASURED,
+            hub.availabilityReport().toMap()["snapshotReadbackMs"]
+        )
+        assertEquals(42.0f, hub.snapshotReadbackMsP95(), 0.01f)
+    }
+
+    /**
+     * W4/C8: an unavailable metric must never print as a value. On the reference device
+     * `pageScanReclaim` was UNAVAILABLE — `/proc/vmstat` was unreadable — yet the report printed
+     * `pgscanKswapdDelta=0 pgscanDirectDelta=0`, which reads as "measured, no reclaim". That is how the
+     * attributor came to emit `MEMORY_RECLAIM` with `reclaim=false`.
+     */
+    @Test
+    fun unavailableMetricsAreNeverPrintedAsValues() {
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+        assertEquals(
+            MetricAvailability.UNAVAILABLE,
+            hub.availabilityReport().toMap()["pageScanReclaim"]
+        )
+
+        val report = hub.report()
+        assertFalse(
+            "an unavailable reclaim counter must not print as 0",
+            report.contains("pgscanKswapdDelta=0")
+        )
+        assertTrue(report.contains("pgscanKswapdDelta=n/a"))
+        assertTrue(report.contains("pgscanDirectDelta=n/a"))
+        assertFalse(
+            "an unavailable reclaim state must not print as false",
+            report.contains("underReclaim=false")
+        )
+    }
+
+    /**
+     * W3/C6: LAT produced no value across 61 device reports and the report could not say why. The
+     * probe's state distinguishes "never armed" (a wiring gap) from "armed, awaiting a frame" (an
+     * ordering gap) — different problems with different owners.
+     */
+    @Test
+    fun activationProbeStateExplainsAnAbsentLat() {
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+
+        val unarmed = hub.report()
+        assertTrue(unarmed.contains("state=NOT_ARMED"))
+        assertFalse(
+            "an absent LAT must not claim a budget verdict",
+            unarmed.contains("withinBudget=false")
+        )
+        assertTrue(unarmed.contains("withinBudget=n/a"))
+
+        hub.activation.markPackageReady(1_000_000_000L)
+        assertTrue(hub.report().contains("state=AWAITING_FIRST_FRAME"))
+
+        hub.activation.markFramePresented(1_300_000_000L)
+        val measured = hub.report()
+        assertTrue(measured.contains("state=MEASURED"))
+        assertTrue("300 ms is inside the 650 ms budget", measured.contains("withinBudget=true"))
+    }
+
+    /**
+     * W7/C9: the engine-owned GPU total rose ~4 MB on device 2 while the governor was demoting to the
+     * lowest texture cap, and a single figure could not say which pool did it — they have different
+     * owners and different trim paths. Both components are reported alongside the sum.
+     */
+    @Test
+    fun engineOwnedGpuBytesIsReportedAsItsTwoComponents() {
+        val rtBytes = 64L * 1024L * 1024L
+        val textureBytes = 8L * 1024L * 1024L
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink()),
+            engineRenderTargetBytes = { rtBytes },
+            engineTextureBytes = { textureBytes }
+        )
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(16.6f, 5f, 0L, 0, false, nowNs = 0L)
+
+        assertEquals(rtBytes, hub.memory.rtPoolBytes)
+        assertEquals(textureBytes, hub.memory.textureCacheBytes)
+
+        val report = hub.report()
+        assertTrue("the sum must still be reported", report.contains("engineOwnedGpuBytes=${rtBytes + textureBytes}"))
+        assertTrue("the render-target pool must be reported", report.contains("rtPoolBytes=$rtBytes"))
+        assertTrue("the texture cache must be reported", report.contains("textureCacheBytes=$textureBytes"))
     }
 
     // ---------------------------------------------------------------------------------------------

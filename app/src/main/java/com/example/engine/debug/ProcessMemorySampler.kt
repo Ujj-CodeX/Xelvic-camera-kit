@@ -41,6 +41,14 @@ class ProcessMemorySampler(
     var engineOwnedGpuBytes: Long = 0L
         private set
 
+    /** The render-target pool's share of [engineOwnedGpuBytes] (`RtPool.totalAllocatedBytes`). */
+    var rtPoolBytes: Long = 0L
+        private set
+
+    /** The texture cache's share of [engineOwnedGpuBytes] (`TextureCache.totalBytes`). */
+    var textureCacheBytes: Long = 0L
+        private set
+
     var sampleCount: Long = 0L
         private set
 
@@ -106,7 +114,11 @@ class ProcessMemorySampler(
         } catch (_: Throwable) {
             -1L
         }
-        engineOwnedGpuBytes = safeBytes(engineRenderTargetBytes) + safeBytes(engineTextureBytes)
+        // Kept as two components as well as a sum: on device 2 the total rose ~4 MB while the governor was
+        // demoting to the lowest texture cap, and a single number cannot say which pool did it.
+        rtPoolBytes = safeBytes(engineRenderTargetBytes)
+        textureCacheBytes = safeBytes(engineTextureBytes)
+        engineOwnedGpuBytes = rtPoolBytes + textureCacheBytes
         sampleCount++
 
         samplePageScans(nowNs)
@@ -155,6 +167,8 @@ class ProcessMemorySampler(
         javaHeapBytes = -1L
         nativeHeapBytes = -1L
         engineOwnedGpuBytes = 0L
+        rtPoolBytes = 0L
+        textureCacheBytes = 0L
         sampleCount = 0L
         vmstatUnavailable = false
     }

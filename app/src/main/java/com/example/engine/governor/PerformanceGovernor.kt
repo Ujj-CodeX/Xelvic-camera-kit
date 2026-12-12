@@ -702,6 +702,15 @@ class PerformanceGovernor @JvmOverloads constructor(
         lastTimeToPromotionMs = timeToPromotionMs(nowMs)
         // Invalidate the published plan; the next frame boundary publishes a fresh epoch.
         synchronized(qualityPlanLock) { publishedQualityPlan = null }
+        // Auditable reset. The re-synced device latches are printed because they are deliberately *not*
+        // cleared here — a reader must be able to see that a reset kept the pressure latch (and so can
+        // expect the ladder to re-enter immediately) rather than inferring it from a cadence sequence
+        // that appears to walk backwards.
+        Log.i(
+            TAG,
+            "Reset (session state cleared; device latches re-synced): tier=${currentTier.name} " +
+                "cadence=${targetTrackerCadenceHz}Hz thermal=$thermalStatus memPressure=$isMemoryPressured"
+        )
     }
 
     /**

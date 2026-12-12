@@ -231,9 +231,28 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
         val pressured = lowMemory || isGenuineMemoryPressure(level)
         if (!pressured || isMemoryPressured) return
         isMemoryPressured = true
+        // Logged at the transition, not on every trim. This latch pins the governor at the degraded
+        // floor until the foreground boundary; on device 2 its origin could only be inferred from a
+        // 61-report verdict flip and a lowmemorykiller line in an unrelated tag, because it was silent.
+        Log.w(
+            TAG,
+            "Memory pressure latched: level=$level (${trimLevelName(level)}) lowMemory=$lowMemory"
+        )
         for (l in listeners) {
             l.onMemoryPressure(level, true)
         }
+    }
+
+    /** Human-readable name for a `ComponentCallbacks2` trim level, so a capture is self-describing. */
+    private fun trimLevelName(level: Int): String = when (level) {
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> "RUNNING_MODERATE"
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> "RUNNING_LOW"
+        ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> "RUNNING_CRITICAL"
+        ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "UI_HIDDEN"
+        ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> "BACKGROUND"
+        ComponentCallbacks2.TRIM_MEMORY_MODERATE -> "MODERATE"
+        ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> "COMPLETE"
+        else -> "UNMAPPED"
     }
 
     private fun isGenuineMemoryPressure(level: Int): Boolean = when (level) {
@@ -251,9 +270,13 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
      * the device's memory situation is unchanged by which Lens is loaded.
      */
     fun clearMemoryPressure() {
+        val wasLatched = isMemoryPressured
         lastTrimMemoryLevel = 0
-        if (!isMemoryPressured) return
+        if (!wasLatched) return
         isMemoryPressured = false
+        // The other half of the latch's audit trail: without this, a capture cannot distinguish
+        // "the pressure never cleared" from "it cleared and re-latched".
+        Log.i(TAG, "Memory pressure cleared (foreground boundary)")
         for (l in listeners) {
             l.onMemoryPressure(0, false)
         }

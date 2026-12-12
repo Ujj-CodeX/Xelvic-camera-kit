@@ -142,6 +142,10 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             // unchanged value — an unguarded reset would restart the governor's dwell window every
             // frame and freeze it.
             if (previousPackageId != value?.packageId) {
+                // The trigger for the reset, named. Without this a capture shows the governor's cadence
+                // ladder restarting at 24 Hz after it had reached 20 Hz, which reads as a bug rather
+                // than as a Lens switch re-entering the ladder with the pressure latch preserved.
+                Log.i(TAG, "Lens switch $previousPackageId -> ${value?.packageId}: resetting governor session")
                 governor.reset(nowMs = FrameClock.elapsedRealtimeNs() / 1_000_000L)
                 // Category 9 Phase 0 LAT: arm at selection, where the user's wait actually begins.
                 phase0Telemetry.activation.markPackageReady(FrameClock.elapsedRealtimeNs())
@@ -316,8 +320,9 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         private set
     @Volatile
     private var latestChoreographerFrameTimeNs: Long = 0L
-    private var lastConsumedVsyncNs: Long = 0L
-    private var glFramesSinceLastVsync: Int = 0
+    // Frame-interval derivation (the governor's overload signal). Pure and separately tested — see
+    // FrameIntervalEstimator for why neither estimate alone is safe.
+    private val frameIntervalEstimator = FrameIntervalEstimator()
 
     @Volatile
     var startupRenderModeLogged: Boolean = false
@@ -546,8 +551,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     private fun unregisterChoreographerOnMainThread() {
         isChoreographerRegistered = false
         latestChoreographerFrameTimeNs = 0L
-        lastConsumedVsyncNs = 0L
-        glFramesSinceLastVsync = 0
+        frameIntervalEstimator.reset()
         val task = Runnable {
             try {
                 Choreographer.getInstance().removeFrameCallback(choreographerCallback)
@@ -718,8 +722,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             super.onResume()
         }
         lastFrameTimeNs = 0L
-        lastConsumedVsyncNs = 0L
-        glFramesSinceLastVsync = 0
+        frameIntervalEstimator.reset()
         preloader?.onResume(renderGraph.textures)
         renderGraph.textures.onResume()
         transparentOverlaySurface.onResume()
@@ -782,7 +785,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         }
         lastFrameTimeNs = FrameClock.elapsedRealtimeNs()
         renderStartTimeNs = lastFrameTimeNs
-        lastConsumedVsyncNs = latestChoreographerFrameTimeNs
+        frameIntervalEstimator.seedVsync(latestChoreographerFrameTimeNs)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -809,34 +812,21 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // recorded here is read by the governor, so this cannot change rendering output.
         phase0Telemetry.onFrameStart(nowElapsedNs)
 
-        // Compute frame-to-frame interval from Choreographer vsync timestamp (normalized by GL frames
-        // drawn since the last vsync so a delayed Main-Thread Choreographer callback never double-counts
-        // already-rendered 60fps GL frames and falsely demotes tracker cadence to 15 Hz)
+        // Frame-to-frame interval, from the observed GL delta and the Choreographer vsync spacing.
+        // Both estimates are needed: the vsync term is what stops a delayed Main-thread Choreographer
+        // callback from double-counting already-rendered GL frames, and the GL delta is what stops the
+        // vsync term from understating a frame that ran long. See FrameIntervalEstimator.
         val vsyncNs = latestChoreographerFrameTimeNs
         val glDeltaMs = if (lastFrameTimeNs > 0L && nowElapsedNs > lastFrameTimeNs) {
             (nowElapsedNs - lastFrameTimeNs).toFloat() / 1_000_000f
         } else {
             16.6f
         }
-        val frameIntervalMs = when {
-            vsyncNs > 0L && lastConsumedVsyncNs > 0L && vsyncNs > lastConsumedVsyncNs -> {
-                val rawVsyncDeltaMs = (vsyncNs - lastConsumedVsyncNs).toFloat() / 1_000_000f
-                val spanFrames = (glFramesSinceLastVsync + 1).coerceAtLeast(1)
-                val perFrameVsyncMs = rawVsyncDeltaMs / spanFrames.toFloat()
-                lastConsumedVsyncNs = vsyncNs
-                glFramesSinceLastVsync = 0
-                if (lastFrameTimeNs > 0L) minOf(perFrameVsyncMs, glDeltaMs) else perFrameVsyncMs
-            }
-            else -> {
-                if (vsyncNs > 0L && lastConsumedVsyncNs == 0L) {
-                    lastConsumedVsyncNs = vsyncNs
-                    glFramesSinceLastVsync = 0
-                } else {
-                    glFramesSinceLastVsync++
-                }
-                glDeltaMs
-            }
-        }
+        val frameIntervalMs = frameIntervalEstimator.estimate(
+            vsyncNs = vsyncNs,
+            glDeltaMs = glDeltaMs,
+            hasPreviousFrame = lastFrameTimeNs > 0L
+        )
 
         val dt = if (lastFrameTimeNs > 0L && nowElapsedNs >= lastFrameTimeNs) {
             (nowElapsedNs - lastFrameTimeNs).toFloat() / 1_000_000_000f
@@ -853,8 +843,17 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             onFpsCalculated?.invoke(fps, governor.currentTier.name)
         }
 
-        // Clear depth buffer before Pass 1 + Passes 2–7
+        // Clear depth buffer before Pass 1 + Passes 2–7.
+        //
+        // This is the frame's first framebuffer-touching GL call, so it is where the driver acquires
+        // the next back buffer. Measured on device that acquisition is the frame's single largest cost
+        // and it is not engine work: Perfetto shows `dequeueBuffer` as a direct child of `Xelvic#frame`
+        // in 1432/1432 frames, mean 9.62 ms, 66 % of the section, with 61.8 % of dequeues blocking
+        // between 8 and 16.69 ms. It is timed here, subtracted from `cpuFrameMs` below, and reported in
+        // its own right as `bufferAcquireMs`.
+        val preBufferAcquireNano = System.nanoTime()
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+        val bufferAcquireMs = (System.nanoTime() - preBufferAcquireNano) / 1_000_000f
 
         // Spread any queued background preload GPU uploads across frames (1 upload per frame)
         preloader?.stepGlUploads(renderGraph, renderGraph.textures, maxUploadsPerFrame = 1)
@@ -940,17 +939,23 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
 
         // Fulfill any pending still-photo GL overlay capture request using a dedicated offscreen FBO
         val snapshotCb = pendingSnapshotCallback.getAndSet(null)
+        // A still-photo capture ends in a synchronous glFinish() inside renderAndReadOffscreenBitmap —
+        // a GPU sync on the GL thread, not CPU work — so it is timed and subtracted from `cpuFrameMs`
+        // rather than spiking the CPU figure on snapshot frames. Reported separately as well.
+        var snapshotReadbackMs = 0f
         if (snapshotCb != null) {
             val captureState = when {
                 currentFaceState != null && currentFaceState.isVisible && currentFaceState.fadeWeight >= 0.01f -> currentFaceState
                 lastValidFaceState != null -> lastValidFaceState!!.copy(isVisible = true, fadeWeight = 1.0f)
                 else -> currentFaceState
             }
+            val snapshotStartNano = System.nanoTime()
             val bmp = if (effect != null && captureState != null && viewportWidth > 0 && viewportHeight > 0) {
                 renderAndReadOffscreenBitmap(effect, captureState, viewportWidth, viewportHeight)
             } else {
                 null
             }
+            snapshotReadbackMs = (System.nanoTime() - snapshotStartNano) / 1_000_000f
             snapshotCb.invoke(bmp)
         }
 
@@ -987,13 +992,20 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         )
 
         // Category 9 Phase 0: close the frame. `cpuFrameMs` is the measured CPU frame-processing time
-        // (the reference's FPT) — the whole onDrawFrame CPU span, not just command submission — and is
-        // recorded separately from `drawCpuDurationMs`, which the governor keeps as a debug-only stat.
-        val cpuFrameMs = (System.nanoTime() - drawStartNano) / 1_000_000f
+        // (the reference's FPT) — the onDrawFrame CPU span with the two blocking waits removed: the
+        // driver's back-buffer acquisition, and a still-photo readback's synchronous glFinish. Neither
+        // is CPU work the engine chose to do, and on device the first is the larger of the two by an
+        // order of magnitude. Both are reported in their own right, so nothing subtracted here is
+        // hidden. `drawCpuDurationMs` above is deliberately left untouched: the governor keeps it as a
+        // debug-only stat and its meaning must not shift underneath it.
+        val frameWallMs = (System.nanoTime() - drawStartNano) / 1_000_000f
+        val cpuFrameMs = (frameWallMs - bufferAcquireMs - snapshotReadbackMs).coerceAtLeast(0f)
         recordActivationProgress(nowElapsedNs)
         phase0Telemetry.onFrameEnd(
             frameIntervalMs = frameIntervalMs,
             cpuFrameMs = cpuFrameMs,
+            bufferAcquireMs = bufferAcquireMs,
+            snapshotReadbackMs = snapshotReadbackMs,
             vsyncTimestampNs = latestChoreographerFrameTimeNs,
             thermalStatus = governor.thermalStatus,
             memoryPressured = governor.thermalMonitor.isMemoryPressured,

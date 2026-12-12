@@ -64,7 +64,16 @@ class BottleneckAttributor {
         }
 
         if (input.thermalStatus >= THERMAL_STATUS_MODERATE) return Bottleneck.THERMALLY_THROTTLED
-        if (input.isMemoryPressured || input.isUnderReclaim) return Bottleneck.MEMORY_RECLAIM
+
+        // "Reclaim is happening" and "the device is under memory pressure" are different claims and are
+        // kept apart. The old single verdict returned MEMORY_RECLAIM for either, so on a device whose
+        // page-scan counters were unreadable it asserted a reclaim that its own evidence line said had
+        // not been measured. A latched pressure flag is a *condition*; only a measured reclaim is a
+        // *cause*. Requiring the availability as well makes verdict and evidence agree by construction.
+        if (input.isUnderReclaim && input.reclaimAvailability == MetricAvailability.MEASURED) {
+            return Bottleneck.MEMORY_RECLAIM
+        }
+        if (input.isMemoryPressured) return Bottleneck.MEMORY_PRESSURE
 
         val gpu = input.gpuMs
         if (gpu.isFinite() && gpu > GPU_BOUND_MS) return Bottleneck.GPU_BOUND
@@ -90,14 +99,21 @@ class BottleneckAttributor {
         Bottleneck.THERMALLY_THROTTLED ->
             "thermal status ${input.thermalStatus} >= MODERATE while frame ${fmt(input.frameIntervalMs)}ms"
 
+        // Reached only when the page-scan counters were readable *and* showed reclaim, so this evidence
+        // can never claim a reclaim the platform did not measure.
         Bottleneck.MEMORY_RECLAIM -> buildString(64) {
-            append("memory pressure=").append(input.isMemoryPressured)
-            // Distinguish "measured, no reclaim" from "reclaim was never measurable". On device 2 the
-            // page-scan counters are UNAVAILABLE, and the old text printed `reclaim=false`, which reads
-            // as a measurement the platform never made.
+            append("page-scan reclaim active while frame ").append(fmt(input.frameIntervalMs)).append("ms")
+            append(", pressure=").append(input.isMemoryPressured)
+        }
+
+        // Pressure is latched but no reclaim was measured — or could be. Say exactly that rather than
+        // asserting a cause: on device 2 the counters were UNAVAILABLE and the old text printed
+        // `reclaim=false`, which reads as a measurement the platform never made.
+        Bottleneck.MEMORY_PRESSURE -> buildString(64) {
+            append("memory pressure latched while frame ").append(fmt(input.frameIntervalMs)).append("ms")
             append(", reclaim=")
             when (input.reclaimAvailability) {
-                MetricAvailability.MEASURED -> append(input.isUnderReclaim)
+                MetricAvailability.MEASURED -> append("none measured")
                 else -> append(input.reclaimAvailability.name)
             }
         }
@@ -165,7 +181,12 @@ enum class Bottleneck {
     GPU_BOUND,
     DISPLAY_CAPPED,
     THERMALLY_THROTTLED,
+
+    /** Page-scan counters were readable and showed active reclaim. A measured cause. */
     MEMORY_RECLAIM,
+
+    /** The memory-pressure latch is set but no reclaim was measured — a condition, not a cause. */
+    MEMORY_PRESSURE,
     ENCODER_BOUND,
     TRACKER_WAIT,
     UNKNOWN
