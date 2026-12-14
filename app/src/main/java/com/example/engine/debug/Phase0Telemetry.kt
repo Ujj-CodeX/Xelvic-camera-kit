@@ -207,6 +207,7 @@ class Phase0Telemetry(
         "displayCadence" to pacing.cadenceAvailability,
         "latMs" to activation.availability,
         "residentRamMb" to memory.pssAvailability,
+        "lensAttributableMb" to memory.lensAttributableMbAvailability,
         "engineOwnedGpuBytes" to memory.engineOwnedAvailability,
         "pageScanReclaim" to memory.pageScanAvailability,
         "pendingBufferOscillation" to pacing.pendingBufferOscillationAvailability
@@ -243,7 +244,13 @@ class Phase0Telemetry(
                 "withinBudget=${measured(availability["latMs"], activation.isWithinBudget.toString())} " +
                 "state=${activation.state.name}"
         )
-        appendLine("  residentRamMb=${measured(availability["residentRamMb"], fmt(memory.residentRamMb))} javaHeapMb=${measured(availability["residentRamMb"], fmt(memory.javaHeapBytes / 1048576.0f))} nativeHeapMb=${measured(availability["residentRamMb"], fmt(memory.nativeHeapBytes / 1048576.0f))}")
+        appendLine(
+            "  residentRamMb=${measured(availability["residentRamMb"], fmt(memory.residentRamMb))} " +
+                "javaHeapMb=${measured(availability["residentRamMb"], fmt(memory.javaHeapBytes / 1048576.0f))} " +
+                "nativeHeapMb=${measured(availability["residentRamMb"], fmt(memory.nativeHeapBytes / 1048576.0f))} " +
+                "scope=${memory.residentScope.name} " +
+                "lensAttributableMb=${measured(availability["lensAttributableMb"], fmt(memory.lensAttributableMb))}"
+        )
         // Reported as two components as well as a sum: a total that moves cannot say which pool moved,
         // and the render-target pool and the texture cache have different owners and different trim paths.
         appendLine(

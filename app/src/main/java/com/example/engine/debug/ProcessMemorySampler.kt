@@ -88,6 +88,35 @@ class ProcessMemorySampler(
         get() = if (totalPssKb < 0L) Float.NaN else totalPssKb / 1024.0f
 
     /**
+     * What [residentRamMb] measures, stated so it is never compared against a Lens budget.
+     *
+     * `totalPss` is **whole-process** proportional set size: the entire Xelvic process, including
+     * code, stack, Ashmem, dex/oat mappings and the camera and encoder pipelines. The reference's
+     * 150 MB figure is a **Lens-package** target measured inside a host app, and the device evidence
+     * bears out the difference: on the reference capture the process PSS was 347 MB of which only
+     * 21–27 MB was engine-owned render-target and texture memory, i.e. most of the resident set is
+     * not attributable to the Lens at all.
+     *
+     * The two figures are therefore different quantities and must not be compared. This sampler can
+     * produce the process figure directly; it **cannot** produce a Lens-scoped one, because the
+     * platform exposes no per-subsystem attribution. [lensAttributableMbAvailability] records that
+     * limitation rather than substituting a guess.
+     */
+    val residentScope: MemoryScope get() = MemoryScope.WHOLE_PROCESS
+
+    /**
+     * Lens-attributable resident memory, or [Float.NaN] because no such measurement exists.
+     *
+     * Deliberately not approximated: the only Lens-owned figures the engine holds are its own
+     * modelled GPU bytes ([engineOwnedGpuBytes], itself an estimate), which exclude the EGL/GL
+     * surfaces, the camera pipeline and code — the bulk of the resident set.
+     */
+    val lensAttributableMb: Float get() = Float.NaN
+
+    val lensAttributableMbAvailability: MetricAvailability
+        get() = MetricAvailability.UNAVAILABLE
+
+    /**
      * Samples if [minSampleIntervalMs] has elapsed since the last sample. Cheap when it declines:
      * a single long comparison, so it is safe to call once per frame.
      */
@@ -172,6 +201,15 @@ class ProcessMemorySampler(
         sampleCount = 0L
         vmstatUnavailable = false
     }
+}
+
+/** The measurement scope of a resident-memory figure. */
+enum class MemoryScope {
+    /** `totalPss` — the whole Xelvic process. Not a Lens budget. */
+    WHOLE_PROCESS,
+
+    /** Memory attributable to the active Lens alone. Not measurable from the engine. */
+    LENS
 }
 
 /** Platform surface for [ProcessMemorySampler]; injectable so the sampler is testable headlessly. */

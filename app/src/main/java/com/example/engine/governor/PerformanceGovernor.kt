@@ -830,6 +830,14 @@ class PerformanceGovernor @JvmOverloads constructor(
      * promotion headroom (`frameTimeP95Ms <= headroomFrameP95Ms`) with promotion backoff.
      */
     fun evaluate(nowMs: Long) {
+        // Release the device-environment latch if the platform has shown sustained clearance. This
+        // runs before the overload test so a recovered device is not demoted on the same evaluation
+        // that discovered the recovery; it does not alter the hysteresis below in any way, it only
+        // decides whether `isMemoryPressured` is still true when that test reads it. The latch is
+        // preserved across Lens resets by `reset()` — recovery is a device fact, not a session one.
+        if (isMemoryPressured && thermalMonitor.evaluateMemoryRecovery(nowMs)) {
+            isMemoryPressured = false
+        }
         if (tierStableStartTimeMs == 0L) {
             tierStableStartTimeMs = nowMs
         }

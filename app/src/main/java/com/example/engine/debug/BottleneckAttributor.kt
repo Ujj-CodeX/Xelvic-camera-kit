@@ -35,9 +35,16 @@ class BottleneckAttributor {
     fun attribute(input: AttributionInputs): Bottleneck {
         val verdict = classify(input)
         current = verdict
-        if (cachedBottleneck != verdict) {
+        // The evidence is regenerated whenever the verdict changes *or* the inputs behind it have
+        // moved. Caching it on the verdict alone meant a steady `MEMORY_PRESSURE` line kept printing
+        // the frame time from the first window it was written in (62.2 ms while the live p95 was
+        // 23–33 ms), so the report contradicted its own metrics. Refreshing the text does not touch
+        // the verdict or any hysteresis — `classify` is unchanged.
+        // Generated at most once per call: this runs at the attribution cadence (~2 Hz), never per frame.
+        val fresh = describe(verdict, input)
+        if (cachedBottleneck != verdict || fresh != evidence) {
             cachedBottleneck = verdict
-            evidence = describe(verdict, input)
+            evidence = fresh
         }
         return verdict
     }

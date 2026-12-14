@@ -184,6 +184,205 @@ class GovernorResetDeviceEnvironmentUnitTest {
         )
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // W11 — sustained-clearance recovery
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * A monitor on a controllable clock, exercised exactly as production does: the clock advances and
+     * `evaluateMemoryRecovery()` reads it, rather than the test passing its own timestamps in.
+     */
+    private class FakeClock(var now: Long = 0L) {
+        fun advance(ms: Long): Long {
+            now += ms
+            return now
+        }
+    }
+
+    private fun monitorOn(
+        clock: FakeClock,
+        memory: () -> ThermalMonitor.DeviceMemoryState? = { null }
+    ): ThermalMonitor {
+        val monitor = ThermalMonitor(context = null)
+        monitor.configureRecoveryForTests(clock = { clock.now }, memoryState = memory)
+        return monitor
+    }
+
+    /** Above the recovery fraction of a 4 GB device: 800 MB free. */
+    private fun healthy(availableMb: Long = 800L) = ThermalMonitor.DeviceMemoryState(
+        lowMemory = false,
+        availableBytes = availableMb * 1024L * 1024L,
+        totalBytes = 4096L * 1024L * 1024L
+    )
+
+    /**
+     * The recovery path that did not exist. A latched flag must clear once the platform shows
+     * sustained clearance — no pressure trim, `lowMemory` clear, available RAM above the floor — for
+     * the whole window. This is the mechanism the nine capture sets had no evidence of.
+     */
+    @Test
+    fun aLatchClearsOnlyAfterTheSustainedClearanceWindow() {
+        val clock = FakeClock()
+        val monitor = monitorOn(clock, memory = { healthy() })
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        assertTrue(monitor.isMemoryPressured)
+
+        // One millisecond short of the window: still latched.
+        clock.advance(ThermalMonitor.SUSTAINED_CLEARANCE_MS - 1)
+        assertFalse("a window short of the threshold is not clearance", monitor.evaluateMemoryRecovery())
+        assertTrue(monitor.isMemoryPressured)
+
+        // The window completes: the latch releases.
+        clock.advance(1)
+        assertTrue(monitor.evaluateMemoryRecovery())
+        assertFalse(monitor.isMemoryPressured)
+    }
+
+    /**
+     * The negative control that makes the window meaningful: a platform still short of RAM must not
+     * release the latch, however long it stays quiet. Without this the recovery would be a timer that
+     * walks a genuinely pressured device back to full quality.
+     */
+    @Test
+    fun aPlatformStillShortOfRamNeverClearsTheLatch() {
+        val clock = FakeClock()
+        // 2 % of 4 GB free — below the recovery fraction.
+        val monitor = monitorOn(clock, memory = {
+            ThermalMonitor.DeviceMemoryState(false, 80L * 1024L * 1024L, 4096L * 1024L * 1024L)
+        })
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+
+        repeat(10) {
+            clock.advance(ThermalMonitor.SUSTAINED_CLEARANCE_MS)
+            assertFalse(monitor.evaluateMemoryRecovery())
+        }
+        assertTrue("low available RAM must hold the latch", monitor.isMemoryPressured)
+    }
+
+    /** `lowMemory = true` is the platform's own assertion of pressure; it vetoes recovery outright. */
+    @Test
+    fun thePlatformsLowMemoryFlagVetoesRecovery() {
+        val clock = FakeClock()
+        val monitor = monitorOn(clock, memory = {
+            ThermalMonitor.DeviceMemoryState(true, 900L * 1024L * 1024L, 4096L * 1024L * 1024L)
+        })
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        repeat(5) {
+            clock.advance(ThermalMonitor.SUSTAINED_CLEARANCE_MS)
+            assertFalse(monitor.evaluateMemoryRecovery())
+        }
+        assertTrue(monitor.isMemoryPressured)
+    }
+
+    /** A fresh pressure trim restarts the window, so sparse trims cannot accrue clearance between them. */
+    @Test
+    fun aNewPressureTrimRestartsTheClearanceWindow() {
+        val clock = FakeClock()
+        val monitor = monitorOn(clock, memory = { healthy() })
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+
+        clock.advance(ThermalMonitor.SUSTAINED_CLEARANCE_MS / 2)
+        assertFalse(monitor.evaluateMemoryRecovery())
+
+        // The device is trimmed again — the anchor must move to this instant.
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        clock.advance(ThermalMonitor.SUSTAINED_CLEARANCE_MS / 2)
+        assertFalse("a trim inside the window restarts it", monitor.evaluateMemoryRecovery())
+
+        clock.advance(ThermalMonitor.SUSTAINED_CLEARANCE_MS)
+        assertTrue(monitor.evaluateMemoryRecovery())
+    }
+
+    /** No platform read means no corroboration, so no recovery — never an optimistic default. */
+    @Test
+    fun withoutAPlatformMemoryReadTheLatchIsHeld() {
+        val clock = FakeClock()
+        val monitor = monitorOn(clock, memory = { null })
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        repeat(5) {
+            clock.advance(ThermalMonitor.SUSTAINED_CLEARANCE_MS)
+            assertFalse(monitor.evaluateMemoryRecovery())
+        }
+        assertTrue(monitor.isMemoryPressured)
+    }
+
+    /**
+     * The governor must reach the latch through its own evaluation, so recovery is a device fact that
+     * the policy observes — and it must promote afterwards, which is the behaviour no capture showed.
+     */
+    @Test
+    fun theGovernorReleasesTheLatchAndThenPromotesAfterSustainedClearance() {
+        val clock = FakeClock()
+        val monitor = monitorOn(clock, memory = { healthy() })
+        val gov = PerformanceGovernor(context = null, isLowEndDevice = false, thermalMonitor = monitor)
+        gov.reset(nowMs = 0L)
+
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        gov.recordFrameDuration(durationMs = 45f, nowMs = clock.now)
+        assertTrue(gov.isMemoryPressured)
+
+        // Demote to the floor while the device keeps being trimmed, which is what holds a real latch:
+        // without the repeated trims the sustained-clearance policy would (correctly) release it.
+        repeat(40) {
+            clock.advance(PerformanceGovernor.DWELL_WINDOW_MS + 100L)
+            monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            repeat(20) { gov.recordFrameDuration(durationMs = 45f, nowMs = clock.now) }
+            clock.advance(PerformanceGovernor.DEMOTE_DELAY_MS + 100L)
+            monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            gov.recordFrameDuration(durationMs = 45f, nowMs = clock.now)
+        }
+        assertTrue("precondition: the device is degraded", gov.governorDisableTaa)
+        assertTrue("precondition: the latch is still held", gov.isMemoryPressured)
+        val floorScore = qualityScore(gov)
+        assertTrue("precondition: quality is reduced", floorScore > 0)
+
+        // The trims stop and the platform shows clearance. Enough wall time to clear both the
+        // sustained window and the promotion back-off schedule (up to 30 s).
+        repeat(600) {
+            clock.advance(100L)
+            gov.recordFrameDuration(durationMs = 16.6f, nowMs = clock.now)
+        }
+        assertFalse("the release must reach the governor", gov.isMemoryPressured)
+        assertTrue(
+            "with the latch cleared the governor must restore quality (score $floorScore -> ${qualityScore(gov)})",
+            qualityScore(gov) < floorScore
+        )
+    }
+
+    /**
+     * How many quality features are currently shed. Promotion runs in reverse priority order, so the
+     * first steps restore occluders rather than the tier — asserting on one field would miss them.
+     */
+    private fun qualityScore(gov: PerformanceGovernor): Int {
+        var score = 0
+        if (gov.governorDisableTaa) score++
+        if (gov.governorDisableMsaa) score++
+        if (gov.governorDisableOit) score++
+        if (gov.currentTier != gov.capability.startingTier) score++
+        if (gov.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ) score++
+        if (gov.occluderLatSegments < 16) score++
+        if (gov.occluderLonSegments < 24) score++
+        return score
+    }
+
+    /**
+     * A Lens switch during clearance must not clear the latch — the session reset preserves
+     * device-environment latches, and recovery remains a device fact measured by the monitor.
+     */
+    @Test
+    fun aLensSwitchDoesNotClearAPressureLatchAwaitingRecovery() {
+        val clock = FakeClock()
+        val monitor = monitorOn(clock, memory = { healthy() })
+        val gov = PerformanceGovernor(context = null, isLowEndDevice = false, thermalMonitor = monitor)
+        gov.reset(nowMs = 0L)
+        monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        assertTrue(gov.isMemoryPressured)
+
+        gov.reset(nowMs = 5_000L)
+        assertTrue("a reset must not release the latch", gov.isMemoryPressured)
+        assertTrue(monitor.isMemoryPressured)
+    }
+
     private fun compile(manifest: JSONObject): CompiledEffect = Compiler.compile(manifest, File("."))
 
     private fun manifest(packageId: String): JSONObject = JSONObject(

@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.engine.debug.ActivationProbeState
 import com.example.engine.debug.ActivationTimer
 import com.example.engine.debug.AttributionInputs
 import com.example.engine.debug.Bottleneck
@@ -8,6 +9,7 @@ import com.example.engine.debug.FrameTraceSections
 import com.example.engine.debug.FrameTracing
 import com.example.engine.debug.GpuFrameTimer
 import com.example.engine.debug.GpuTimerBackend
+import com.example.engine.debug.MemoryScope
 import com.example.engine.debug.MetricAvailability
 import com.example.engine.debug.PerfettoConfig
 import com.example.engine.debug.Phase0Telemetry
@@ -237,6 +239,45 @@ class Category9Phase0InstrumentationUnitTest {
         assertFalse(timer.isWithinBudget)
     }
 
+    /**
+     * W11 in-flight completion. Arming happens on the main thread while the GL thread may already be
+     * inside `onDrawFrame` for the *previous* Lens. That frame's completion call must not close the
+     * new measurement — on the device the resulting sub-millisecond LATs (0.11, 0.94, 1.06 ms)
+     * described nothing at all.
+     */
+    @Test
+    fun aFrameThatBeganBeforeArmingCannotCloseTheNewMeasurement() {
+        val timer = ActivationTimer()
+
+        // The GL thread starts frame N for Lens A and records its generation.
+        val frameGeneration = timer.generation
+
+        // The user selects Lens B mid-frame: arming bumps the generation.
+        timer.markPackageReady(1_000_000_000L)
+
+        // Frame N finishes 0.5 ms later. It belongs to Lens A and must be ignored.
+        timer.markFramePresented(1_000_500_000L, frameGeneration)
+        assertTrue("an in-flight frame must not arm-close the new Lens", timer.activationMs.isNaN())
+        assertEquals(ActivationProbeState.AWAITING_FIRST_FRAME, timer.state)
+
+        // The first frame that *began* after arming closes it with a real magnitude.
+        timer.markFramePresented(1_050_000_000L, timer.generation)
+        assertEquals(50f, timer.activationMs, 0.01f)
+        assertTrue(timer.isWithinBudget)
+    }
+
+    /** The generation must advance on both arming and reset, so a stale frame is never accepted. */
+    @Test
+    fun everyArmAndResetAdvancesTheLensGeneration() {
+        val timer = ActivationTimer()
+        val start = timer.generation
+        timer.markPackageReady(1_000_000_000L)
+        val afterArm = timer.generation
+        assertNotEquals(start, afterArm)
+        timer.reset()
+        assertNotEquals(afterArm, timer.generation)
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Frame pacing / display cadence
     // ---------------------------------------------------------------------------------------------
@@ -398,6 +439,43 @@ class Category9Phase0InstrumentationUnitTest {
             "write_into_file without a flush period is reported by Perfetto as a config error and " +
                 "loses the trace if the session aborts",
             config.contains("flush_period_ms:")
+        )
+        assertTrue(
+            "W11: flush_period_ms is a top-level TraceConfig field and must be emitted there, " +
+                "outside every message",
+            config.contains("\nflush_period_ms: 1000\ndata_sources {")
+        )
+        assertFalse(
+            "inside buffers{ } the textproto parser rejects the file on device — this exact " +
+                "placement previously failed the capture before it started",
+            config.contains("flush_period_ms: 1000\n}")
+        )
+        assertTrue(
+            "without an explicit ring policy the buffer's default is load-bearing and undocumented",
+            config.contains("fill_policy: RING_BUFFER")
+        )
+    }
+
+    /**
+     * W11: the checked-in config had drifted from the generator — 10 MB instead of 80 MB, no
+     * `fill_policy`, and `flush_period_ms` in the wrong scope. Every re-capture therefore ran a
+     * quarter of the intended ring buffer. This pins what the drift changed, so a regeneration that
+     * misses one fails loudly here rather than on a device.
+     */
+    @Test
+    fun checkedInConfigCarriesTheGeneratedBufferContract() {
+        val file = locatePerfettoConfig() ?: throw AssertionError("tools/perfetto_phase0.cfg is missing")
+        val onDisk = file.readText().replace("\r\n", "\n")
+        for (line in listOf(
+            "size_kb: ${PerfettoConfig.bufferSizeKb(PerfettoConfig.REFERENCE_CORE_COUNT)}",
+            "fill_policy: RING_BUFFER",
+            "\nflush_period_ms: 1000\ndata_sources {"
+        )) {
+            assertTrue("tools/perfetto_phase0.cfg is missing '$line'", onDisk.contains(line))
+        }
+        assertFalse(
+            "flush_period_ms must never sit inside buffers{ } — that placement fails on device",
+            onDisk.contains("flush_period_ms: 1000\n}")
         )
     }
 
@@ -633,8 +711,14 @@ class Category9Phase0InstrumentationUnitTest {
         assertFalse(attributor.evidence.contains("reclaim=false"))
     }
 
+    /**
+     * W11 evidence freshness. The verdict may stay the same across windows, but the evidence text must
+     * describe the *current* window: on device a steady `MEMORY_PRESSURE` line kept printing the
+     * 62.2 ms frame time from the first window it was written in while the live p95 was 23–33 ms.
+     * Refreshing the text must not change the verdict or any hysteresis.
+     */
     @Test
-    fun attributorEvidenceIsStableUntilTheVerdictChanges() {
+    fun attributorRefreshesEvidenceWhenTheInputsMoveButTheVerdictHolds() {
         val attributor = BottleneckAttributor()
         val input = AttributionInputs()
 
@@ -643,16 +727,20 @@ class Category9Phase0InstrumentationUnitTest {
         input.gpuMs = 30f
         assertEquals(Bottleneck.GPU_BOUND, attributor.attribute(input))
         val firstEvidence = attributor.evidence
+        assertTrue(firstEvidence.contains("30.0ms"))
 
+        // Same verdict, different measurement: the text must follow the number.
         input.gpuMs = 31f
-        attributor.attribute(input)
-        val secondEvidence = attributor.evidence
+        assertEquals(Bottleneck.GPU_BOUND, attributor.attribute(input))
+        assertEquals("The verdict must not move", Bottleneck.GPU_BOUND, attributor.current)
+        assertNotEquals("The evidence must refresh with the inputs", firstEvidence, attributor.evidence)
+        assertTrue(attributor.evidence.contains("31.0ms"))
 
+        // A genuine verdict change still refreshes, and still changes the verdict.
         input.gpuMs = 1f
         input.cpuDrawMs = 38f
         assertEquals(Bottleneck.CPU_BOUND, attributor.attribute(input))
-        assertNotEquals("A verdict change must refresh the evidence", secondEvidence, attributor.evidence)
-        assertTrue(firstEvidence.contains("gpu"))
+        assertTrue(attributor.evidence.contains("cpuDraw"))
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -887,6 +975,39 @@ class Category9Phase0InstrumentationUnitTest {
         assertTrue("the sum must still be reported", report.contains("engineOwnedGpuBytes=${rtBytes + textureBytes}"))
         assertTrue("the render-target pool must be reported", report.contains("rtPoolBytes=$rtBytes"))
         assertTrue("the texture cache must be reported", report.contains("textureCacheBytes=$textureBytes"))
+    }
+
+    /**
+     * W11: process PSS and a Lens budget are different quantities. `residentRamMb` is `totalPss` for
+     * the whole process; the reference's 150 MB is a Lens-package target. The report must say which
+     * scope it is printing, and must not fabricate a Lens figure the engine cannot measure.
+     */
+    @Test
+    fun residentRamIsReportedAsWholeProcessAndNoLensFigureIsInvented() {
+        val sampler = ProcessMemorySampler(FakeMemoryBackend())
+        sampler.maybeSample(0L)
+
+        assertEquals(MemoryScope.WHOLE_PROCESS, sampler.residentScope)
+        assertTrue("no Lens-scoped measurement exists", sampler.lensAttributableMb.isNaN())
+        assertEquals(
+            MetricAvailability.UNAVAILABLE,
+            sampler.lensAttributableMbAvailability
+        )
+
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(16.6f, 5f, 0L, 0, false, nowNs = 0L)
+        val report = hub.report()
+        assertTrue("the scope must be stated in the report", report.contains("scope=WHOLE_PROCESS"))
+        assertTrue("an unmeasurable Lens figure prints as n/a", report.contains("lensAttributableMb=n/a"))
+        assertEquals(
+            MetricAvailability.UNAVAILABLE,
+            hub.availabilityReport().toMap()["lensAttributableMb"]
+        )
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -192,6 +192,10 @@ object PerfettoConfig {
      * With `write_into_file` set but no flush period, Perfetto holds the whole trace in memory and
      * reports `config_write_into_file_no_flush`; an aborted or crashed session then loses the capture
      * entirely. One second is frequent enough to bound the loss and cheap enough to ignore.
+     *
+     * The field is a **top-level** `TraceConfig` field and is emitted there, outside every message.
+     * Placing it inside `buffers { }` is not merely ignored: the textproto parser rejects the file on
+     * device, which fails the capture before it starts. That placement was tried and failed on device.
      */
     private const val FLUSH_PERIOD_MS = 1_000
 
@@ -215,8 +219,9 @@ object PerfettoConfig {
             appendLine("buffers {")
             appendLine("  size_kb: ${bufferSizeKb(cores)}")
             appendLine("  fill_policy: RING_BUFFER")
-            appendLine("  flush_period_ms: $FLUSH_PERIOD_MS")
             appendLine("}")
+            // Top-level TraceConfig field — must sit outside every message. See FLUSH_PERIOD_MS.
+            appendLine("flush_period_ms: $FLUSH_PERIOD_MS")
             appendLine("data_sources {")
             appendLine("  config {")
             appendLine("    name: \"linux.ftrace\"")

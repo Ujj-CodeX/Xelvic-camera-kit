@@ -35,6 +35,19 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
         const val THERMAL_STATUS_SHUTDOWN = PowerManager.THERMAL_STATUS_SHUTDOWN
 
         /**
+         * How long the platform must show clearance before a latched flag is released.
+         *
+         * Longer than the governor's promotion headroom (`PROMOTE_HEADROOM_MS`, 3 s) on purpose: the
+         * flag must be held long enough to cover a whole stall episode, so a transient quiet moment
+         * cannot walk the device back to full quality. Device 2's memory-stall episodes ran 8–12 s,
+         * and 10 s sits inside that band.
+         */
+        const val SUSTAINED_CLEARANCE_MS = 10_000L
+
+        /** Available RAM must be at least this fraction of total for a latch to release. */
+        const val RECOVERY_AVAILABLE_FRACTION = 0.08f
+
+        /**
          * Classifies whether the current physical device is low-end based on RAM and CPU cores.
          * Low-end devices start at the lowest tier (C) and promote after headroom;
          * high-end devices start at the highest tier (A).
@@ -75,6 +88,14 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
     @Volatile
     var isMemoryPressured: Boolean = false
         private set
+
+    /**
+     * Elapsed time of the most recent event that asserts pressure. Drives sustained-clearance
+     * recovery. Written on the main thread by `ComponentCallbacks2`, read on the GL thread by the
+     * governor's evaluation, so it is volatile.
+     */
+    @Volatile
+    private var lastPressureSignalMs: Long = Long.MIN_VALUE
 
     @Volatile
     var lastThermalHeadroom: Float = Float.NaN
@@ -221,18 +242,25 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
      *
      * Only genuine pressure levels latch the flag. `TRIM_MEMORY_UI_HIDDEN` is numerically above
      * `TRIM_MEMORY_RUNNING_LOW` but reports UI visibility, not memory pressure, so it must not
-     * demote the session. Android has no "memory recovered" callback, so the flag is released
-     * explicitly through [clearMemoryPressure] at the foreground boundary
-     * (`CameraController.onResume`). It is deliberately *not* released by
+     * demote the session. Android has no "memory recovered" callback, so the flag is released in one
+     * of two ways: explicitly through [clearMemoryPressure] at the foreground boundary
+     * (`CameraController.onResume`), or through [evaluateMemoryRecovery] when the platform itself
+     * shows sustained clearance. It is deliberately *not* released by
      * [PerformanceGovernor.reset], because loading a different Lens does not free RAM.
      */
     fun reportMemoryTrim(level: Int, lowMemory: Boolean = false) {
         lastTrimMemoryLevel = level
         val pressured = lowMemory || isGenuineMemoryPressure(level)
+        // A genuine pressure signal re-anchors the window, whether or not the flag was already set.
+        // Without this, a latched flag that kept receiving trims would still accrue "clearance" time
+        // between them, and could release while the device was actively being trimmed.
+        if (pressured) {
+            lastPressureSignalMs = nowMs()
+        }
         if (!pressured || isMemoryPressured) return
         isMemoryPressured = true
         // Logged at the transition, not on every trim. This latch pins the governor at the degraded
-        // floor until the foreground boundary; on device 2 its origin could only be inferred from a
+        // floor until it is released; on device 2 its origin could only be inferred from a
         // 61-report verdict flip and a lowmemorykiller line in an unrelated tag, because it was silent.
         Log.w(
             TAG,
@@ -241,6 +269,108 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
         for (l in listeners) {
             l.onMemoryPressure(level, true)
         }
+    }
+
+    /**
+     * Releases a latched flag when the platform shows **sustained clearance**, and only then.
+     *
+     * Called at the governor's own evaluation cadence. The latch clears only when all three hold —
+     * no genuine pressure trim has arrived for [sustainedClearanceMs], the platform's own `lowMemory`
+     * flag is clear, and available memory is back above [recoveryAvailableFraction] of total RAM.
+     *
+     * The window is anchored on the **last pressure signal**, so sparse trims cannot accumulate
+     * "clearance" between them: each new trim moves the anchor forward. The platform read is the
+     * corroboration the old latch lacked — a timer alone would release a genuinely starved device
+     * whose trims happened to be sparse, which is the failure the foreground-only policy guarded
+     * against. Both a quiet window and a healthy platform are required; neither alone is evidence.
+     *
+     * @return true when this call released the latch.
+     */
+    @JvmOverloads
+    fun evaluateMemoryRecovery(nowElapsedMs: Long = nowMs()): Boolean {
+        if (!isMemoryPressured) return false
+
+        // Anchor: the last genuine trim. A latch with no recorded signal (set before this policy
+        // existed, or through lowMemory) anchors at the first evaluation and waits a full window.
+        var anchor = lastPressureSignalMs
+        if (anchor == Long.MIN_VALUE) {
+            lastPressureSignalMs = nowElapsedMs
+            anchor = nowElapsedMs
+        }
+        if (nowElapsedMs - anchor < sustainedClearanceMs) return false
+
+        val state = memoryStateProvider() ?: return false
+        if (state.lowMemory) return false
+        if (state.totalBytes > 0L &&
+            state.availableBytes < (state.totalBytes * recoveryAvailableFraction)
+        ) {
+            return false
+        }
+
+        isMemoryPressured = false
+        // Re-anchor so a re-latch after this release must earn its own full window.
+        lastPressureSignalMs = Long.MIN_VALUE
+        lastTrimMemoryLevel = 0
+        Log.i(
+            TAG,
+            "Memory pressure cleared (sustained clearance, ${sustainedClearanceMs}ms, " +
+                "available=${state.availableBytes / 1048576}MB/${state.totalBytes / 1048576}MB)"
+        )
+        for (l in listeners) {
+            l.onMemoryPressure(0, false)
+        }
+        return true
+    }
+
+    /** The platform's current memory state, as the corroboration [evaluateMemoryRecovery] needs. */
+    data class DeviceMemoryState(
+        val lowMemory: Boolean,
+        val availableBytes: Long,
+        val totalBytes: Long
+    )
+
+    /** Injected clock so the sustained-clearance window is deterministically testable. */
+    private var clockSource: () -> Long = {
+        com.example.engine.capture.FrameClock.elapsedRealtimeNs() / 1_000_000L
+    }
+
+    private fun nowMs(): Long = clockSource()
+
+    /** How long the platform must show clearance before a latch is released. */
+    @Volatile
+    var sustainedClearanceMs: Long = SUSTAINED_CLEARANCE_MS
+
+    /**
+     * Available RAM must be at least this fraction of total before the latch clears. Below it the
+     * device is still short of memory even if the platform has stopped flagging low memory.
+     */
+    @Volatile
+    var recoveryAvailableFraction: Float = RECOVERY_AVAILABLE_FRACTION
+
+    private var memoryStateProvider: () -> DeviceMemoryState? = { readPlatformMemoryState() }
+
+    private fun readPlatformMemoryState(): DeviceMemoryState? {
+        val ctx = context ?: return null
+        return try {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            DeviceMemoryState(info.lowMemory, info.availMem, info.totalMem)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Test seam: substitutes the clock and the platform memory read so the recovery policy is
+     * assertable headless, without a real device or a real `ActivityManager`.
+     */
+    fun configureRecoveryForTests(
+        clock: () -> Long,
+        memoryState: () -> DeviceMemoryState?
+    ) {
+        clockSource = clock
+        memoryStateProvider = memoryState
     }
 
     /** Human-readable name for a `ComponentCallbacks2` trim level, so a capture is self-describing. */
@@ -272,6 +402,7 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
     fun clearMemoryPressure() {
         val wasLatched = isMemoryPressured
         lastTrimMemoryLevel = 0
+        lastPressureSignalMs = Long.MIN_VALUE
         if (!wasLatched) return
         isMemoryPressured = false
         // The other half of the latch's audit trail: without this, a capture cannot distinguish

@@ -807,6 +807,10 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         applyRenderThreadPriorityOnGlThread()
         val drawStartNano = System.nanoTime()
         val nowElapsedNs = FrameClock.elapsedRealtimeNs()
+        // The Lens generation this frame belongs to, read at frame *start*. Arming happens on the
+        // main thread, so a frame already in progress when a Lens is selected must not be allowed to
+        // close the new measurement — that produced the sub-millisecond LATs on device.
+        val frameLensGeneration = phase0Telemetry.activation.generation
 
         // Category 9 Phase 0: open the frame's trace section and GPU timer. Telemetry only — nothing
         // recorded here is read by the governor, so this cannot change rendering output.
@@ -1000,7 +1004,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // debug-only stat and its meaning must not shift underneath it.
         val frameWallMs = (System.nanoTime() - drawStartNano) / 1_000_000f
         val cpuFrameMs = (frameWallMs - bufferAcquireMs - snapshotReadbackMs).coerceAtLeast(0f)
-        recordActivationProgress(nowElapsedNs)
+        recordActivationProgress(nowElapsedNs, frameLensGeneration)
         phase0Telemetry.onFrameEnd(
             frameIntervalMs = frameIntervalMs,
             cpuFrameMs = cpuFrameMs,
@@ -1029,9 +1033,14 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
      * [LIMITATION] The end point is the end of `onDrawFrame`, where `GLSurfaceView` submits the buffer;
      * the real present follows up to one display period later. LAT is accurate to ~±1 vsync and is
      * measured on this device — the reference's 650 ms threshold transfers, its published figure does not.
+     *
+     * [frameLensGeneration] is the generation read at frame **start**. A Lens selected while this
+     * frame was already in flight bumps the generation, so this frame belongs to the previous Lens and
+     * must not close the new measurement. Passing it through is what prevents the sub-millisecond
+     * LATs that an in-flight completion produced.
      */
-    private fun recordActivationProgress(nowElapsedNs: Long) {
-        phase0Telemetry.activation.markFramePresented(nowElapsedNs)
+    private fun recordActivationProgress(nowElapsedNs: Long, frameLensGeneration: Long) {
+        phase0Telemetry.activation.markFramePresented(nowElapsedNs, frameLensGeneration)
     }
 
     /**
