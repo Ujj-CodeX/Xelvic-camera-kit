@@ -1,0 +1,270 @@
+{
+  "schema": "xfilter/3",
+  "id": "ref_natural_beauty",
+  "name": "Natural Beauty",
+  "version": "1.0.0",
+  "description": "Natural skin retouch, restrained lip and cheek tint, local nose highlight and subtle nasal alar slimming. Landmark-driven, no custom shaders.",
+  "preview": "preview.jpg",
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "runtime@3",
+      "node.post@1",
+      "post.warp@1",
+      "post.bilateral@1",
+      "post.softFocus@1",
+      "post.colorGrade@1",
+      "pixel.recolor@1",
+      "behavior.map@1"
+    ],
+    "faces": 1
+  },
+  "assets": [
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "uri": "preview.jpg",
+      "sha256": "9a060c5a0dd65fa9424de7de8c7ad514aa65eda0392b2bd002b3471f259d2923",
+      "bytes": 10430
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "params": {
+    "smoothStrength": {
+      "type": "float",
+      "default": 0.55,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "poreDetail": {
+      "type": "float",
+      "default": 0.78,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "skinWarmth": {
+      "type": "float",
+      "default": 0.045,
+      "min": -1,
+      "max": 1
+    },
+    "skinExposure": {
+      "type": "float",
+      "default": 0.065,
+      "min": -1,
+      "max": 1
+    },
+    "noseHighlight": {
+      "type": "float",
+      "default": 0.075,
+      "min": -1,
+      "max": 1
+    },
+    "softGlow": {
+      "type": "float",
+      "default": 0.17,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "noseSlimming": {
+      "type": "float",
+      "default": 0.32,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "lipTintStrength": {
+      "type": "float",
+      "default": 0.1,
+      "min": 0,
+      "max": 0.7
+    },
+    "cheekTintStrength": {
+      "type": "float",
+      "default": 0.105,
+      "min": 0,
+      "max": 0.7
+    }
+  },
+  "nodes": [
+    {
+      "id": "natural_lip_tint",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:lips",
+      "params": {
+        "color": "#B9797C",
+        "strength": "$lipTintStrength",
+        "luminancePreserve": 0.96,
+        "featherPx": 4.0,
+        "intensity": 1.0
+      },
+      "renderOrder": 10
+    },
+    {
+      "id": "soft_cheek_blush",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:cheeks",
+      "params": {
+        "color": "#C98787",
+        "strength": "$cheekTintStrength",
+        "luminancePreserve": 0.96,
+        "featherPx": 4.0,
+        "intensity": 1.0
+      },
+      "renderOrder": 20
+    },
+    {
+      "id": "skin_bilateral_smooth",
+      "type": "post",
+      "effect": "bilateral",
+      "params": {
+        "amount": "$smoothStrength",
+        "radius": 3.0,
+        "edgePreserve": 0.9,
+        "detailPreserve": "$poreDetail",
+        "intensity": 1.0
+      },
+      "opacity": 1.0,
+      "renderOrder": 100,
+      "mask": "$mask:skin"
+    },
+    {
+      "id": "skin_tone_balance",
+      "type": "post",
+      "effect": "colorGrade",
+      "params": {
+        "warmth": "$skinWarmth",
+        "contrast": 0.99,
+        "saturation": 1.015,
+        "exposure": "$skinExposure",
+        "tint": 0.008,
+        "intensity": 0.75
+      },
+      "opacity": 1.0,
+      "renderOrder": 110,
+      "mask": "$mask:skin"
+    },
+    {
+      "id": "nose_highlight",
+      "type": "post",
+      "effect": "colorGrade",
+      "params": {
+        "exposure": "$noseHighlight",
+        "brightness": 0.015,
+        "contrast": 1.0,
+        "saturation": 1.0,
+        "intensity": 0.65
+      },
+      "opacity": 1.0,
+      "renderOrder": 120,
+      "mask": "$mask:nose_bridge"
+    },
+    {
+      "id": "soft_skin_glow",
+      "type": "post",
+      "effect": "softFocus",
+      "params": {
+        "amount": "$softGlow",
+        "radius": 2.8,
+        "threshold": 0.72,
+        "warmth": 0.025,
+        "intensity": 0.45
+      },
+      "opacity": 1.0,
+      "renderOrder": 130,
+      "mask": "$mask:skin"
+    },
+    {
+      "id": "subtle_nose_shape",
+      "type": "post",
+      "effect": "warp",
+      "params": {
+        "jawSlim": 0.0,
+        "eyeEnlarge": 0.0,
+        "noseSlim": "$noseSlimming",
+        "chinVLine": 0.0,
+        "radiusFW": 0.4,
+        "intensity": 0.85
+      },
+      "opacity": 1.0,
+      "renderOrder": 140
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "fade_beauty_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0.0,
+        1.0
+      ],
+      "outputRange": [
+        0.0,
+        1.0
+      ],
+      "writes": [
+        {
+          "path": "natural_lip_tint.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "soft_cheek_blush.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_bilateral_smooth.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_tone_balance.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "nose_highlight.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "soft_skin_glow.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "subtle_nose_shape.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "tiers": {
+    "A": {},
+    "B": {
+      "paramOverrides": {
+        "post:skin_bilateral_smooth.radius": 2.0,
+        "post:soft_skin_glow.amount": 0.09
+      }
+    },
+    "C": {
+      "hideNodes": [
+        "skin_bilateral_smooth",
+        "soft_skin_glow",
+        "subtle_nose_shape",
+        "nose_highlight"
+      ]
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "timeSec": 0.5,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 8,
+    "maxBehaviors": 2,
+    "maxPackageBytes": 65536
+  }
+}
