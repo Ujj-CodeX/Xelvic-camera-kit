@@ -234,6 +234,7 @@ class PackagePreloader @JvmOverloads constructor(
                 failureReasons[packageId] = reason
                 return PreloadResult.Failure(packageId, reason)
             }
+            for (warning in manifestVal.warnings) Log.w(TAG, "preload $packageId: $warning")
 
             val assetsArr = manifestJson.optJSONArray("assets")
             if (assetsArr != null) {
@@ -252,6 +253,13 @@ class PackagePreloader @JvmOverloads constructor(
                     }
                 }
             }
+            val contentVal = PackageBudgets.validateContent(manifestJson, packageDir)
+            if (!contentVal.isValid) {
+                val reason = contentVal.errorReason ?: "Package budget check failed for '$packageId'"
+                failureReasons[packageId] = reason
+                return PreloadResult.Failure(packageId, reason)
+            }
+            for (warning in contentVal.warnings) Log.w(TAG, "preload $packageId: $warning")
             stages.add(Stage.VALIDATED)
 
             // 2. COMPILE

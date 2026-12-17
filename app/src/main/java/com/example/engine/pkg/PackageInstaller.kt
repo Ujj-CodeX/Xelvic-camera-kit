@@ -1,6 +1,7 @@
 package com.example.engine.pkg
 
 import android.content.Context
+import android.util.Log
 import com.example.engine.scene.CompiledEffect
 import org.json.JSONObject
 import java.io.File
@@ -20,6 +21,10 @@ import java.util.zip.ZipInputStream
  * budget measurement -> immutable CompiledEffect.
  */
 class PackageInstaller(private val context: Context) {
+
+    private companion object {
+        const val TAG = "PackageInstaller"
+    }
 
     sealed class InstallResult {
         data class Success(val effect: CompiledEffect, val packageDir: File) : InstallResult()
@@ -117,6 +122,7 @@ class PackageInstaller(private val context: Context) {
                 tempDir.deleteRecursively()
                 return InstallResult.Failure("Manifest validation failed: ${valResult.errorReason}")
             }
+            for (warning in valResult.warnings) Log.w(TAG, "install $packageId: $warning")
 
             // 3. Validate assets (hashes, byte counts, signatures, and GLB structure)
             val assetsArr = manifestJson.optJSONArray("assets")
@@ -135,6 +141,16 @@ class PackageInstaller(private val context: Context) {
                     }
                 }
             }
+
+            // 3b. Content budgets (Category 9 P2.2): whole-directory bytes, intrinsic texture
+            // dimensions and distinct-asset geometry. Separate from manifest validation because it
+            // needs the extracted files; a declared ceiling can only be checked once they exist.
+            val contentVal = PackageBudgets.validateContent(manifestJson, tempDir)
+            if (!contentVal.isValid) {
+                tempDir.deleteRecursively()
+                return InstallResult.Failure("Package budget check failed: ${contentVal.errorReason}")
+            }
+            for (warning in contentVal.warnings) Log.w(TAG, "install $packageId: $warning")
 
             // 4. Compile effect (resolves selectors, paths, params, expressions, cycles, topology, budgets)
             val compiled = try {
@@ -184,6 +200,7 @@ class PackageInstaller(private val context: Context) {
 
         val manifestVal = PackageValidator.validateManifest(manifestJson)
         if (!manifestVal.isValid) return manifestVal
+        for (warning in manifestVal.warnings) Log.w(TAG, "revalidate ${packageDir.name}: $warning")
 
         val assetsArr = manifestJson.optJSONArray("assets")
         if (assetsArr != null) {
@@ -199,6 +216,12 @@ class PackageInstaller(private val context: Context) {
             }
         }
 
-        return PackageValidator.ValidationResult.success()
+        val contentVal = PackageBudgets.validateContent(manifestJson, packageDir)
+        if (!contentVal.isValid) return contentVal
+        for (warning in contentVal.warnings) Log.w(TAG, "revalidate ${packageDir.name}: $warning")
+
+        // Warnings are returned as well as logged: a caller that quarantines or reports a package
+        // needs the reason the package was accepted *with advice*, not only the log line.
+        return PackageValidator.ValidationResult.success(manifestVal.warnings + contentVal.warnings)
     }
 }

@@ -62,7 +62,10 @@
     },
     {
       "id": "B",
-      "textureMaxSize": 512
+      "textureMaxSize": 512,
+      "passScaleOverrides": {
+        "beauty_skin_soften": 0.5
+      }
     },
     {
       "id": "C",

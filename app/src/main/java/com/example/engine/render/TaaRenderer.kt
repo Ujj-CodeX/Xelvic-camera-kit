@@ -133,6 +133,51 @@ class TaaRenderer {
     var targetsReady: Boolean = false
         private set
 
+    /** Owner-scoped estimate: velocity + resolve + two history textures at the current size. */
+    val estimatedTargetBytes: Long
+        get() = if (targetsReady) RtMemoryBudget.taaTargetBytes(width, height) else 0L
+
+    /**
+     * Releases the TAA targets when the feature is inactive. Keeps the programs and VAO/VBO, so
+     * reactivation is `ensureTargets` only (no shader recompilation). Must run on the GL thread.
+     *
+     * The generation guard makes a queued trim a no-op if the EGL context was lost between the
+     * request and the GL-thread execution; deleting old-context names against the new context is the
+     * invalid-delete failure class. [resourceOwner] may be null only in headless tests.
+     *
+     * @return the estimated bytes released.
+     */
+    fun trimIdleTargets(resourceOwner: GlResourceOwner?, expectedContextGeneration: Int): Long {
+        if (resourceOwner != null &&
+            resourceOwner.contextGeneration != expectedContextGeneration
+        ) {
+            return 0L
+        }
+        if (!targetsReady) return 0L
+        val bytes = estimatedTargetBytes
+        releaseTargets(resourceOwner)
+        return bytes
+    }
+
+    /** JVM-test seam: set the logical target state without an EGL context. Issues no GL calls. */
+    internal fun setTargetStateForTest(width: Int, height: Int, ready: Boolean) {
+        this.width = width
+        this.height = height
+        this.targetsReady = ready
+    }
+
+    /**
+     * P4.2: invalidates the per-frame velocity and resolve colour attachments after `resolve` has
+     * copied the result to the scene target. History textures are deliberate temporal state and are
+     * never invalidated.
+     */
+    fun invalidateTransientFramebuffers(invalidator: GlFramebufferInvalidator) {
+        if (!targetsReady) return
+        if (velocityFbo != 0) invalidator.invalidateColor(velocityFbo, "taaVelocity")
+        val resolveFbo = resolveFbos[historyRead]
+        if (resolveFbo != 0) invalidator.invalidateColor(resolveFbo, "taaResolve")
+    }
+
     fun init(resourceOwner: GlResourceOwner?) {
         if (velocityProgram != 0 || !hasActiveGlContext()) return
         try {

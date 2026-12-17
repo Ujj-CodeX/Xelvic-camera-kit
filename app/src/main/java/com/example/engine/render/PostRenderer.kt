@@ -3,6 +3,7 @@ package com.example.engine.render
 import android.graphics.Bitmap
 import android.opengl.EGL14
 import android.opengl.GLES30
+import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.PackageValidator
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.scene.CompiledEffect
@@ -92,6 +93,15 @@ class PostRenderer {
             "sharpen",
             "depthFade"
         )
+
+        /**
+         * Effects the canonical post path may render into a reduced-resolution temp. The first
+         * release is deliberately limited to the beauty family; other effects stay full-res.
+         */
+        val SCALABLE_POST_EFFECTS: Set<String> = setOf("skinSoften", "bilateral", "softFocus")
+
+        fun isScalablePostEffect(effectName: String): Boolean =
+            normalizeEffectName(effectName) in SCALABLE_POST_EFFECTS
 
         private val SKIN_SOFTEN_PARAM_SPECS = mapOf(
             "amount" to ParamSpec(defaultValue = 0.35f, minValue = 0.0f, maxValue = 1.0f),
@@ -976,6 +986,28 @@ class PostRenderer {
             }
         """
 
+        /**
+         * P4.1: full-resolution composite of a reduced-resolution beauty result. The base is the
+         * untouched full-res source, the effect is the scaled result, and the mask is the full-res
+         * skin/region mask. Details outside the mask therefore come from the full-res base, not from
+         * the scaled blur.
+         */
+        private const val FS_SCALED_COMPOSITE = """#version 300 es
+            precision mediump float;
+            in vec2 vTexCoord;
+            uniform sampler2D uBaseTex;
+            uniform sampler2D uEffectTex;
+            uniform sampler2D uMaskTex;
+            uniform int uHasMask;
+            out vec4 fragColor;
+            void main() {
+                vec4 base = texture(uBaseTex, vTexCoord);
+                vec4 effect = texture(uEffectTex, vTexCoord);
+                float m = uHasMask == 1 ? clamp(texture(uMaskTex, vTexCoord).r, 0.0, 1.0) : 1.0;
+                fragColor = mix(base, effect, m);
+            }
+        """
+
         internal const val FS_POST = """#version 300 es
             precision mediump float;
             in vec2 vTexCoord;
@@ -1307,6 +1339,7 @@ class PostRenderer {
     }
 
     private var program = 0
+    private var scaledCompositeProgram = 0
     private var quadVao = 0
     private var quadVbo = 0
     private var pingPongFbo = 0
@@ -1330,6 +1363,33 @@ class PostRenderer {
         private set
 
     var lastUsedQuarterResTarget: Boolean = false
+        private set
+
+    /**
+     * P4.1: the render-path plan for each canonical post pass this frame. This is deliberately
+     * stronger than "a temp was leased": it records the scale the renderer selected, the output
+     * dimensions, and whether a reduced-resolution target was actually used (or why it fell back).
+     */
+    data class PostPassPlan(
+        val nodeId: String,
+        val effect: String,
+        val requestedScale: Float,
+        val appliedScale: Float,
+        val outputWidth: Int,
+        val outputHeight: Int,
+        val usedScaledTarget: Boolean,
+        val fallbackReason: String?
+    )
+
+    private val postPassPlans = ArrayList<PostPassPlan>(16)
+    val lastPostPassPlans: List<PostPassPlan>
+        get() = postPassPlans
+
+    var lastScaledPassCount: Int = 0
+        private set
+
+    /** Reason the most recent requested scale could not be used, or null. */
+    var lastPostScaleFallback: String? = null
         private set
 
     var lastBoundLutTexId: Int = 0
@@ -1365,6 +1425,7 @@ class PostRenderer {
     @JvmOverloads
     fun init(resourceOwner: GlResourceOwner? = null) {
         program = 0
+        scaledCompositeProgram = 0
         quadVao = 0
         quadVbo = 0
         pingPongFbo = 0
@@ -1376,6 +1437,8 @@ class PostRenderer {
         try {
             program = createProgram(VS_POST, FS_POST)
             if (program != 0) resourceOwner?.trackProgram(program)
+            scaledCompositeProgram = createProgram(VS_POST, FS_SCALED_COMPOSITE)
+            if (scaledCompositeProgram != 0) resourceOwner?.trackProgram(scaledCompositeProgram)
 
             val quadVertices = floatArrayOf(
                 // x, y,    u, v
@@ -1544,12 +1607,22 @@ class PostRenderer {
          * R6: internal format of the ping-pong pair. Callers pass RGBA16F for FP16 named targets
          * so the post chain stays FP16; the scene target stays RGBA8.
          */
-        pingPongInternalFormat: Int = GLES30.GL_RGBA8
+        pingPongInternalFormat: Int = GLES30.GL_RGBA8,
+        /**
+         * P4.1: per-post-node scale aligned with [postIndices]. Empty means full-res for every node.
+         * Only [SCALABLE_POST_EFFECTS] are honored; other effects stay at 1.0.
+         */
+        postScales: FloatArray = FloatArray(0),
+        /** P4.2: receives the post ping-pong/temp invalidations after their last read. */
+        invalidator: GlFramebufferInvalidator? = null
     ): Int {
         executedPassesScratch.clear()
+        postPassPlans.clear()
         lastExecutedPostCount = 0
         lastUsedHalfResTarget = false
         lastUsedQuarterResTarget = false
+        lastScaledPassCount = 0
+        lastPostScaleFallback = null
         lastBoundLutTexId = 0
         if (postCount <= 0 || viewportWidth <= 0 || viewportHeight <= 0) return 0
 
@@ -1598,34 +1671,46 @@ class PostRenderer {
             val baseIntensity = (params["intensity"] ?: 1.0f).coerceIn(0f, 1f) * nodeOpacity
             if (baseIntensity <= 0.001f) continue
 
-            // Lease multi-scale RtPool targets and optional region mask target ($mask:skin or node.faceMeshRegion)
-            var skinMaskTarget: RtPool.PooledRenderTarget? = null
-            if (effectName == "skinSoften" || effectName == "bilateral") {
-                if (rtPool != null) {
-                    val halfRt = rtPool.acquireTemp(
+            // P4.1: resolve the scale and select a genuinely usable reduced-resolution target.
+            // The plan is recorded even headless; the GL branch below only uses it when a full-res
+            // source texture and the ping-pong chain are available.
+            val requestedScale = if (isScalablePostEffect(effectName)) {
+                TierPolicy.snapPostScale(postScales.getOrElse(k) { 1f })
+            } else {
+                1f
+            }
+            var scaledTarget: RtPool.PooledRenderTarget? = null
+            var appliedScale = 1f
+            var fallbackReason: String? = null
+            if (requestedScale < 1f) {
+                if (rtPool == null) {
+                    fallbackReason = "noRtPool"
+                } else {
+                    val rtFormat = if (pingPongFormatFor(pingPongInternalFormat) == GLES30.GL_RGBA16F) {
+                        RtPool.RtFormat.RGBA16F
+                    } else {
+                        RtPool.RtFormat.RGBA8
+                    }
+                    val temp = rtPool.acquireTemp(
                         baseWidth = viewportWidth,
                         baseHeight = viewportHeight,
-                        format = RtPool.RtFormat.RGBA8,
-                        scaleFactor = RtPool.RtScale.HALF.factor,
-                        debugLabel = "skinSoftenHalf",
+                        format = rtFormat,
+                        scaleFactor = requestedScale,
+                        debugLabel = if (requestedScale == 0.5f) "postHalf" else "postQuarter",
                         resourceOwner = resourceOwner
                     )
-                    lastUsedHalfResTarget = halfRt.width == rtPool.computeScaledDimension(viewportWidth, RtPool.RtScale.HALF.factor)
-                }
-            } else if (effectName == "softFocus") {
-                if (rtPool != null) {
-                    val quarterRt = rtPool.acquireTemp(
-                        baseWidth = viewportWidth,
-                        baseHeight = viewportHeight,
-                        format = RtPool.RtFormat.RGBA8,
-                        scaleFactor = RtPool.RtScale.QUARTER.factor,
-                        debugLabel = "softFocusQuarter",
-                        resourceOwner = resourceOwner
-                    )
-                    lastUsedQuarterResTarget = quarterRt.width == rtPool.computeScaledDimension(viewportWidth, RtPool.RtScale.QUARTER.factor)
+                    if (temp.width <= 0 || temp.height <= 0 ||
+                        temp.width >= viewportWidth || temp.height >= viewportHeight
+                    ) {
+                        fallbackReason = "invalidScaledTarget"
+                    } else {
+                        scaledTarget = temp
+                        appliedScale = requestedScale
+                    }
                 }
             }
 
+            var skinMaskTarget: RtPool.PooledRenderTarget? = null
             val wantsSkinMask = node.faceMeshRegion != null || effectName == "bilateral" || effectName == "skinSoften"
             if (wantsSkinMask && regionMask != null && rtPool != null && faceState.isVisible) {
                 val maskIdStr = (node.faceMeshRegion ?: "skin").removePrefix("\$mask:").trim().lowercase().replace('-', '_')
@@ -1679,6 +1764,9 @@ class PostRenderer {
                 params
             }
 
+            var usedScaled = false
+            var actualScale = appliedScale
+            var planFallback = fallbackReason
             if (glActive && pingPongFbo != 0 && pingPongTex != 0) {
                 GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
                 GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -1704,21 +1792,113 @@ class PostRenderer {
                     dstFboId = targetFbo
                 }
 
-                drawGlPostNode(
-                    effectName = effectName,
-                    params = effectiveParams,
-                    baseIntensity = baseIntensity,
-                    viewportWidth = viewportWidth,
-                    viewportHeight = viewportHeight,
-                    targetFbo = dstFboId,
-                    directInputTexId = srcTexId,
-                    skinMaskTexId = skinMaskTarget?.texId ?: 0,
-                    lutTexId = lutTexId,
-                    lutLayout = lutLayout,
-                    faceState = faceState,
-                    regionMask = regionMask
-                )
+                val temp = scaledTarget
+                if (temp != null && canPingPongDirect && srcTexId != 0) {
+                    // 1. Draw the effect into the reduced-resolution target, sampling the full-res
+                    // source at the full-res texel step so the blur radius is resolution-independent.
+                    drawGlPostNode(
+                        effectName = effectName,
+                        params = effectiveParams,
+                        baseIntensity = baseIntensity,
+                        viewportWidth = temp.width,
+                        viewportHeight = temp.height,
+                        targetFbo = temp.fboId,
+                        directInputTexId = srcTexId,
+                        skinMaskTexId = 0,
+                        lutTexId = lutTexId,
+                        lutLayout = lutLayout,
+                        faceState = faceState,
+                        regionMask = regionMask,
+                        texelSourceWidth = viewportWidth,
+                        texelSourceHeight = viewportHeight
+                    )
+                    // 2. Composite the scaled effect back over the untouched full-res base using
+                    // the full-res mask. Detail outside the mask stays full-resolution.
+                    if (drawScaledComposite(
+                            dstFboId = dstFboId,
+                            width = viewportWidth,
+                            height = viewportHeight,
+                            baseTexId = srcTexId,
+                            effectTexId = temp.texId,
+                            maskTexId = skinMaskTarget?.texId ?: 0
+                        )
+                    ) {
+                        usedScaled = true
+                        actualScale = appliedScale
+                        // P4.2: the scaled temp has just been sampled by the composite.
+                        invalidator?.invalidateColor(temp.fboId, "postScaled")
+                    } else {
+                        planFallback = "compositeFailed"
+                        actualScale = 1f
+                        drawGlPostNode(
+                            effectName = effectName,
+                            params = effectiveParams,
+                            baseIntensity = baseIntensity,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            targetFbo = dstFboId,
+                            directInputTexId = srcTexId,
+                            skinMaskTexId = skinMaskTarget?.texId ?: 0,
+                            lutTexId = lutTexId,
+                            lutLayout = lutLayout,
+                            faceState = faceState,
+                            regionMask = regionMask
+                        )
+                        // The temp was drawn but is not part of the visible result; its contents are
+                        // no longer needed either.
+                        invalidator?.invalidateColor(temp.fboId, "postScaled")
+                    }
+                } else {
+                    if (requestedScale < 1f && planFallback == null) {
+                        planFallback = if (!canPingPongDirect || srcTexId == 0) {
+                            "noDirectInput"
+                        } else {
+                            "scaledTargetUnavailable"
+                        }
+                    }
+                    drawGlPostNode(
+                        effectName = effectName,
+                        params = effectiveParams,
+                        baseIntensity = baseIntensity,
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight,
+                        targetFbo = dstFboId,
+                        directInputTexId = srcTexId,
+                        skinMaskTexId = skinMaskTarget?.texId ?: 0,
+                        lutTexId = lutTexId,
+                        lutLayout = lutLayout,
+                        faceState = faceState,
+                        regionMask = regionMask
+                    )
+                }
+            } else if (glActive) {
+                // No usable ping-pong pair: preserve the full-res path exactly.
+                if (requestedScale < 1f) planFallback = "noPingPong"
             }
+
+            // Headless planning still records the selected reduced target, so tests can assert the
+            // render path rather than a mere lease. The GL branch above overwrites these on fallback.
+            val planScaled = usedScaled || (!glActive && scaledTarget != null)
+            if (planScaled) {
+                lastScaledPassCount++
+                if (actualScale == 0.5f) lastUsedHalfResTarget = true
+                if (actualScale == 0.25f) lastUsedQuarterResTarget = true
+            }
+            if (planFallback != null) lastPostScaleFallback = planFallback
+            val outputW = if (planScaled) scaledTarget!!.width else viewportWidth
+            val outputH = if (planScaled) scaledTarget!!.height else viewportHeight
+            postPassPlans.add(
+                PostPassPlan(
+                    nodeId = node.id,
+                    effect = effectName,
+                    requestedScale = requestedScale,
+                    appliedScale = if (planScaled) actualScale else 1f,
+                    outputWidth = outputW,
+                    outputHeight = outputH,
+                    usedScaledTarget = planScaled,
+                    fallbackReason = planFallback
+                )
+            )
 
             executedPassesScratch.add(
                 ExecutedPostPass(
@@ -1750,6 +1930,10 @@ class PostRenderer {
                     GLES30.GL_COLOR_BUFFER_BIT,
                     GLES30.GL_NEAREST
                 )
+            }
+            // P4.2: no reader remains for the ping-pong colour after the final blit.
+            if (pingPongFbo != 0) {
+                invalidator?.invalidateColor(pingPongFbo, "postPingPong")
             }
             GLES30.glBindVertexArray(0)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
@@ -1981,6 +2165,67 @@ class PostRenderer {
         return true
     }
 
+    /**
+     * P4.1: composites a reduced-resolution effect result over the untouched full-res base using
+     * the full-res skin/region mask. Returns false when the program/quad/targets are unavailable;
+     * the caller then runs the normal full-res pass exactly once.
+     */
+    private fun drawScaledComposite(
+        dstFboId: Int,
+        width: Int,
+        height: Int,
+        baseTexId: Int,
+        effectTexId: Int,
+        maskTexId: Int
+    ): Boolean {
+        if (scaledCompositeProgram == 0 || quadVao == 0 || baseTexId == 0 || effectTexId == 0) {
+            return false
+        }
+        if (width <= 0 || height <= 0) return false
+        return try {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, dstFboId)
+            GLES30.glViewport(0, 0, width, height)
+            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+            GLES30.glDepthMask(false)
+            GLES30.glDisable(GLES30.GL_BLEND)
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
+            GLES30.glColorMask(true, true, true, true)
+            GLES30.glUseProgram(scaledCompositeProgram)
+            GLES30.glBindVertexArray(quadVao)
+
+            val uBase = GLES30.glGetUniformLocation(scaledCompositeProgram, "uBaseTex")
+            val uEffect = GLES30.glGetUniformLocation(scaledCompositeProgram, "uEffectTex")
+            val uMask = GLES30.glGetUniformLocation(scaledCompositeProgram, "uMaskTex")
+            val uHasMask = GLES30.glGetUniformLocation(scaledCompositeProgram, "uHasMask")
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, baseTexId)
+            GLES30.glUniform1i(uBase, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, effectTexId)
+            GLES30.glUniform1i(uEffect, 1)
+            if (maskTexId != 0) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, maskTexId)
+                GLES30.glUniform1i(uMask, 2)
+                GLES30.glUniform1i(uHasMask, 1)
+            } else {
+                GLES30.glUniform1i(uHasMask, 0)
+            }
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+            GLES30.glBindVertexArray(0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun drawGlPostNode(
         effectName: String,
         params: Map<String, Float>,
@@ -1994,7 +2239,13 @@ class PostRenderer {
         lutLayout: IntArray = intArrayOf(64, 8, 512, 512),
         depthTexId: Int = 0,
         faceState: FaceState,
-        regionMask: RegionMaskPass? = null
+        regionMask: RegionMaskPass? = null,
+        /**
+         * P4.1: dimensions of the texture being sampled when it differs from the output viewport
+         * (a reduced-resolution pass sampling the full-res source). 0 means use the viewport.
+         */
+        texelSourceWidth: Int = 0,
+        texelSourceHeight: Int = 0
     ) {
         val uSceneTex = GLES30.glGetUniformLocation(program, "uSceneTex")
         val uSkinMaskTex = GLES30.glGetUniformLocation(program, "uSkinMaskTex")
@@ -2040,17 +2291,19 @@ class PostRenderer {
             GLES30.glCopyTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 0, 0, viewportWidth, viewportHeight)
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, targetFbo)
         }
-        val resScale = max(1.0f, kotlin.math.min(viewportWidth, viewportHeight).toFloat() / 360.0f)
+        val texelW = if (texelSourceWidth > 0) texelSourceWidth else viewportWidth
+        val texelH = if (texelSourceHeight > 0) texelSourceHeight else viewportHeight
+        val resScale = max(1.0f, kotlin.math.min(texelW, texelH).toFloat() / 360.0f)
         GLES30.glUniform2f(
             uTexelSize,
-            resScale / viewportWidth.toFloat(),
-            resScale / viewportHeight.toFloat()
+            resScale / texelW.toFloat(),
+            resScale / texelH.toFloat()
         )
         if (uRawTexelSize >= 0) {
             GLES30.glUniform2f(
                 uRawTexelSize,
-                1.0f / viewportWidth.toFloat(),
-                1.0f / viewportHeight.toFloat()
+                1.0f / texelW.toFloat(),
+                1.0f / texelH.toFloat()
             )
         }
         GLES30.glUniform1i(uSceneTex, 0)
@@ -3181,17 +3434,20 @@ class PostRenderer {
             if (quadVao != 0) resourceOwner.queueDeleteVao(quadVao)
             if (quadVbo != 0) resourceOwner.queueDeleteBuffer(quadVbo)
             if (program != 0) resourceOwner.queueDeleteProgram(program)
+            if (scaledCompositeProgram != 0) resourceOwner.queueDeleteProgram(scaledCompositeProgram)
         } else if (hasActiveGlContext()) {
             try {
                 if (quadVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(quadVao), 0)
                 if (quadVbo != 0) GLES30.glDeleteBuffers(1, intArrayOf(quadVbo), 0)
                 if (program != 0) GLES30.glDeleteProgram(program)
+                if (scaledCompositeProgram != 0) GLES30.glDeleteProgram(scaledCompositeProgram)
             } catch (_: Throwable) {
             }
         }
         quadVao = 0
         quadVbo = 0
         program = 0
+        scaledCompositeProgram = 0
     }
 
     private fun releasePingPongFbo(resourceOwner: GlResourceOwner? = null) {

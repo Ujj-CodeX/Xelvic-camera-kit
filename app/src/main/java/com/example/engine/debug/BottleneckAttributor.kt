@@ -94,6 +94,18 @@ class BottleneckAttributor {
         val age = input.trackerAgeMs
         if (age.isFinite() && age > TRACKER_AGE_MS) return Bottleneck.TRACKER_WAIT
 
+        // Present/buffer starvation. Deliberately last: the CPU, GPU, encoder and tracker checks above
+        // win whenever they have evidence, so a dominant back-buffer wait can never mask a genuine
+        // compute/GPU overload. Both the frame interval and this wait are p95s over the same
+        // 120-sample window in Phase0Telemetry, so the share is a like-for-like comparison.
+        val buffer = input.bufferAcquireMs
+        if (input.bufferAcquireAvailability == MetricAvailability.MEASURED &&
+            buffer.isFinite() && buffer > 0f &&
+            buffer >= frame * PRESENT_LIMIT_SHARE
+        ) {
+            return Bottleneck.PRESENT_LIMITED
+        }
+
         // Frame is slow, but the signals that would say *why* were not measured. Say so rather than
         // guessing — a confident misdiagnosis sends someone optimising the wrong subsystem.
         return Bottleneck.UNKNOWN
@@ -137,6 +149,11 @@ class BottleneckAttributor {
         Bottleneck.TRACKER_WAIT ->
             "tracker age ${fmt(input.trackerAgeMs)}ms > ${TRACKER_AGE_MS.toInt()}ms"
 
+        Bottleneck.PRESENT_LIMITED ->
+            "buffer acquire ${fmt(input.bufferAcquireMs)}ms is " +
+                "${(PRESENT_LIMIT_SHARE * 100).toInt()}%+ of frame ${fmt(input.frameIntervalMs)}ms " +
+                "(cpu=${fmt(input.cpuDrawMs)}ms gpu=${fmt(input.gpuMs)}ms)"
+
         Bottleneck.DISPLAY_CAPPED ->
             "frame ${fmt(input.frameIntervalMs)}ms at panel cadence ${fmt(input.cadenceMs)}ms with no engine cost accounting for it"
 
@@ -157,7 +174,12 @@ class BottleneckAttributor {
         cachedBottleneck = null
     }
 
-    private companion object {
+    /**
+     * Public so the policy that consumes a verdict (the governor's display-capped suppression) can
+     * pin the thresholds it shares with the classifier rather than re-declaring them silently. The
+     * other constants stay policy-independent by design and are not meant to be read elsewhere.
+     */
+    companion object {
         /** `ThermalMonitor.THERMAL_STATUS_MODERATE`; duplicated so this stays policy-independent. */
         const val THERMAL_STATUS_MODERATE = 2
 
@@ -179,6 +201,13 @@ class BottleneckAttributor {
         const val CPU_SHARE = 0.7f
         const val ENCODER_SHARE = 0.5f
         const val TRACKER_AGE_MS = 120f
+
+        /**
+         * A measured back-buffer acquisition wait this large a share of the frame interval is the
+         * present/pipeline limit. The device-2 trace measured `dequeueBuffer` at 9.62 ms mean
+         * (66 % of the frame section), so half the interval is a deliberately conservative bar.
+         */
+        const val PRESENT_LIMIT_SHARE = 0.5f
     }
 }
 
@@ -196,6 +225,9 @@ enum class Bottleneck {
     MEMORY_PRESSURE,
     ENCODER_BOUND,
     TRACKER_WAIT,
+
+    /** A measured back-buffer wait explains the slow frame; the present path is the limit. */
+    PRESENT_LIMITED,
     UNKNOWN
 }
 
@@ -214,6 +246,13 @@ class AttributionInputs {
     var encoderDrainMs: Float = Float.NaN
     var trackerAgeMs: Float = Float.NaN
 
+    /**
+     * Back-buffer acquisition p95, measured over the same 120-sample window as the frame interval.
+     * `NaN`/`UNAVAILABLE` means the wait was not measured, never zero.
+     */
+    var bufferAcquireMs: Float = Float.NaN
+    var bufferAcquireAvailability: MetricAvailability = MetricAvailability.UNAVAILABLE
+
     fun reset() {
         frameIntervalMs = Float.NaN
         cpuDrawMs = Float.NaN
@@ -225,5 +264,7 @@ class AttributionInputs {
         isUnderReclaim = false
         encoderDrainMs = Float.NaN
         trackerAgeMs = Float.NaN
+        bufferAcquireMs = Float.NaN
+        bufferAcquireAvailability = MetricAvailability.UNAVAILABLE
     }
 }

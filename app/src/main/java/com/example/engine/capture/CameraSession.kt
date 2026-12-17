@@ -700,6 +700,19 @@ class CameraSession @JvmOverloads constructor(
     var isPaused: Boolean = false
         private set
 
+    /**
+     * Category 9 Phase 3 emergency latch: when true, analysis frames are rejected and closed exactly
+     * once, without changing the pause/stop lifecycle state. Set by the render view from
+     * `PerformanceGovernor.isEmergencyWorkloadSuspended`; cleared automatically below EMERGENCY.
+     */
+    @Volatile
+    var isEmergencySuspended: Boolean = false
+        private set
+
+    fun setEmergencySuspended(suspended: Boolean) {
+        isEmergencySuspended = suspended
+    }
+
     @Volatile
     var isStopped: Boolean = false
         private set
@@ -851,6 +864,11 @@ class CameraSession @JvmOverloads constructor(
         var handedToProvider = false
         try {
             if (isPaused) {
+                return false
+            }
+            // EMERGENCY/SHUTDOWN: stop submitting analysis work. The finally block below closes the
+            // proxy exactly once, so this is a drop, not a leak.
+            if (isEmergencySuspended) {
                 return false
             }
             ensureProviderStartedOnResume()

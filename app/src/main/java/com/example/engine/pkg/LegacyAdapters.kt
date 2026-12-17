@@ -116,6 +116,7 @@ object LegacyAdapters {
         adapted.put("assets", assets)
         adapted.put("materials", materials)
         adapted.put("nodes", nodes)
+        copyBudgets(json, adapted)
         return adapted
     }
 
@@ -164,6 +165,7 @@ object LegacyAdapters {
         adapted.put("assets", assets)
         adapted.put("materials", materials)
         adapted.put("nodes", nodes)
+        copyBudgets(json, adapted)
         return adapted
     }
 
@@ -497,6 +499,7 @@ object LegacyAdapters {
             adapted.put("tiers", json.getJSONArray("tiers"))
         }
 
+        copyBudgets(json, adapted)
         return adapted
     }
 
@@ -914,6 +917,24 @@ object LegacyAdapters {
             adapted.put("tiers", tiers)
         }
 
+        copyBudgets(json, adapted)
         return adapted
+    }
+
+    /**
+     * Category 9 Phase 2 (P2.1): carry an author's `budgets` declaration across an adaptation.
+     *
+     * `budgets` is not a schema feature — it is the author's own promise about the package's
+     * content, and it means the same thing whichever schema spelled the rest of the manifest. Every
+     * adapter therefore has to carry it verbatim, or the declaration would silently vanish on
+     * exactly the packages least likely to be re-authored.
+     *
+     * The copy is deep rather than a shared reference so an adapted manifest never aliases a caller's
+     * JSON tree. A malformed or non-object `budgets` is left for validation to reject: this must not
+     * throw.
+     */
+    private fun copyBudgets(from: JSONObject, to: JSONObject) {
+        val budgets = from.optJSONObject("budgets") ?: return
+        to.put("budgets", JSONObject(budgets.toString()))
     }
 }

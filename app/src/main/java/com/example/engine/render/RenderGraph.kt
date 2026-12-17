@@ -33,11 +33,24 @@ class RenderGraph {
 
     companion object {
         private const val TAG = "RenderGraph"
-        private const val MAX_SCENE_NODES = 128
+
+        /**
+         * Node indices this renderer may touch. Referenced from the evaluator's capacity so the
+         * renderer can never iterate past the slots the evaluator wrote (Category 9 F2).
+         */
+        private const val MAX_SCENE_NODES = SceneEvaluator.DEFAULT_CAPACITY
     }
+
+    /**
+     * The last package for which the capacity diagnostic was logged. Per package, not per frame: a
+     * package that exceeds the capacity would otherwise emit once per frame forever.
+     */
+    private var capacityDiagnosedPackageId: String? = null
 
     val resourceOwner = GlResourceOwner()
     val rtPool = RtPool()
+    /** P4.2: records/executes transient framebuffer invalidation for the current render frame. */
+    val transientInvalidator = GlFramebufferInvalidator(resourceOwner)
     val materials = MaterialRegistry()
     val textures = TextureCache(resourceOwner = resourceOwner)
     val sprites = SpriteRenderer()
@@ -258,6 +271,49 @@ class RenderGraph {
         private set
     var lastTaaVelocityDrawCount: Int = 0
         private set
+
+    /**
+     * Category 9 Phase 3: owner-scoped target estimate outside `RtPool` — TAA velocity/resolve/history
+     * plus the OIT layer set. MSAA is owned by the composition surface and added there. `0` is a valid
+     * estimate (no such targets allocated); the telemetry layer distinguishes it from `UNAVAILABLE`.
+     */
+    val ownerTargetBytes: Long
+        get() = taa.estimatedTargetBytes + oit.estimatedTargetBytes
+
+    /**
+     * Releases targets whose feature is currently inactive. Must run on the GL thread; callers on
+     * another thread queue it via `GLSurfaceView.queueEvent`.
+     *
+     * [expectedContextGeneration] is the generation observed when the release was requested. If the
+     * EGL context was lost in between, the handles belong to the old context and the trim is a no-op:
+     * issuing `glDelete*` against the new context is the context-loss invalid-delete failure class
+     * this guard prevents.
+     *
+     * @return the estimated bytes released.
+     */
+    fun trimIdlePostTargets(expectedContextGeneration: Int): Long {
+        if (resourceOwner.contextGeneration != expectedContextGeneration) return 0L
+        var released = 0L
+        if (!lastTaaActive) {
+            released += taa.trimIdleTargets(resourceOwner, expectedContextGeneration)
+        }
+        if (!lastOitActive) {
+            released += oit.trimIdleTargets(resourceOwner, expectedContextGeneration)
+        }
+        return released
+    }
+
+    /**
+     * EMERGENCY/SHUTDOWN: invalidate temporal state so the first frame after the suspension resumes
+     * without blending history from before the pause. Runs on the GL thread from `onDrawFrame`.
+     */
+    fun onWorkloadSuspended() {
+        taa.clearHistory()
+        taaLastKey = null
+        lastTaaActive = false
+        lastOitActive = false
+    }
+
     var lastTaaResolved: Boolean = false
         private set
 
@@ -513,6 +569,25 @@ class RenderGraph {
         }
     }
 
+    /**
+     * Marks every GL handle owned by this graph as belonging to a dead surface/context, **without
+     * issuing any GL call**. Called from `onSurfaceDestroyed`, where there may be no current
+     * context. The next `onSurfaceCreated`/`renderFrame` sees `areGlResourcesAllocated == false`
+     * and restores through [onContextRecreated] exactly once.
+     *
+     * This is the BUG-01 context-generation guard: a surface destroy must not leave the graph
+     * claiming that handles from the old context are still valid.
+     */
+    fun markSurfaceLost() {
+        rtPool.discardAllReferences()
+        loadedGlbModels.clear()
+        loadedGlbGenerations.clear()
+        taa.onContextLost()
+        oit.onContextLost()
+        areGlResourcesAllocated = false
+        allocatedContextGeneration = -1
+    }
+
     fun release() {
         resourceOwner.bindGlThread()
         if (!areGlResourcesAllocated && loadedGlbModels.isEmpty() && textures.size() == 0 && rtPool.totalAllocatedTargets == 0) {
@@ -587,7 +662,9 @@ class RenderGraph {
          */
         allowTemporalFrame: Boolean = true
     ) {
+        diagnoseNodeCapacity(effect, evaluator)
         resourceOwner.bindGlThread()
+        transientInvalidator.beginFrame()
         activeSceneResolveFboId = sceneFboId
         activeSceneMsaaFboId = sceneMsaaFboId
         activeSceneMsaaSamples = sceneMsaaSamples
@@ -651,7 +728,7 @@ class RenderGraph {
         val anyFaceTracked = isFaceTracked || additionalInstances.any {
             it.faceState.isVisible && it.faceState.fadeWeight >= 0.001f
         }
-        val nodeLimit = effect.nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        val nodeLimit = nodeBound(effect.nodes.size, effect.nodes, evaluator)
         var hasVisibleGlobalPostOrOverlay = false
         if (!anyFaceTracked) {
             for (i in 0 until nodeLimit) {
@@ -759,6 +836,11 @@ class RenderGraph {
             taaLastKey = null
         }
         lastTaaActive = taaPolicyActive
+        if (!taaPolicyActive) {
+            // P3.3: shed the idle TAA targets on the GL thread. `trimIdleTargets` is a no-op once
+            // they are already free, and reactivation remains `ensureTargets`.
+            taa.trimIdleTargets(resourceOwner, resourceOwner.contextGeneration)
+        }
         // R7: OIT is opt-in on the scene camera (`oitLayers` non-empty) and needs the scene depth
         // texture as the first peel layer. Targets are validated/allocated at the transparent stage.
         // A peel variant must exist too: with none compiled, running the peel would write
@@ -770,6 +852,10 @@ class RenderGraph {
             // S3-1: the governor may shed the peel under sustained overload; the sorted transparent
             // pass below then renders the same props in a different order.
             !effectiveTier.disableOit
+        if (!lastOitActive) {
+            // P3.3: mirror the TAA release for the opt-in four-layer peel.
+            oit.trimIdleTargets(resourceOwner, resourceOwner.contextGeneration)
+        }
         if (taaPolicyActive) {
             taaEffect = effect
             taaEvaluator = evaluator
@@ -792,7 +878,7 @@ class RenderGraph {
         }
         lastAppliedTextureCap = tierTexMaxSize
         val govLatSegments = governor?.occluderLatSegments ?: 16
-        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        val nodeCount = nodeBound(nodes.size, nodes, evaluator)
 
         // R1.2b: non-scene cameras render their layer content into declared named RTs before the
         // scene camera pass. A later custom pass on the scene camera can read those RTs.
@@ -809,6 +895,7 @@ class RenderGraph {
                     faceState = faceState,
                     evaluator = evaluator,
                     tierOverride = tierOverride,
+                    frameTier = effectiveTier,
                     tierTexMaxSize = tierTexMaxSize,
                     additionalInstances = additionalInstances
                 )
@@ -1271,6 +1358,7 @@ class RenderGraph {
                         if (draws > 0 && oit.composite(oitTarget)) {
                             lastOitResolved = true
                             lastOitDrawCount = draws
+                            oit.invalidateTransientFramebuffers(transientInvalidator)
                         }
                     }
 
@@ -1323,7 +1411,9 @@ class RenderGraph {
                         regionMask = regionMask,
                         rtPool = rtPool,
                         textures = textures,
-                        frameContext = frameContext
+                        frameContext = frameContext,
+                        postScales = resolvePostScales(effect, postIndices, postCount, effectiveTier),
+                        invalidator = transientInvalidator
                     )
                     lastRenderedPostCount = post.lastExecutedPasses.size
                     for (p in post.lastExecutedPasses) {
@@ -1429,6 +1519,9 @@ class RenderGraph {
 
         // Safety net: resolve TAA even when tier policy disabled the post/overlay/custom stages.
         resolveTaaIfNeeded()
+        // P4.2: mask targets have no reader after the final pass for this frame; their contents are
+        // re-evaluated before any later read. Named $rt:* outputs are deliberately not invalidated.
+        rtPool.invalidateMaskTargets(transientInvalidator)
         // Return temporary frame targets to the pool without freeing GL allocations
         rtPool.endFrame()
     }
@@ -1463,6 +1556,34 @@ class RenderGraph {
             governorMaxTextureSize = 1024
         )
 
+    /**
+     * P4.1: per-post-node scale aligned with [postIndices]. Only the beauty allow-list is scalable;
+     * the scale comes from the already-published tier config, so no QualityPlan field/epoch changes.
+     */
+    private fun resolvePostScales(
+        effect: CompiledEffect,
+        postIndices: IntArray,
+        postCount: Int,
+        tierConfig: TierPolicy.EffectiveTierConfig
+    ): FloatArray {
+        val scales = FloatArray(postCount)
+        for (i in 0 until postCount) {
+            val idx = postIndices[i]
+            if (idx !in effect.nodes.indices) {
+                scales[i] = 1f
+                continue
+            }
+            val node = effect.nodes[idx]
+            val effectName = PostRenderer.normalizeEffectName(node.postEffect ?: "")
+            scales[i] = if (PostRenderer.isScalablePostEffect(effectName)) {
+                TierPolicy.resolvePostScale(node.id, effectName, tierConfig)
+            } else {
+                1f
+            }
+        }
+        return scales
+    }
+
     fun renderOverlayOnly(
         effect: CompiledEffect,
         faceState: FaceState,
@@ -1481,7 +1602,7 @@ class RenderGraph {
         val tierTexMaxSize = effectiveTier.textureMaxSize
 
         val nodes = effect.nodes
-        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        val nodeCount = nodeBound(nodes.size, nodes, evaluator)
         var count = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
@@ -1566,7 +1687,7 @@ class RenderGraph {
             viewProjectionMatrix
         }
         val nodes = effect.nodes
-        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        val nodeCount = nodeBound(nodes.size, nodes, evaluator)
         var draws = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
@@ -1610,6 +1731,9 @@ class RenderGraph {
             far = taaFar,
             historyWeight = TaaPolicy.HISTORY_WEIGHT
         )
+        if (lastTaaResolved) {
+            taa.invalidateTransientFramebuffers(transientInvalidator)
+        }
     }
 
     private fun getOrLoadModelForVelocity(assetId: String, localPath: String): GlbLoader.GlbModel {
@@ -1650,6 +1774,8 @@ class RenderGraph {
         }
         sceneMsaaResolvedThisFrame = true
         lastSceneMsaaResolved = true
+        // P4.2: the multisample colour/depth contents have been blitted to the resolve target.
+        transientInvalidator.invalidateColorAndDepth(activeSceneMsaaFboId, "sceneMsaa")
     }
 
     /**
@@ -1663,6 +1789,7 @@ class RenderGraph {
         faceState: FaceState,
         evaluator: SceneEvaluator,
         tierOverride: TierOverride?,
+        frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int,
         additionalInstances: List<FaceRenderInstance>
     ) {
@@ -1730,7 +1857,7 @@ class RenderGraph {
         )
 
         val nodes = effect.nodes
-        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        val nodeCount = nodeBound(nodes.size, nodes, evaluator)
         // R1.3c: render every visible face into this camera's target (shared-effect multi-face).
         // The face order is deterministic: primary first, then additionalInstances in list order.
         var faceOrder = 0
@@ -1809,7 +1936,9 @@ class RenderGraph {
                 rtPool = rtPool,
                 textures = textures,
                 frameContext = lastFrameContext,
-                pingPongInternalFormat = glFormatFor(declared?.format)
+                pingPongInternalFormat = glFormatFor(declared?.format),
+                postScales = resolvePostScales(effect, postIndices, postCount, frameTier),
+                invalidator = transientInvalidator
             )
             if (cameraPostRecordsScratch.size < RenderGraphContract.MAX_CAMERAS) {
                 cameraPostRecordsScratch.add(
@@ -1879,7 +2008,7 @@ class RenderGraph {
         faceIndex: Int
     ) {
         val nodes = effect.nodes
-        val nodeCount = nodes.size.coerceAtMost(MAX_SCENE_NODES)
+        val nodeCount = nodeBound(nodes.size, nodes, evaluator)
         var cameraPixelCount = 0
         var opaqueCount = 0
         var opaqueMaskCount = 0
@@ -2032,8 +2161,11 @@ class RenderGraph {
         tierTexMaxSize: Int
     ): Int {
         val nodes = instance.effect.nodes
+        // The caller passes the primary effect's node count; this instance's own effect and evaluator
+        // decide how far it may actually read.
+        val bound = nodeBound(nodeCount, nodes, instance.evaluator)
         var count = 0
-        for (i in 0 until nodeCount) {
+        for (i in 0 until bound) {
             val node = nodes[i]
             if (node.type != "faceMesh" && node.type != "eyeColor" && node.type != "recolor") continue
             if (!instance.evaluator.isNodeVisible[i]) continue
@@ -2068,9 +2200,10 @@ class RenderGraph {
         tierTexMaxSize: Int
     ): Int {
         val nodes = instance.effect.nodes
+        val bound = nodeBound(nodeCount, nodes, instance.evaluator)
         var coreCount = 0
         var maskCount = 0
-        for (i in 0 until nodeCount) {
+        for (i in 0 until bound) {
             val node = nodes[i]
             if (!isStageRenderableNode(node.type)) continue
             if (!instance.evaluator.isNodeVisible[i]) continue
@@ -2117,13 +2250,14 @@ class RenderGraph {
         aspect: Float
     ): Int {
         val nodes = instance.effect.nodes
+        val bound = nodeBound(nodeCount, nodes, instance.evaluator)
         val occluderProgram = if (activeLogDepthEnabled && materials.programOccluderLog != 0) {
             materials.programOccluderLog
         } else {
             materials.programOccluder
         }
         var count = 0
-        for (i in 0 until nodeCount) {
+        for (i in 0 until bound) {
             val node = nodes[i]
             if (node.type != "occluder" || !instance.evaluator.isNodeVisible[i]) continue
             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
@@ -2309,6 +2443,48 @@ class RenderGraph {
             }
             indices[b + 1] = keyIdx
         }
+    }
+
+    /**
+     * Clamps a requested node count to what the node list **and** the evaluator can actually supply.
+     *
+     * The node list and the evaluator are sized independently: the list is whatever the package
+     * declares, while [SceneEvaluator] allocates a fixed capacity. Reading `isNodeVisible[i]` or
+     * `worldMatrices[i * 16]` for an index the evaluator never wrote is an out-of-bounds read on the
+     * GL thread — there is no try/catch around the render call — so every loop bound goes through
+     * here rather than trusting a single constant.
+     */
+    private fun nodeBound(
+        requested: Int,
+        nodes: List<CompiledNode>,
+        evaluator: SceneEvaluator
+    ): Int = minOf(
+        requested,
+        nodes.size,
+        MAX_SCENE_NODES,
+        evaluator.isNodeVisible.size,
+        evaluator.worldMatrices.size / 16
+    )
+
+    /**
+     * Reports a package with more nodes than the scene capacity, once per package.
+     *
+     * Validation rejects such a package, but a package installed before that rule existed (or loaded
+     * on the bundled directory path) is never re-validated on the render path. Silently rendering
+     * the first N nodes and dropping the rest is exactly the failure this diagnostic exists to make
+     * visible.
+     */
+    private fun diagnoseNodeCapacity(effect: CompiledEffect, evaluator: SceneEvaluator) {
+        val capacity = minOf(MAX_SCENE_NODES, evaluator.isNodeVisible.size)
+        if (effect.nodes.size <= capacity) return
+        val packageId = effect.packageId
+        if (packageId == capacityDiagnosedPackageId) return
+        capacityDiagnosedPackageId = packageId
+        Log.w(
+            TAG,
+            "tier node capacity exceeded: ${effect.nodes.size} nodes, capacity $capacity — " +
+                "nodes $capacity..${effect.nodes.size - 1} not evaluated"
+        )
     }
 
     private fun renderNode(

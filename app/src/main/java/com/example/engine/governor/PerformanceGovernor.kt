@@ -54,6 +54,18 @@ class PerformanceGovernor @JvmOverloads constructor(
 
     enum class Tier { A, B, C }
 
+    /**
+     * Category 9 Phase 3 — how hard the thermal signal should push the ladder.
+     *
+     * The Android statuses are the only sensor input; this is a policy mapping, not a new threshold:
+     * - [GRADED] — MODERATE: one normal ladder step per dwell (the pre-Phase-3 behaviour).
+     * - [HEAVY] — SEVERE: AA -> OIT -> tier -> texture -> occluders before tracker/analysis.
+     * - [FLOOR] — CRITICAL: the thermal floor in one evaluation, once.
+     * - [SUSPEND] — EMERGENCY/SHUTDOWN: the floor plus an emergency-safe suspension of optional
+     *   filter rendering and analysis. The suspension is a device-safety latch, not a quality rung.
+     */
+    enum class ThermalActionLevel { NONE, GRADED, HEAVY, FLOOR, SUSPEND }
+
     enum class DegradationStep {
         NONE,
         TRACKER_CADENCE_AND_ANALYSIS_SIZE,
@@ -64,6 +76,8 @@ class PerformanceGovernor @JvmOverloads constructor(
         PACKAGE_TIER_AND_BEHAVIORS,
         LOD_AND_TEXTURE_SIZE,
         OCCLUDER_SEGMENTS,
+        /** Category 9 Phase 3: the atomic CRITICAL/EMERGENCY floor, not a single ladder rung. */
+        THERMAL_FLOOR,
         PREVIEW_QUALITY
     }
 
@@ -129,6 +143,47 @@ class PerformanceGovernor @JvmOverloads constructor(
         const val MAX_ACCEPTABLE_RESULT_AGE_MS = 120.0f
         const val MAX_ACCEPTABLE_TRACKER_COST_MS = 33.3f
 
+        /**
+         * Category 9 P2.4: the floor of the effective frame budget. A nonsensical declaration cannot
+         * collapse the window below one 60 Hz period.
+         */
+        const val MIN_FRAME_BUDGET_MS = 16.0f
+
+        /**
+         * How far a measured cadence raises the effective budget and the promotion headroom.
+         *
+         * A budget authored for 60 Hz must not permanently declare overload on a 30 Hz panel: the
+         * display's own period is a floor the workload cannot beat. 1.10 and 1.02 are the plan's
+         * margins — the first keeps a capped panel out of overload, the second keeps promotion
+         * reachable at the panel's own period.
+         */
+        const val CADENCE_BUDGET_MARGIN = 1.10f
+        const val CADENCE_HEADROOM_MARGIN = 1.02f
+
+        /**
+         * The cadence at or above which a display-capped verdict is even possible. Mirrors
+         * `BottleneckAttributor.LOW_CADENCE_MS`; a test pins the two together.
+         */
+        const val DISPLAY_CAP_LOW_CADENCE_MS = 25.0f
+
+        /**
+         * How close to the panel period the p95 must be before a display-capped verdict may suppress
+         * it. Deliberately **stricter** than the attributor's `CADENCE_TOLERANCE` (1.25): the
+         * classifier may call a 25 %-slow frame display-capped, but the governor only lets that
+         * classify a window that is essentially at the period. A test pins the ordering.
+         */
+        const val DISPLAY_CAP_P95_TOLERANCE = 1.05f
+
+        /**
+         * How long a display-capping verdict may be trusted. Attribution runs at its own cadence
+         * (~2 Hz), so a verdict older than this is treated as absent: suppression must never outlive
+         * the evidence that justified it.
+         */
+        const val ATTRIBUTION_FRESHNESS_MS = 3_000L
+
+        /** Cadence changes smaller than this are estimator jitter, not a refresh-rate change. */
+        private const val CADENCE_DEADBAND_MS = 1.0f
+
         private const val WINDOW_SIZE = 60
     }
 
@@ -136,9 +191,44 @@ class PerformanceGovernor @JvmOverloads constructor(
     var dwellWindowMs: Long = DWELL_WINDOW_MS
     var demoteDelayMs: Long = DEMOTE_DELAY_MS
     var promoteHeadroomMs: Long = PROMOTE_HEADROOM_MS
+
+    /**
+     * Effective frame-p95 ceiling and promotion headroom (Category 9 P2.4).
+     *
+     * Derived, never assigned: [refreshFrameBudget] recomputes them from the declared package target
+     * and the measured display cadence. `headroom < max` holds in every combination, which is the
+     * invariant the ladder depends on.
+     */
+    @Volatile
     var maxFrameP95Ms: Float = MAX_P95_MS
+        private set
+    @Volatile
     var headroomFrameP95Ms: Float = HEADROOM_P95_MS
+        private set
     var backoffResetStableMs: Long = BACKOFF_RESET_STABLE_MS
+
+    /**
+     * Content plane: the active Lens's declared `maxFrameMsP95`, or null when it declares none.
+     * Re-applied from every plan publish, so it cannot outlive the Lens that declared it.
+     */
+    @Volatile
+    var packageMaxFrameMsP95: Float? = null
+        private set
+
+    /** Measured display cadence in ms; NaN until two distinct vsyncs have been observed. */
+    @Volatile
+    var displayCadenceMs: Float = Float.NaN
+        private set
+
+    // Display-capped suppression evidence, reported by the frame telemetry.
+    private var displayCapVerdict: Boolean = false
+    private var displayCapEvidenceCadenceMs: Float = Float.NaN
+    private var displayCapEvidenceAtMs: Long = Long.MIN_VALUE
+
+    /** True when the most recent evaluation suppressed frame-p95 demotion on display evidence. */
+    @Volatile
+    var frameP95SuppressedByDisplayCap: Boolean = false
+        private set
 
     /**
      * Configurable minimum analysis long-edge resolution floor (default `320`).
@@ -169,8 +259,12 @@ class PerformanceGovernor @JvmOverloads constructor(
         private set
 
     /**
-     * Capability plane: static, measured once per session. It sets where the device starts and the
-     * ceiling it may reach; it never changes with runtime load or a Lens's content floor (D6).
+     * Capability plane: where the device starts and the ceiling it may reach. It never changes with
+     * runtime load or a Lens's content floor (D6).
+     *
+     * It is measured in two stages. The constructor supplies the CPU/RAM plane; the GPU signal is
+     * readable only on the GL thread, so [applyDeviceProfile] applies it later — **once per context
+     * generation and one-way**, by lowering [DeviceCapability.ceilingTier] and nothing else.
      */
     data class DeviceCapability(
         val isLowEndDevice: Boolean,
@@ -181,7 +275,8 @@ class PerformanceGovernor @JvmOverloads constructor(
         val ceilingTextureMaxSize: Int
     )
 
-    val capability: DeviceCapability = DeviceCapability(
+    @Volatile
+    var capability: DeviceCapability = DeviceCapability(
         isLowEndDevice = isLowEndDevice,
         startingTier = if (isLowEndDevice) Tier.B else Tier.A,
         startingAnalysisSizePx = if (isLowEndDevice) ANALYSIS_SIZE_LOW_PX else ANALYSIS_SIZE_HIGH_PX,
@@ -189,6 +284,7 @@ class PerformanceGovernor @JvmOverloads constructor(
         ceilingTier = Tier.A,
         ceilingTextureMaxSize = TEXTURE_MAX_HIGH
     )
+        private set
 
     // Runtime plane: the live tier the governor moves with load. Distinct from the capability and
     // the content floor, which it must never be confused with (D6).
@@ -233,6 +329,178 @@ class PerformanceGovernor @JvmOverloads constructor(
     }
 
     /**
+     * The best tier this device may reach for the active Lens.
+     *
+     * Evaluating [composeEffectiveTier] at the best possible runtime tier yields the ceiling: a
+     * content floor can only lift a *demoted* runtime tier, never exceed it, so `Tier.A` is always
+     * at or above any floor and the ceiling is what remains. Named rather than inlined because the
+     * promotion ladder, [isAtMaxQuality] and the HUD must all ask the same question.
+     */
+    fun maxAttainableTier(): Tier = composeEffectiveTier(Tier.A)
+
+    // ---------------------------------------------------------------------------------------------
+    // Frame budget (Category 9 P2.4)
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Re-applies the active Lens's declared `maxFrameMsP95` (null when it declares none).
+     *
+     * A content fact, like `packageMinTier`: re-derived from the effect on every plan publish and
+     * cleared by [reset], so one Lens's target can never bind the next one.
+     */
+    fun applyPackageFrameBudget(declaredMaxFrameMsP95: Float?) {
+        val next = declaredMaxFrameMsP95
+            ?.takeIf { it.isFinite() && it > 0f }
+        if (next == packageMaxFrameMsP95) return
+        packageMaxFrameMsP95 = next
+        refreshFrameBudget()
+    }
+
+    /**
+     * Publishes the measured display cadence (ms; NaN when unmeasured).
+     *
+     * Changes smaller than [CADENCE_DEADBAND_MS] are ignored so an estimator's jitter cannot rewrite
+     * the thresholds every frame; a real refresh-rate change (e.g. 16.67 -> 33.33) is applied.
+     */
+    fun setDisplayCadenceMs(cadenceMs: Float) {
+        val next = if (cadenceMs.isFinite() && cadenceMs > 0f) cadenceMs else Float.NaN
+        val current = displayCadenceMs
+        val unchanged = when {
+            next.isNaN() && current.isNaN() -> true
+            next.isNaN() || current.isNaN() -> false
+            else -> kotlin.math.abs(next - current) < CADENCE_DEADBAND_MS
+        }
+        if (unchanged) return
+        displayCadenceMs = next
+        refreshFrameBudget()
+    }
+
+    /**
+     * Reports the latest bottleneck verdict.
+     *
+     * Only the display-capped bit is retained, with **the cadence the verdict observed** and the time
+     * it was produced. The cadence travels with the verdict on purpose: if the panel's refresh rate
+     * changed between the verdict and this evaluation, the governor's own cadence may be stale, and
+     * the verdict has to be judged against the period it actually met — otherwise a genuine refresh-
+     * rate transition would either defeat suppression or, worse, let a stale verdict speak for a
+     * window it never saw. Suppression expires with its evidence (see [displayCapSuppressesFrameP95]).
+     *
+     * `atMs` must use the same clock as [evaluate]'s `nowMs` (elapsed-realtime milliseconds) —
+     * mixing it with wall-clock time is the reset-clock-base trap that freezes the dwell window.
+     */
+    fun reportFrameAttribution(displayCapped: Boolean, cadenceMs: Float, atMs: Long) {
+        displayCapVerdict = displayCapped
+        displayCapEvidenceCadenceMs = cadenceMs
+        displayCapEvidenceAtMs = atMs
+    }
+
+    /**
+     * Derives the effective budget and headroom from the declared target and the measured cadence.
+     *
+     * ```
+     * baseMax      = min(MAX, declared ?: MAX)
+     * effectiveMax = max(baseMax, cadence * 1.10)          // a capped panel is never "overloaded"
+     * effectiveMax = max(effectiveMax, 16)                 // a nonsensical target cannot collapse it
+     * headroom     = min(HEADROOM, effectiveMax - 1)
+     * headroom     = max(headroom, cadence * 1.02)         // promotion stays reachable
+     * headroom     = min(headroom, effectiveMax - 1)       // the tested invariant, always
+     * ```
+     *
+     * With no declaration and no cadence this reproduces `40 / 34` exactly — the zero-regression case
+     * every non-declaring Lens depends on.
+     */
+    private fun refreshFrameBudget() {
+        val cadence = displayCadenceMs
+        val hasCadence = cadence.isFinite() && cadence > 0f
+
+        val baseMax = minOf(MAX_P95_MS, packageMaxFrameMsP95 ?: MAX_P95_MS)
+        var effectiveMax = if (hasCadence) maxOf(baseMax, cadence * CADENCE_BUDGET_MARGIN) else baseMax
+        effectiveMax = effectiveMax.coerceAtLeast(MIN_FRAME_BUDGET_MS)
+
+        var headroom = minOf(HEADROOM_P95_MS, effectiveMax - 1.0f)
+        if (hasCadence) headroom = maxOf(headroom, cadence * CADENCE_HEADROOM_MARGIN)
+        headroom = headroom.coerceAtMost(effectiveMax - 1.0f)
+
+        maxFrameP95Ms = effectiveMax
+        headroomFrameP95Ms = headroom
+    }
+
+    /**
+     * Whether a display-capped verdict may suppress the frame-p95 test at [nowMs].
+     *
+     * Deliberately narrow, because hiding a real overload here would be worse than the false demotion
+     * it replaces:
+     * - the verdict must be *display capped* and *fresh* (attribution can stop reporting, and then it
+     *   must stop counting);
+     * - the cadence must be measured and long enough for "display capped" to mean anything;
+     * - and the p95 the governor consumes must itself be within jitter of the panel period. The
+     *   attributor classifies the *instantaneous* interval; if the window is slower than the panel by
+     *   more than tolerance, that verdict cannot speak for it.
+     */
+    private fun displayCapSuppressesFrameP95(nowMs: Long): Boolean {
+        if (!displayCapVerdict) return false
+        val atMs = displayCapEvidenceAtMs
+        if (atMs <= 0L) return false
+        val age = nowMs - atMs
+        if (age < 0L || age > ATTRIBUTION_FRESHNESS_MS) return false
+
+        val cadence = displayCapEvidenceCadenceMs
+        if (!cadence.isFinite() || cadence < DISPLAY_CAP_LOW_CADENCE_MS) return false
+        if (!frameTimeP95Ms.isFinite()) return false
+        return frameTimeP95Ms <= cadence * DISPLAY_CAP_P95_TOLERANCE
+    }
+
+    /** Telemetry: the binding frame budget, for the HUD and the transition reason suffix. */
+    fun frameBudgetTelemetry(): String = String.format(
+        Locale.US,
+        "budget=%.1fms/headroom=%.1fms",
+        maxFrameP95Ms,
+        headroomFrameP95Ms
+    )
+
+    /**
+     * Names the case where the Lens asks for a better tier than the device may render, e.g.
+     * `tier contentFloor=A capped by deviceCeiling=B`. Null when the floor is not capped.
+     *
+     * Without this, a `minTier: "A"` package on a weak-GPU device simply renders at B and reads as a
+     * visual regression instead of the deliberate device limit it is.
+     */
+    fun contentFloorCapNote(): String? {
+        val floor = contentFloorTier ?: return null
+        return if (floor.ordinal < capability.ceilingTier.ordinal) {
+            "tier contentFloor=${floor.name} capped by deviceCeiling=${capability.ceilingTier.name}"
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Applies a [DeviceProfile] captured on the GL thread, once per context generation.
+     *
+     * One-way and deliberately narrow: only a positive [DeviceProfile.GpuClass.LOW] acts, and all it
+     * does is lower [DeviceCapability.ceilingTier] to [Tier.B]. It never raises a ceiling, never
+     * promotes, never demotes the runtime tier and never touches a published plan — D6 keeps the
+     * capability plane, runtime plane and content floor separate. Anything else in the profile
+     * ([DeviceProfile.GpuClass.UNKNOWN] included) is a no-op: a device is never guessed to be weak.
+     */
+    @Synchronized
+    fun applyDeviceProfile(profile: DeviceProfile, nowMs: Long = System.currentTimeMillis()) {
+        if (profile.gpuClass != DeviceProfile.GpuClass.LOW) return
+        if (capability.ceilingTier.ordinal >= Tier.B.ordinal) return
+
+        capability = capability.copy(ceilingTier = Tier.B)
+        lastTimeToPromotionMs = timeToPromotionMs(nowMs)
+        val note = contentFloorCapNote()
+        Log.w(
+            TAG,
+            "Device profile applied: gpuClass=${profile.gpuClass.name} " +
+                "source=${profile.source.name} renderer='${profile.renderer ?: "n/a"}' " +
+                "vendor='${profile.vendor ?: "n/a"}' -> ceilingTier=${capability.ceilingTier.name}" +
+                (if (note != null) "; $note" else "")
+        )
+    }
+
+    /**
      * Last published immutable plan snapshot. Written atomically (volatile reference) by
      * [publishQualityPlan] at a frame boundary and read by every render path.
      */
@@ -250,6 +518,11 @@ class PerformanceGovernor @JvmOverloads constructor(
      */
     fun publishQualityPlan(effect: CompiledEffect): QualityPlan {
         synchronized(qualityPlanLock) {
+            // Category 9 P2.4: the frame target is a content fact, re-derived from the effect on
+            // every publish (as `packageMinTier` is). It deliberately does **not** enter `config`:
+            // every field there participates in the epoch equality test, and a changing budget would
+            // mint spurious epochs and re-anchor springs (D5).
+            applyPackageFrameBudget(effect.budgets.maxFrameMsP95)
             val config = applyRenderCostOverlays(
                 TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
             )
@@ -397,6 +670,34 @@ class PerformanceGovernor @JvmOverloads constructor(
         private set
 
     var thermalStatus: Int = ThermalMonitor.THERMAL_STATUS_NONE
+        private set
+
+    /**
+     * Category 9 Phase 3: the action level the current thermal status implies. Derived, never
+     * assigned by policy; exposed for the HUD and for the thermal-policy tests.
+     */
+    @Volatile
+    var thermalActionLevel: ThermalActionLevel = ThermalActionLevel.NONE
+        private set
+
+    /**
+     * The strongest thermal action already applied in this session. Only [ThermalActionLevel.FLOOR]
+     * is latched, so a sustained CRITICAL status cannot re-apply the floor every dwell. The latch is
+     * cleared when the status falls below CRITICAL (a genuine de-escalation) and by a session reset,
+     * so a later re-escalation can act again.
+     */
+    @Volatile
+    var lastAppliedThermalAction: ThermalActionLevel = ThermalActionLevel.NONE
+        private set
+
+    /**
+     * EMERGENCY/SHUTDOWN safety latch. When true, the render path may stop optional filter rendering
+     * and the analysis path may stop submitting frames. It is set immediately from the platform status
+     * (not after the dwell) and cleared immediately below EMERGENCY, so the device can shed load even
+     * when the ladder is waiting out its hysteresis.
+     */
+    @Volatile
+    var isEmergencyWorkloadSuspended: Boolean = false
         private set
 
     var isMemoryPressured: Boolean = false
@@ -593,7 +894,12 @@ class PerformanceGovernor @JvmOverloads constructor(
         return !isPreviewQualityReduced &&
             occluderLatSegments >= 16 &&
             occluderLonSegments >= 24 &&
-            currentTier == Tier.A &&
+            // The second half of the ceiling/promotion trap: comparing against the literal Tier.A
+            // meant a device capped at B could never reach "max quality", so the ladder counted down
+            // to a promotion that was never allowed to happen. "At max" is now "at the best tier this
+            // device may use", which tolerates a runtime tier above the ceiling (a profile applied
+            // after the governor started) because the renderer already composes to the ceiling.
+            currentTier.ordinal <= maxAttainableTier().ordinal &&
             maxTextureSize >= TEXTURE_MAX_HIGH &&
             targetAnalysisSizePx >= highPx &&
             targetTrackerCadenceHz >= MAX_TRACKER_CADENCE_HZ
@@ -624,10 +930,12 @@ class PerformanceGovernor @JvmOverloads constructor(
 
     fun formatHudPromotionStatus(nowMs: Long): String {
         val remMs = timeToPromotionMs(nowMs)
-        return if (remMs < 0L) {
-            "promo=max"
-        } else {
-            String.format(Locale.US, "promo=%.1fs", remMs / 1000.0f)
+        return when {
+            remMs >= 0L -> String.format(Locale.US, "promo=%.1fs", remMs / 1000.0f)
+            // "max" must mean full quality, not "this device stopped". A ceiling-B device at its
+            // best is at the device's ceiling, and saying "max" there is the HUD half of the trap.
+            capability.ceilingTier != Tier.A -> "promo=ceiling(${capability.ceilingTier.name})"
+            else -> "promo=max"
         }
     }
 
@@ -635,7 +943,24 @@ class PerformanceGovernor @JvmOverloads constructor(
         val reason = if (lastTransitionReason != "none") lastTransitionReason else fallbackReason
         val backoffSec = currentPromotionBackoffMs / 1000L
         val promoStr = formatHudPromotionStatus(nowMs)
-        return "Gov: ${targetTrackerCadenceHz}Hz@${targetAnalysisSizePx}px ($reason, lowEnd=$isLowEndDevice, backoff=${backoffSec}s, $promoStr)"
+        val ceilingStr = if (capability.ceilingTier != Tier.A) {
+            ", ceiling=${capability.ceilingTier.name}"
+        } else {
+            ""
+        }
+        val floorStr = contentFloorCapNote()?.let { ", $it" } ?: ""
+        // Category 9 P2.4: the binding frame budget is exposed here rather than appended to
+        // `lastTransitionReason`, whose exact wording the CSV dump and the HUD tests pin. This is the
+        // same line the reason appears on, so it is visible wherever the reason is.
+        val budgetStr = ", ${frameBudgetTelemetry()}"
+        val cappedStr = if (frameP95SuppressedByDisplayCap) ", displayCapped=true" else ""
+        val thermalStr = if (thermalActionLevel != ThermalActionLevel.NONE) {
+            ", thermalAction=${thermalActionLevel.name}"
+        } else {
+            ""
+        }
+        val suspendStr = if (isEmergencyWorkloadSuspended) ", workloadSuspended=true" else ""
+        return "Gov: ${targetTrackerCadenceHz}Hz@${targetAnalysisSizePx}px ($reason, lowEnd=$isLowEndDevice, backoff=${backoffSec}s, $promoStr$ceilingStr$floorStr$budgetStr$cappedStr$thermalStr$suspendStr)"
     }
 
     private fun recordTransitionReason(reason: String) {
@@ -657,11 +982,22 @@ class PerformanceGovernor @JvmOverloads constructor(
      * at their real boundary instead: [ThermalMonitor.clearMemoryPressure] on foreground/resume
      * (`CameraController.onResume`) and the platform thermal listener for status.
      *
-     * The capability plane ([capability]) is immutable and is therefore never touched; the runtime
-     * tier is re-derived from it, so a reset can never exceed the device's measured class.
+     * The capability plane ([capability]) is never touched by a reset. It is derived only from device
+     * facts — the constructor's CPU/RAM classification and the one-way GL profile refinement — so a
+     * Lens switch can never widen it; the runtime tier is re-derived from it, so a reset can never
+     * exceed the device's measured class. Because the ceiling is part of that plane, a GPU-limited
+     * device cannot escape its ceiling by switching Lens.
      */
     fun reset(nowMs: Long = System.currentTimeMillis()) {
-        currentTier = capability.startingTier
+        // Re-derived from the capability plane, which means capped by its ceiling: on a device whose
+        // GPU profile lowered the ceiling, starting at the uncapped class tier would label the HUD
+        // with a tier the renderer never composes to. This is a re-derivation, not the retroactive
+        // demotion [applyDeviceProfile] deliberately refuses to perform mid-session.
+        currentTier = if (capability.startingTier.ordinal > capability.ceilingTier.ordinal) {
+            capability.startingTier
+        } else {
+            capability.ceilingTier
+        }
         targetTrackerCadenceHz = MAX_TRACKER_CADENCE_HZ
         val defaultSizePx = if (isIrisTrackingRequired) irisAnalysisSizePx else capability.startingAnalysisSizePx
         targetAnalysisSizePx = defaultSizePx.coerceAtLeast(minAnalysisLongEdgePx)
@@ -676,6 +1012,19 @@ class PerformanceGovernor @JvmOverloads constructor(
         // mirror can never desync, but do not clear them — see the KDoc above.
         isMemoryPressured = thermalMonitor.isMemoryPressured
         thermalStatus = thermalMonitor.currentThermalStatus
+        // Phase 3: re-derive the thermal action from the preserved device status. The floor latch is
+        // cleared so a device that is already CRITICAL re-establishes the floor on the new session;
+        // the status itself is still never cleared here (the Phase 0 reset contract).
+        lastAppliedThermalAction = ThermalActionLevel.NONE
+        updateThermalActionLevel()
+        // Session state: the previous Lens's frame target and the display-capped evidence computed
+        // from its frames. Both are re-derived on the next plan publish / attribution cycle. The
+        // measured *cadence* is a device fact and is deliberately kept, like the thermal/memory
+        // latches.
+        applyPackageFrameBudget(null)
+        displayCapVerdict = false
+        displayCapEvidenceAtMs = Long.MIN_VALUE
+        frameP95SuppressedByDisplayCap = false
         lastDegradationStep = DegradationStep.NONE
         lastTransitionReason = "none"
         frameWindowCount = 0
@@ -825,6 +1174,34 @@ class PerformanceGovernor @JvmOverloads constructor(
     }
 
     /**
+     * Maps the platform thermal status to the Phase 3 action level. No new numeric thresholds:
+     * MODERATE/SEVERE/CRITICAL are the Android constants already mirrored by [ThermalMonitor].
+     */
+    private fun thermalActionFor(status: Int): ThermalActionLevel = when {
+        status >= ThermalMonitor.THERMAL_STATUS_EMERGENCY -> ThermalActionLevel.SUSPEND
+        status >= ThermalMonitor.THERMAL_STATUS_CRITICAL -> ThermalActionLevel.FLOOR
+        status >= ThermalMonitor.THERMAL_STATUS_SEVERE -> ThermalActionLevel.HEAVY
+        status >= ThermalMonitor.THERMAL_STATUS_MODERATE -> ThermalActionLevel.GRADED
+        else -> ThermalActionLevel.NONE
+    }
+
+    /**
+     * Re-derives [thermalActionLevel] and releases the floor/suspension latches when the device
+     * de-escalates. The floor fields themselves are restored only by the ordinary promotion path,
+     * which already requires `thermalStatus <= LIGHT`.
+     */
+    private fun updateThermalActionLevel() {
+        val next = thermalActionFor(thermalStatus)
+        thermalActionLevel = next
+        // Emergency suspension is immediate: it does not wait for the dwell, because EMERGENCY and
+        // SHUTDOWN mean the platform may terminate the process before a ladder step would land.
+        isEmergencyWorkloadSuspended = next == ThermalActionLevel.SUSPEND
+        if (next != ThermalActionLevel.FLOOR && next != ThermalActionLevel.SUSPEND) {
+            lastAppliedThermalAction = ThermalActionLevel.NONE
+        }
+    }
+
+    /**
      * Evaluates governor rules at `nowMs` enforcing the 3-second dwell window,
      * 1.5-second demotion hysteresis (`frameTimeP95Ms > maxFrameP95Ms`), and post-warmup
      * promotion headroom (`frameTimeP95Ms <= headroomFrameP95Ms`) with promotion backoff.
@@ -838,6 +1215,9 @@ class PerformanceGovernor @JvmOverloads constructor(
         if (isMemoryPressured && thermalMonitor.evaluateMemoryRecovery(nowMs)) {
             isMemoryPressured = false
         }
+        // Phase 3: derive the thermal action from the device fact before the overload test, so a
+        // SEVERE/CRITICAL transition can select the heavy order or the atomic floor.
+        updateThermalActionLevel()
         if (tierStableStartTimeMs == 0L) {
             tierStableStartTimeMs = nowMs
         }
@@ -857,7 +1237,13 @@ class PerformanceGovernor @JvmOverloads constructor(
             return
         }
 
-        val isFrameP95Overload = frameTimeP95Ms > maxFrameP95Ms
+        val rawFrameP95Overload = frameTimeP95Ms > maxFrameP95Ms
+        // Category 9 P2.4: a display-capped frame is not an engine problem and demoting cannot fix
+        // it. Only the frame-p95 test is suppressed — thermal, memory and tracker-cost conditions
+        // below are untouched, so a genuinely hot or starved device still demotes.
+        val displayCapped = rawFrameP95Overload && displayCapSuppressesFrameP95(nowMs)
+        frameP95SuppressedByDisplayCap = displayCapped
+        val isFrameP95Overload = rawFrameP95Overload && !displayCapped
         val renderOrThermalOverloaded = isFrameP95Overload ||
             (thermalStatus >= ThermalMonitor.THERMAL_STATUS_MODERATE) ||
             isMemoryPressured
@@ -890,7 +1276,13 @@ class PerformanceGovernor @JvmOverloads constructor(
                         )
                 }
                 val prevTier = currentTier
-                if (degradeOneStep(nowMs, allowVisualTierDemotion = renderOrThermalOverloaded, reason = reason)) {
+                if (degradeOneStep(
+                        nowMs,
+                        allowVisualTierDemotion = renderOrThermalOverloaded,
+                        reason = reason,
+                        thermalAction = thermalActionLevel
+                    )
+                ) {
                     lastChangeTimeMs = nowMs
                     if (currentTier != prevTier) {
                         tierStableStartTimeMs = nowMs
@@ -952,8 +1344,22 @@ class PerformanceGovernor @JvmOverloads constructor(
     private fun degradeOneStep(
         nowMs: Long,
         allowVisualTierDemotion: Boolean,
-        reason: String
+        reason: String,
+        thermalAction: ThermalActionLevel = ThermalActionLevel.NONE
     ): Boolean {
+        // Phase 3: thermal severity selects a different cost centre order. GRADED keeps the exact
+        // pre-Phase-3 ladder; HEAVY sheds the render-cost steps first; FLOOR is atomic and one-shot.
+        // SUSPEND carries the same floor plus the immediate emergency latch set by
+        // `updateThermalActionLevel`.
+        if (thermalAction == ThermalActionLevel.SUSPEND ||
+            thermalAction == ThermalActionLevel.FLOOR
+        ) {
+            return applyThermalFloor(reason)
+        }
+        if (thermalAction == ThermalActionLevel.HEAVY) {
+            return degradeThermalHeavyStep(reason)
+        }
+
         // Priority 1a: Reduce tracker cadence down to 15 Hz floor
         if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
             targetTrackerCadenceHz = when {
@@ -1077,6 +1483,180 @@ class PerformanceGovernor @JvmOverloads constructor(
     }
 
     /**
+     * SEVERE thermal step: shed the expensive render-cost features before touching the tracker.
+     *
+     * The normal ladder starts with tracker cadence so a transient frame-time spike cannot demote
+     * visual quality. A SEVERE thermal status is a device fact, and the reference's remedy is to back
+     * off rendering work, so the order is inverted for this cause only. The frame/memory order is
+     * untouched (it stays in [degradeOneStep]'s pre-Phase-3 path).
+     */
+    private fun degradeThermalHeavyStep(reason: String): Boolean {
+        if (!governorDisableTaa) {
+            governorDisableTaa = true
+            lastDegradationStep = DegradationStep.AA_QUALITY
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): TAA disabled")
+            return true
+        }
+        if (!governorDisableMsaa) {
+            governorDisableMsaa = true
+            lastDegradationStep = DegradationStep.AA_QUALITY
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): MSAA disabled")
+            return true
+        }
+        if (!governorDisableOit) {
+            governorDisableOit = true
+            lastDegradationStep = DegradationStep.OIT_QUALITY
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): OIT peel disabled")
+            return true
+        }
+
+        val nextLowerTier = when (currentTier) {
+            Tier.A -> Tier.B
+            Tier.B -> Tier.C
+            Tier.C -> Tier.C
+        }
+        val clampedLowerTier = TierPolicy.clampToMinTier(nextLowerTier, packageMinTier)
+        if (clampedLowerTier != currentTier) {
+            currentTier = clampedLowerTier
+            tierTransitionCount++
+            val tierDefaultTex = when (currentTier) {
+                Tier.A -> TEXTURE_MAX_HIGH
+                Tier.B -> TEXTURE_MAX_MED
+                Tier.C -> TEXTURE_MAX_LOW
+            }
+            if (maxTextureSize > tierDefaultTex) {
+                maxTextureSize = tierDefaultTex
+            }
+            lastDegradationStep = DegradationStep.PACKAGE_TIER_AND_BEHAVIORS
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): package tier -> ${currentTier.name}")
+            return true
+        }
+
+        if (maxTextureSize > TEXTURE_MAX_LOW) {
+            maxTextureSize = if (maxTextureSize > TEXTURE_MAX_MED) TEXTURE_MAX_MED else TEXTURE_MAX_LOW
+            lastDegradationStep = DegradationStep.LOD_AND_TEXTURE_SIZE
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): maxTextureSize -> $maxTextureSize")
+            return true
+        }
+
+        if (occluderLatSegments > 8 || occluderLonSegments > 12) {
+            if (occluderLatSegments > 12) {
+                occluderLatSegments = 12
+                occluderLonSegments = 18
+            } else {
+                occluderLatSegments = 8
+                occluderLonSegments = 12
+            }
+            lastDegradationStep = DegradationStep.OCCLUDER_SEGMENTS
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): occluder segments -> ${occluderLatSegments}x${occluderLonSegments}")
+            return true
+        }
+
+        // Only after every render-cost step is exhausted does the thermal path touch the tracker.
+        if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
+            targetTrackerCadenceHz = when {
+                targetTrackerCadenceHz > MID_TRACKER_CADENCE_HZ -> MID_TRACKER_CADENCE_HZ
+                targetTrackerCadenceHz > LOW_MID_TRACKER_CADENCE_HZ -> LOW_MID_TRACKER_CADENCE_HZ
+                else -> MIN_TRACKER_CADENCE_HZ
+            }.coerceAtLeast(MIN_TRACKER_CADENCE_HZ)
+            lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
+            return true
+        }
+
+        val floorPx = minAnalysisLongEdgePx.coerceAtLeast(ANALYSIS_SIZE_LOW_PX)
+        if (targetAnalysisSizePx > floorPx) {
+            targetAnalysisSizePx = if (targetAnalysisSizePx > ANALYSIS_SIZE_MED_PX && ANALYSIS_SIZE_MED_PX >= floorPx) {
+                ANALYSIS_SIZE_MED_PX
+            } else {
+                floorPx
+            }
+            lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
+            recordTransitionReason(reason)
+            Log.w(TAG, "Degraded Thermal heavy ($reason): analysis long edge -> ${targetAnalysisSizePx}px")
+            return true
+        }
+
+        return false
+    }
+
+    /**
+     * CRITICAL/EMERGENCY/SHUTDOWN thermal floor, applied **once** per escalation.
+     *
+     * One-step-per-dwell would need five to eight dwells to reach the floor; the acceptance requires
+     * the cost to be shed within one. This sets the existing knobs atomically, then lets the normal
+     * plan publication carry the result. The content floor still wins for the tier, and no preview
+     * quality flag is touched (P98 remains out of scope).
+     */
+    private fun applyThermalFloor(reason: String): Boolean {
+        if (lastAppliedThermalAction == ThermalActionLevel.FLOOR) return false
+
+        var changed = false
+        if (!governorDisableTaa) {
+            governorDisableTaa = true
+            changed = true
+        }
+        if (!governorDisableMsaa) {
+            governorDisableMsaa = true
+            changed = true
+        }
+        if (!governorDisableOit) {
+            governorDisableOit = true
+            changed = true
+        }
+
+        val floorTier = TierPolicy.clampToMinTier(Tier.C, packageMinTier)
+        if (currentTier != floorTier) {
+            currentTier = floorTier
+            tierTransitionCount++
+            changed = true
+        }
+        if (maxTextureSize > TEXTURE_MAX_LOW) {
+            maxTextureSize = TEXTURE_MAX_LOW
+            changed = true
+        }
+        if (occluderLatSegments > 8) {
+            occluderLatSegments = 8
+            changed = true
+        }
+        if (occluderLonSegments > 12) {
+            occluderLonSegments = 12
+            changed = true
+        }
+        if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
+            targetTrackerCadenceHz = MIN_TRACKER_CADENCE_HZ
+            changed = true
+        }
+        val floorPx = minAnalysisLongEdgePx.coerceAtLeast(ANALYSIS_SIZE_LOW_PX)
+        if (targetAnalysisSizePx > floorPx) {
+            targetAnalysisSizePx = floorPx
+            changed = true
+        }
+
+        // Latch even when every field was already at the floor: the point is to stop re-applying on
+        // every dwell, not to require a visible transition each time.
+        lastAppliedThermalAction = ThermalActionLevel.FLOOR
+        if (!changed) return false
+
+        lastDegradationStep = DegradationStep.THERMAL_FLOOR
+        recordTransitionReason("$reason(thermalFloor)")
+        Log.w(
+            TAG,
+            "Degraded Thermal floor ($reason): AA off, OIT off, tier=${currentTier.name}, " +
+                "texture=$maxTextureSize, occluders=${occluderLatSegments}x${occluderLonSegments}, " +
+                "cadence=${targetTrackerCadenceHz}Hz, analysis=${targetAnalysisSizePx}px"
+        )
+        return true
+    }
+
+    /**
      * Promotes quality one step in reverse order after 10s of sustained headroom.
      */
     private fun promoteOneStep(nowMs: Long, reason: String): Boolean {
@@ -1102,8 +1682,10 @@ class PerformanceGovernor @JvmOverloads constructor(
             return true
         }
 
-        // Promote package tier (C -> B -> A) and corresponding texture size
-        if (currentTier != Tier.A) {
+        // Promote package tier (C -> B -> A) and corresponding texture size, stopping at the best tier
+        // this device may use. Promoting past the ceiling was the first half of the trap: the runtime
+        // tier reached A, the renderer still composed B, and nothing could ever promote again.
+        if (currentTier.ordinal > maxAttainableTier().ordinal) {
             currentTier = when (currentTier) {
                 Tier.C -> Tier.B
                 Tier.B -> Tier.A
@@ -1184,6 +1766,7 @@ class PerformanceGovernor @JvmOverloads constructor(
 
     override fun onThermalStatusChanged(thermalStatus: Int) {
         this.thermalStatus = thermalStatus
+        updateThermalActionLevel()
     }
 
     override fun onMemoryPressure(trimLevel: Int, isLowMemory: Boolean) {

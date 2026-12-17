@@ -1,5 +1,6 @@
 package com.example.engine.debug
 
+import android.os.PowerManager
 import android.util.Log
 import com.example.engine.capture.FrameClock
 
@@ -48,7 +49,25 @@ class Phase0Telemetry(
     private val logIntervalMs: Long = DEFAULT_LOG_INTERVAL_MS,
     /** Sink for the periodic report. Injectable so the gating/rate-limiting is assertable off-device. */
     private val logSink: (String) -> Unit = { Log.i(TAG, it) },
-    cpuCapacity: Int = 120
+    cpuCapacity: Int = 120,
+    /**
+     * Platform thermal-headroom forecast, sampled at most once per
+     * [thermalHeadroomSampleIntervalMs]. Deliberately a provider rather than a `ThermalMonitor`
+     * reference: the telemetry hub must not depend on a governor type, and Phase 3 keeps headroom
+     * **read-only** until the correlation gate permits a policy change.
+     *
+     * Returns `NaN` when the device/API cannot provide it. The value is a platform forecast, so its
+     * availability is [MetricAvailability.ESTIMATED], never `MEASURED`.
+     */
+    private val thermalHeadroomProvider: () -> Float = { Float.NaN },
+    private val thermalHeadroomSampleIntervalMs: Long = 1_000L,
+    /**
+     * Engine-owned targets held outside `RtPool` — TAA velocity/resolve/history, OIT layers and the
+     * scene MSAA attachments. `null` means the accounting is not wired: the report must say
+     * `UNAVAILABLE`, not `0`. A wired provider returning `0` is a valid estimate meaning "no such
+     * targets are allocated".
+     */
+    private val renderOwnerTargetBytes: (() -> Long)? = null
 ) {
 
     /** Whether the periodic logcat report is active. */
@@ -82,7 +101,37 @@ class Phase0Telemetry(
     var frameCount: Long = 0L
         private set
 
-    private var lastAttributionNs: Long = Long.MIN_VALUE
+    /**
+     * When the most recent attribution verdict was produced (elapsed-realtime ns), or
+     * [Long.MIN_VALUE] before the first. Exposed so a consumer can age the verdict — Category 9 P2.4
+     * only trusts a display-capping verdict while it is fresh.
+     */
+    var lastAttributionNs: Long = Long.MIN_VALUE
+        private set
+
+    /**
+     * Most recent platform thermal status seen by [onFrameEnd]. Reported alongside the frame curve so
+     * a logcat-only soak can align a thermal transition with the frames around it (D10).
+     */
+    var lastThermalStatus: Int = PowerManager.THERMAL_STATUS_NONE
+        private set
+
+    /**
+     * Most recent platform thermal-headroom forecast, or `NaN` when unavailable. Read-only: nothing
+     * in this package feeds it to a governor decision.
+     */
+    var lastThermalHeadroom: Float = Float.NaN
+        private set
+
+    private var lastThermalHeadroomSampleNs: Long = Long.MIN_VALUE
+
+    /**
+     * Most recent owner-scoped target estimate. `-1` means unavailable, while `0` is a valid
+     * estimate (no TAA/OIT/MSAA targets are allocated). This is deliberately distinct from
+     * [ProcessMemorySampler.engineOwnedGpuBytes], which covers `RtPool` + textures only.
+     */
+    var lastRenderOwnerTargetBytes: Long = -1L
+        private set
 
     val attributor = BottleneckAttributor()
 
@@ -110,6 +159,24 @@ class Phase0Telemetry(
         nowNs: Long = clock()
     ) {
         frameCount++
+        lastThermalStatus = thermalStatus
+        if (lastThermalHeadroomSampleNs == Long.MIN_VALUE ||
+            nowNs - lastThermalHeadroomSampleNs >= thermalHeadroomSampleIntervalMs * 1_000_000L
+        ) {
+            lastThermalHeadroomSampleNs = nowNs
+            val sampled = try {
+                thermalHeadroomProvider()
+            } catch (_: Throwable) {
+                Float.NaN
+            }
+            lastThermalHeadroom = if (sampled.isFinite() && sampled >= 0f) sampled else Float.NaN
+        }
+        lastRenderOwnerTargetBytes = try {
+            val bytes = renderOwnerTargetBytes?.invoke() ?: -1L
+            if (bytes >= 0L) bytes else -1L
+        } catch (_: Throwable) {
+            -1L
+        }
 
         if (cpuFrameMs.isFinite()) {
             lastCpuFrameMs = cpuFrameMs
@@ -136,8 +203,20 @@ class Phase0Telemetry(
             attributionInputs.thermalStatus = thermalStatus
             attributionInputs.isMemoryPressured = memoryPressured
             attributionInputs.isUnderReclaim = memory.isUnderMemoryReclaim
+            // W5 kept "reclaim measured" and "pressure latched" distinct; this supplies the
+            // availability that distinction depends on. Without it the input stayed UNAVAILABLE for
+            // the life of the process, so MEMORY_RECLAIM could never be produced in production.
+            attributionInputs.reclaimAvailability = memory.pageScanAvailability
             attributionInputs.encoderDrainMs = encoderDrainMs
             attributionInputs.trackerAgeMs = trackerAgeMs
+            // Same 120-sample window as the frame interval. `UNAVAILABLE` when no finite wait was
+            // recorded, so an old call site cannot make the attributor treat a missing wait as 0.
+            attributionInputs.bufferAcquireMs = bufferAcquireStats.p95()
+            attributionInputs.bufferAcquireAvailability = if (bufferAcquireStats.isEmpty) {
+                MetricAvailability.UNAVAILABLE
+            } else {
+                MetricAvailability.MEASURED
+            }
             attributor.attribute(attributionInputs)
         }
 
@@ -209,6 +288,16 @@ class Phase0Telemetry(
         "residentRamMb" to memory.pssAvailability,
         "lensAttributableMb" to memory.lensAttributableMbAvailability,
         "engineOwnedGpuBytes" to memory.engineOwnedAvailability,
+        "renderOwnerTargetBytes" to if (lastRenderOwnerTargetBytes >= 0L) {
+            MetricAvailability.ESTIMATED
+        } else {
+            MetricAvailability.UNAVAILABLE
+        },
+        "thermalHeadroom" to if (lastThermalHeadroom.isFinite()) {
+            MetricAvailability.ESTIMATED
+        } else {
+            MetricAvailability.UNAVAILABLE
+        },
         "pageScanReclaim" to memory.pageScanAvailability,
         "pendingBufferOscillation" to pacing.pendingBufferOscillationAvailability
     )
@@ -236,6 +325,12 @@ class Phase0Telemetry(
         appendLine("  gpuFrameMs p50=${measured(availability["gpuFrameMs"], fmt(gpu.gpuFrameMsP50()))} p95=${measured(availability["gpuFrameMs"], fmt(gpu.gpuFrameMsP95()))} samples=${gpu.sampleCount} disjointDiscards=${gpu.disjointDiscardCount}")
         appendLine("  frameIntervalMs p50=${fmt(pacing.frameIntervalP50())} p95=${fmt(pacing.frameIntervalP95())} p99=${fmt(pacing.frameIntervalP99())}")
         appendLine("  displayHz=${measured(availability["displayCadence"], fmt(pacing.displayHz))} cadenceMs=${measured(availability["displayCadence"], fmt(pacing.cadenceMs))} missedVsyncRatio=${measured(availability["displayCadence"], fmt(pacing.missedVsyncRatio))}")
+        // Thermal status travels with the report so a logcat-only soak can align a thermal transition
+        // with the frame curve. Headroom is a platform *forecast*, hence ESTIMATED, not MEASURED.
+        appendLine(
+            "  thermalStatus=${lastThermalStatus}(${thermalStatusLabel(lastThermalStatus)}) " +
+                "headroom=${measured(availability["thermalHeadroom"], fmt(lastThermalHeadroom))}"
+        )
         // The probe's own state is printed alongside LAT. An absent activation time must say *why* it is
         // absent: "never armed" (a wiring gap) and "armed but no frame presented" (an ordering gap) have
         // different owners, and an opaque n/a cannot tell them apart.
@@ -258,6 +353,12 @@ class Phase0Telemetry(
                 "rtPoolBytes=${measured(availability["engineOwnedGpuBytes"], memory.rtPoolBytes.toString())} " +
                 "textureCacheBytes=${measured(availability["engineOwnedGpuBytes"], memory.textureCacheBytes.toString())}"
         )
+        // Owner-scoped targets are a separate quantity from `engineOwnedGpuBytes` (RtPool + textures).
+        // A wired provider that returns 0 prints `0`; an unwired one prints `n/a`.
+        appendLine(
+            "  renderOwnerTargetBytes=" +
+                measured(availability["renderOwnerTargetBytes"], lastRenderOwnerTargetBytes.toString())
+        )
         appendLine("  pgscanKswapdDelta=${measured(availability["pageScanReclaim"], memory.pgscanKswapdDelta.toString())} pgscanDirectDelta=${measured(availability["pageScanReclaim"], memory.pgscanDirectDelta.toString())} underReclaim=${measured(availability["pageScanReclaim"], memory.isUnderMemoryReclaim.toString())}")
         appendLine("  bottleneck=${attributor.current.name} evidence=${attributor.evidence}")
     }
@@ -274,7 +375,23 @@ class Phase0Telemetry(
         frameCount = 0L
         lastCpuFrameMs = Float.NaN
         lastAttributionNs = Long.MIN_VALUE
+        lastThermalStatus = PowerManager.THERMAL_STATUS_NONE
+        lastThermalHeadroom = Float.NaN
+        lastThermalHeadroomSampleNs = Long.MIN_VALUE
+        lastRenderOwnerTargetBytes = -1L
         attributionInputs.reset()
+    }
+
+    /** Human-readable thermal status for the report; the code is always printed alongside it. */
+    private fun thermalStatusLabel(status: Int): String = when (status) {
+        PowerManager.THERMAL_STATUS_NONE -> "NONE"
+        PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+        PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+        PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+        PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+        PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+        PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+        else -> "UNKNOWN"
     }
 
     private fun fmt(value: Float): String =

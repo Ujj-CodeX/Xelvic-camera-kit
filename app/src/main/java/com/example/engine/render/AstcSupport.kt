@@ -30,11 +30,21 @@ object AstcSupport {
                 val blocksY = (height + blockY - 1) / blockY
                 return blocksX * blocksY * blockByteSize
             }
+
+        /**
+         * P4.5: number of mip levels for the base dimensions. The raw `.astc` container stores a
+         * single surface only (no mip chain), so this is always 1 and exists to make the contract
+         * explicit in validation and telemetry.
+         */
+        val mipLevels: Int
+            get() = 1
     }
 
     private const val HEADER_SIZE = 16
 
-    /** Parses a 16-byte ASTC header; returns null when malformed or the block size is unsupported. */
+    /** Parses a 16-byte ASTC header; returns null when malformed, over the engine cap, or with an
+     * unsupported block footprint. The dimension cap mirrors `PackageValidator.MAX_TEXTURE_DIMENSION`
+     * so a header can never describe a texture the validator would reject. */
     fun parseHeader(bytes: ByteArray): AstcInfo? {
         if (bytes.size < HEADER_SIZE) return null
         val magic = (bytes[0].toInt() and 0xFF) or
@@ -50,6 +60,7 @@ object AstcSupport {
         val height = read24(bytes, 10)
         val depth = read24(bytes, 13)
         if (width <= 0 || height <= 0 || depth != 1) return null
+        if (width > MAX_DIMENSION || height > MAX_DIMENSION) return null
         val internalFormat = internalFormatForBlock(blockX, blockY) ?: return null
         return AstcInfo(
             blockX = blockX,
@@ -60,6 +71,51 @@ object AstcSupport {
             blockByteSize = 16,
             dataOffset = HEADER_SIZE
         )
+    }
+
+    /** Engine texture dimension cap; mirrors `PackageValidator.MAX_TEXTURE_DIMENSION`. */
+    const val MAX_DIMENSION: Int = 2048
+
+    /**
+     * P4.5: structural validation of a raw `.astc` payload. The container holds one base surface
+     * (no mip chain); the file must contain the header plus every block the header describes, and
+     * no extra trailing data.
+     *
+     * Returns null when valid, or a short diagnostic naming the failure.
+     */
+    fun validatePayload(bytes: ByteArray): String? {
+        if (bytes.size < HEADER_SIZE) return "ASTC payload shorter than the 16-byte header"
+        val magic = (bytes[0].toInt() and 0xFF) or
+            ((bytes[1].toInt() and 0xFF) shl 8) or
+            ((bytes[2].toInt() and 0xFF) shl 16) or
+            ((bytes[3].toInt() and 0xFF) shl 24)
+        if (magic != MAGIC) return "Invalid ASTC magic 0x${Integer.toHexString(magic)}"
+        val blockX = bytes[4].toInt() and 0xFF
+        val blockY = bytes[5].toInt() and 0xFF
+        val blockZ = bytes[6].toInt() and 0xFF
+        if (blockZ != 1) return "3D ASTC (blockZ=$blockZ) is not supported"
+        if (internalFormatForBlock(blockX, blockY) == null) {
+            return "Unsupported ASTC block footprint ${blockX}x${blockY}"
+        }
+        val width = read24(bytes, 7)
+        val height = read24(bytes, 10)
+        val depth = read24(bytes, 13)
+        if (width <= 0 || height <= 0) return "ASTC dimensions must be positive (got ${width}x${height})"
+        if (depth != 1) return "3D ASTC (depth=$depth) is not supported"
+        if (width > MAX_DIMENSION || height > MAX_DIMENSION) {
+            return "ASTC dimensions ${width}x${height} exceed the engine cap $MAX_DIMENSION"
+        }
+        val info = parseHeader(bytes) ?: return "Malformed ASTC header"
+        val expected = HEADER_SIZE + info.dataByteSize
+        if (bytes.size < expected) {
+            return "ASTC payload has ${bytes.size - HEADER_SIZE} bytes, expected ${info.dataByteSize} " +
+                "for ${width}x${height} with ${info.blockX}x${info.blockY} blocks"
+        }
+        if (bytes.size > expected) {
+            return "ASTC payload has ${bytes.size - HEADER_SIZE} bytes, expected ${info.dataByteSize} " +
+                "(no mip chain is stored in the container)"
+        }
+        return null
     }
 
     /** Maps an ASTC block footprint to its GLES 3.0 compressed internal format. */

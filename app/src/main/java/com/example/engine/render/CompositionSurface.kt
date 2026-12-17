@@ -154,6 +154,21 @@ interface CompositionSurface {
     }
 
     /**
+     * Category 9 Phase 3: owner-scoped estimate for the scene MSAA attachments. `0` is a valid
+     * estimate (no MSAA target is allocated), distinct from "accounting unavailable".
+     */
+    val estimatedMsaaBytes: Long
+        get() = 0L
+
+    /**
+     * Releases the scene MSAA attachments only when they are not in use. Must run on the GL thread;
+     * the generation guard makes a queued trim a no-op after an EGL context loss.
+     *
+     * @return the estimated bytes released.
+     */
+    fun trimIdleMsaa(expectedContextGeneration: Int): Long = 0L
+
+    /**
      * Releases all GL resources owned by this composition surface on the GL thread.
      */
     fun release()
@@ -324,6 +339,10 @@ abstract class BaseCompositionSurface(
         isSurfaceReady = false
         areGlResourcesAllocated = false
         allocatedContextGeneration = -1
+        // BUG-01: handles from the destroyed surface/context must never be treated as valid. No
+        // GL calls are issued here (there may be no current context); the next create restores once
+        // through `onContextRecreated`.
+        renderGraph.markSurfaceLost()
     }
 
     override fun onContextLostAndRecreated() {
@@ -876,6 +895,25 @@ class SingleSceneCompositionSurface(
     override fun cameraColorTexForPasses(): Int = cameraCopyTex
     override fun sceneMsaaFboForPasses(): Int = msaaSceneFbo
     override fun sceneSamplesForPasses(): Int = if (msaaSceneFbo != 0) msaaSceneSamples else 1
+
+    override val estimatedMsaaBytes: Long
+        get() = if (msaaSceneFbo != 0) {
+            RtMemoryBudget.msaaTargetBytes(msaaSceneWidth, msaaSceneHeight, msaaSceneSamples)
+        } else {
+            0L
+        }
+
+    /**
+     * An allocated MSAA target is the active `$scene` attachment, so it is never "idle": the plan's
+     * own `ensureSceneMsaa(requested <= 1)` path releases it when the governor sheds MSAA. This
+     * method therefore only returns a release for the already-unused state (0 bytes), which keeps
+     * the memory-pressure path uniform without freeing a live attachment.
+     */
+    override fun trimIdleMsaa(expectedContextGeneration: Int): Long {
+        if (renderGraph.resourceOwner.contextGeneration != expectedContextGeneration) return 0L
+        if (msaaSceneFbo == 0) return 0L
+        return 0L
+    }
     override fun sceneDepthTexForPasses(): Int = sceneDepthTex
 
     override fun sceneRenderWidth(): Int = captureRenderWidth()

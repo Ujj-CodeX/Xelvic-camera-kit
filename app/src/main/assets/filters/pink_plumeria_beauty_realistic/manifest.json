@@ -1,0 +1,330 @@
+{
+  "schema": "xfilter/3",
+  "id": "pink_plumeria_beauty_realistic",
+  "name": "Pink Plumeria Beauty Realistic",
+  "version": "1.1.0",
+  "description": "Realistic soft beauty filter inspired by the provided reference: smooth but detail-aware skin, natural blush and lip tint, subtle nose warmth, gentle glow, and a pink plumeria accessory on the left forehead.",
+  "preview": "preview.webp",
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "runtime@3",
+      "node.post@1",
+      "node.model@1",
+      "post.bilateral@1",
+      "post.softFocus@1",
+      "post.colorGrade@1",
+      "pixel.recolor@1",
+      "behavior.map@1"
+    ],
+    "faces": 1
+  },
+  "assets": [
+    {
+      "id": "flower_asset",
+      "type": "model",
+      "uri": "assets/pink_plumeria.glb",
+      "sha256": "5caa536e8a818f27e9362710cbd32b6e2b7f04333cc1c6cade4a6aab9e3fd5c2",
+      "bytes": 204248
+    },
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "uri": "preview.webp",
+      "sha256": "61951f57765073b7bbf8ca8a91e65f38888201534f29ffbc3740a0cd485c2639",
+      "bytes": 29848
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "lighting": {
+    "space": "camera",
+    "ambient": [
+      0.56,
+      0.56,
+      0.56
+    ],
+    "lights": [
+      {
+        "dirToLight": [
+          -0.25,
+          0.68,
+          0.69
+        ],
+        "color": [
+          1.0,
+          0.96,
+          0.94
+        ],
+        "intensity": 0.62
+      },
+      {
+        "dirToLight": [
+          0.3,
+          0.2,
+          0.93
+        ],
+        "color": [
+          1.0,
+          0.9,
+          0.94
+        ],
+        "intensity": 0.18
+      }
+    ]
+  },
+  "params": {
+    "skinSmoothing": {
+      "type": "float",
+      "default": 0.75,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "detailPreserve": {
+      "type": "float",
+      "default": 0.66,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "blushStrength": {
+      "type": "float",
+      "default": 0.36,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "lipTint": {
+      "type": "float",
+      "default": 0.29,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "noseTint": {
+      "type": "float",
+      "default": 0.18,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "softGlow": {
+      "type": "float",
+      "default": 0.27,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "warmth": {
+      "type": "float",
+      "default": 0.08,
+      "min": -1.0,
+      "max": 1.0
+    }
+  },
+  "nodes": [
+    {
+      "id": "lip_tint",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:lips",
+      "params": {
+        "color": "#EA8B93",
+        "strength": "$lipTint",
+        "luminancePreserve": 0.97,
+        "featherPx": 4.0,
+        "intensity": 1.0
+      },
+      "renderOrder": 10,
+      "opacity": 1.0
+    },
+    {
+      "id": "cheek_blush",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:cheeks",
+      "params": {
+        "color": "#F3A4B3",
+        "strength": "$blushStrength",
+        "luminancePreserve": 0.97,
+        "featherPx": 5.0,
+        "intensity": 1.0
+      },
+      "renderOrder": 20,
+      "opacity": 1.0
+    },
+    {
+      "id": "nose_tint",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:nose_bridge",
+      "params": {
+        "color": "#F5B7B1",
+        "strength": "$noseTint",
+        "luminancePreserve": 0.98,
+        "featherPx": 3.0,
+        "intensity": 0.9
+      },
+      "renderOrder": 25,
+      "opacity": 1.0
+    },
+    {
+      "id": "flower_left_forehead",
+      "type": "model",
+      "anchor": "eyes_center",
+      "asset": "flower_asset",
+      "transform": {
+        "position": [
+          -0.34,
+          0.36,
+          0.16
+        ],
+        "scale": 0.9,
+        "rotationFollow": "full"
+      },
+      "renderOrder": 60,
+      "opacity": 1.0
+    },
+    {
+      "id": "skin_smooth",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": "$skinSmoothing",
+        "radius": 3.0,
+        "edgePreserve": 0.9,
+        "detailPreserve": "$detailPreserve",
+        "intensity": 1.0
+      },
+      "renderOrder": 100,
+      "opacity": 1.0
+    },
+    {
+      "id": "skin_grade",
+      "type": "post",
+      "effect": "colorGrade",
+      "mask": "$mask:skin",
+      "params": {
+        "warmth": "$warmth",
+        "contrast": 1.0,
+        "saturation": 1.02,
+        "exposure": 0.04,
+        "tint": 0.006,
+        "intensity": 0.72
+      },
+      "renderOrder": 110,
+      "opacity": 1.0
+    },
+    {
+      "id": "soft_glow",
+      "type": "post",
+      "effect": "softFocus",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": "$softGlow",
+        "radius": 2.8,
+        "threshold": 0.72,
+        "warmth": 0.02,
+        "intensity": 0.42
+      },
+      "renderOrder": 120,
+      "opacity": 1.0
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "fade_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0.0,
+        1.0
+      ],
+      "outputRange": [
+        0.0,
+        1.0
+      ],
+      "writes": [
+        {
+          "path": "lip_tint.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "cheek_blush.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "nose_tint.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "flower_left_forehead.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_smooth.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_grade.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "soft_glow.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "lifecycle": {
+    "faceLost": {
+      "holdMs": 180,
+      "fadeMs": 180,
+      "fadeCurve": "ease_out",
+      "afterFade": "hide"
+    },
+    "reacquire": {
+      "cancelFade": true,
+      "easeInMs": 90,
+      "preserveState": true,
+      "replayStartOn": "face_found"
+    }
+  },
+  "tiers": {
+    "A": {},
+    "B": {
+      "passScaleOverrides": {
+        "skin_smooth": 0.5,
+        "soft_glow": 0.25
+      },
+      "paramOverrides": {
+        "post:skin_smooth.radius": 2.2,
+        "post:soft_glow.amount": 0.18,
+        "post:skin_grade.intensity": 0.64
+      }
+    },
+    "C": {
+      "passScaleOverrides": {
+        "skin_smooth": 0.5,
+        "soft_glow": 0.25
+      },
+      "hideNodes": [
+        "soft_glow"
+      ],
+      "paramOverrides": {
+        "post:skin_smooth.amount": 0.52,
+        "post:skin_smooth.radius": 1.8,
+        "post:skin_grade.intensity": 0.56
+      }
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "timeSec": 0.5,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 8,
+    "maxBehaviors": 2,
+    "maxPackageBytes": 524288
+  }
+}

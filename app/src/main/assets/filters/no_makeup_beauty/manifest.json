@@ -188,12 +188,19 @@
   "tiers": {
     "A": {},
     "B": {
+      "passScaleOverrides": {
+        "skin_bilateral_smooth": 0.5,
+        "dreamy_soft_focus": 0.25
+      },
       "paramOverrides": {
         "post:skin_bilateral_smooth.radius": 2.0,
         "post:dreamy_soft_focus.amount": 0.14
       }
     },
     "C": {
+      "passScaleOverrides": {
+        "dreamy_soft_focus": 0.25
+      },
       "hideNodes": [
         "face_subtle_morph",
         "skin_bilateral_smooth"

@@ -1,0 +1,204 @@
+{
+  "schema": "xfilter/3",
+  "id": "approved_rectangular_eyewear",
+  "name": "Approved Rectangular Eyewear",
+  "version": "1.0.0",
+  "description": "Single-asset 3D rectangular eyewear package built from the approved GLB design. Uses one unified model to avoid bridge split/missing-center issues and includes face-depth occlusion plus gentle lifecycle smoothing to reduce visible pop and jitter.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "runtime@3",
+      "node.model@1",
+      "material.pbr@1",
+      "blend.opaque@1",
+      "occluder.faceMesh@1",
+      "occluder.ellipsoid@1",
+      "anchor.eyesCenter@1",
+      "signal.pose@1",
+      "behavior.map@1"
+    ],
+    "faces": 1
+  },
+  "assets": [
+    {
+      "id": "eyewear",
+      "type": "model",
+      "path": "assets/eyewear.glb",
+      "sha256": "8838d56f759115c6649694bda68a856414c188c4efb6ca862b6f8e39780a8353",
+      "bytes": 302640
+    },
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "path": "preview.jpg",
+      "sha256": "210fc5685fbade34cb4b532bb9736d475c4aaeed0b8795418a34bc5637b5cb8b",
+      "bytes": 83001
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "materials": {
+    "frame": {
+      "template": "pbr@1",
+      "params": {
+        "color": [
+          0.06,
+          0.065,
+          0.07
+        ],
+        "metallic": 0.0,
+        "roughness": 0.28,
+        "fresnelSheen": 0.18
+      },
+      "blend": "opaque",
+      "doubleSided": true,
+      "depthTest": true,
+      "depthWrite": true,
+      "cull": false
+    }
+  },
+  "lighting": {
+    "space": "camera",
+    "ambient": [
+      0.46,
+      0.46,
+      0.46
+    ],
+    "lights": [
+      {
+        "dirToLight": [
+          -0.22,
+          0.64,
+          0.73
+        ],
+        "color": [
+          1.0,
+          0.98,
+          0.96
+        ],
+        "intensity": 0.74
+      },
+      {
+        "dirToLight": [
+          0.4,
+          0.18,
+          0.89
+        ],
+        "color": [
+          0.92,
+          0.95,
+          1.0
+        ],
+        "intensity": 0.26
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "face_depth",
+      "type": "occluder",
+      "shape": "faceMesh",
+      "pushBackFW": 0.012,
+      "renderOrder": 0
+    },
+    {
+      "id": "head_depth",
+      "type": "occluder",
+      "shape": "ellipsoid",
+      "anchor": "eyes_center",
+      "transform": {
+        "position": [
+          0.0,
+          -0.12,
+          0.0
+        ],
+        "rotationFollow": "full"
+      },
+      "radiiFW": [
+        0.49,
+        0.7,
+        0.36
+      ],
+      "renderOrder": 1
+    },
+    {
+      "id": "eyewear_model",
+      "type": "model",
+      "anchor": "eyes_center",
+      "asset": "eyewear",
+      "material": "frame",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.14
+        ],
+        "scale": 1.0,
+        "rotationFollow": "full"
+      },
+      "renderOrder": 10,
+      "opacity": 1.0
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "fade_eyewear_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0.0,
+        1.0
+      ],
+      "outputRange": [
+        0.0,
+        1.0
+      ],
+      "writes": [
+        {
+          "path": "eyewear_model.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "lifecycle": {
+    "faceLost": {
+      "holdMs": 180,
+      "fadeMs": 160,
+      "fadeCurve": "ease_out",
+      "afterFade": "hide"
+    },
+    "reacquire": {
+      "cancelFade": true,
+      "easeInMs": 90,
+      "preserveState": true,
+      "replayStartOn": "face_found"
+    }
+  },
+  "tiers": [
+    {
+      "id": "A",
+      "textureMaxSize": 1024
+    },
+    {
+      "id": "B",
+      "textureMaxSize": 512
+    },
+    {
+      "id": "C",
+      "textureMaxSize": 256
+    }
+  ],
+  "photo": {
+    "deterministic": true,
+    "timeSec": 0.5,
+    "seed": 42
+  }
+}

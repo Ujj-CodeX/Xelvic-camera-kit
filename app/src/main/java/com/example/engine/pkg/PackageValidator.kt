@@ -2,6 +2,7 @@ package com.example.engine.pkg
 
 import com.example.engine.scene.AnchorResolver
 import com.example.engine.scene.BehaviorRegistry
+import com.example.engine.scene.CompiledBudgets
 import com.example.engine.scene.CompiledNode
 import com.example.engine.scene.ExpressionFunctionRegistry
 import com.example.engine.scene.ExpressionVM
@@ -33,23 +34,54 @@ import java.security.MessageDigest
  */
 object PackageValidator {
 
+    /**
+     * Result of a validation step.
+     *
+     * [warnings] carries conditions that are worth reporting but do not reject the package: an
+     * unknown `budgets` key on a legacy schema, content above a cap that is new in this release,
+     * and an advisory draw-call estimate. It is intentionally defaulted so `success()` and
+     * `fail(reason)` keep their existing signatures and the 200-odd call sites are untouched; only
+     * callers that actually produce warnings use `success(warnings)`.
+     *
+     * A failure drops its warnings: the package is rejected, and the reason is what the operator
+     * needs, not the advice that would have followed an acceptance.
+     */
     data class ValidationResult(
         val isValid: Boolean,
-        val errorReason: String? = null
+        val errorReason: String? = null,
+        val warnings: List<String> = emptyList()
     ) {
         companion object {
-            fun success() = ValidationResult(true)
+            fun success(warnings: List<String> = emptyList()) = ValidationResult(true, null, warnings)
             fun fail(reason: String) = ValidationResult(false, reason)
         }
     }
 
     // Engine global caps (README Section 5.15)
-    const val MAX_PACKAGE_BYTES = 50 * 1024 * 1024L // 50 MB
-    const val MAX_NODES = 128
+    const val MAX_PACKAGE_BYTES = 50 * 1024 * 1024L // 50 MB — archive safety guard, not a budget
+    /**
+     * Scene-node cap. Referenced from the evaluator rather than repeated: the renderer must never
+     * iterate further than the evaluator produced data for (Category 9 F2).
+     */
+    const val MAX_NODES = com.example.engine.scene.SceneEvaluator.DEFAULT_CAPACITY
     const val MAX_BEHAVIORS = 64
     const val MAX_SIGNALS = 64
     const val MAX_EXPRESSION_LENGTH = 512
+    /**
+     * Intrinsic texture edge cap. **New in Category 9 Phase 2**, so content that exceeds it warns
+     * rather than fails until a release's worth of corpus evidence exists (the cap-maturity axis).
+     */
     const val MAX_TEXTURE_DIMENSION = 2048
+    /**
+     * Distinct-mesh-asset triangle caps. **New in Category 9 Phase 2**, first-release WARN.
+     *
+     * Values are the reference figures the audit records (`category9_snap7_performance_audit.md`
+     * P29, cited to "Performance and Optimization for Lenses" p.008): 100,000 triangles total, or
+     * 60,000 for meshes that carry skinning joints. They are not invented here — that is why they
+     * are cited rather than chosen.
+     */
+    const val MAX_TRIANGLES = 100_000
+    const val MAX_SKINNED_TRIANGLES = 60_000
 
     /** `stage`/`kind` spellings that map to the canonical post stage or a post template. */
     private val POST_STAGE_TOKENS = setOf("post", "post_nodes", "postnodes")
@@ -109,6 +141,21 @@ object PackageValidator {
                 }
             }
         }
+
+        // Category 9 Phase 2 (P2.1): the optional `budgets` block gets its own nested allow-list,
+        // mirroring the top-level field policy just applied — an unknown nested key fails closed on
+        // xfilter/3 and warns-and-is-ignored on a legacy schema.
+        //
+        // This checks the *declaration* only: is it the right type, in range, and within what the
+        // engine can honour. Content that needs the files on disk — directory bytes, texture
+        // dimensions, geometry triangles — is measured by `PackageBudgets.validateContent`, which
+        // the installer, preloader, revalidate and bundled paths all call.
+        val budgetResolution = PackageBudgets.resolve(manifestJson, schema)
+        val budgetError = budgetResolution.errorReason
+        if (budgetError != null) return ValidationResult.fail(budgetError)
+        val budgets = budgetResolution.budgets
+        // Warnings from sub-checks accumulate here; a failure drops them (see ValidationResult).
+        val warnings = ArrayList(budgetResolution.warnings)
 
         // Validate requires features
         val requires = manifestJson.optJSONObject("requires")
@@ -207,15 +254,21 @@ object PackageValidator {
                 }
             }
         }
+        // Duplicate ids pass a HashSet silently and `Compiler` then keeps only the last entry, so the
+        // declaration is accepted while losing content. A duplicate *path* is legal (one file backing
+        // several ids) and is not a defect; only the id is required to be unique.
+        assetIdDuplicateError(manifestJson)?.let { return ValidationResult.fail(it) }
 
         // Category 8 R1.1: optional Camera / Layer / Render-Target graph. Fail closed on unknown
         // fields, undeclared references and features that the runtime does not execute yet.
         val renderGraphValidation = validateRenderGraph(
             manifestJson = manifestJson,
             schema = schema,
-            declaredAssetIds = declaredAssetIds
+            declaredAssetIds = declaredAssetIds,
+            budgets = budgets
         )
         if (!renderGraphValidation.isValid) return renderGraphValidation
+        warnings += renderGraphValidation.warnings
 
         // Validate materials
         val materialsObj = manifestJson.optJSONObject("materials")
@@ -272,8 +325,18 @@ object PackageValidator {
         // Validate nodes
         val nodes = manifestJson.optJSONArray("nodes")
         if (nodes != null) {
+            budgets.maxNodes?.let { declared ->
+                if (nodes.length() > declared) {
+                    return ValidationResult.fail(
+                        "budget.maxNodes: manifest declares ${nodes.length()} nodes (limit $declared)"
+                    )
+                }
+            }
             if (nodes.length() > MAX_NODES) {
-                return ValidationResult.fail("Node count (${nodes.length()}) exceeds global cap of $MAX_NODES")
+                return ValidationResult.fail(
+                    "Node count (${nodes.length()}) exceeds global cap of $MAX_NODES " +
+                        "(the scene evaluator's capacity)"
+                )
             }
             val supportedRegions = setOf("full", "face_oval", "cheeks", "forehead", "eyes_and_lips_protected")
             for (i in 0 until nodes.length()) {
@@ -598,9 +661,20 @@ object PackageValidator {
             }
         }
 
+        // P4.3: WARN-first pass-usage diagnostics. Never a rejection in this release.
+        warnings.addAll(PassUsageAnalysis.analyze(manifestJson))
+
         // Validate behaviors
         val behaviors = manifestJson.optJSONArray("behaviors")
         if (behaviors != null) {
+            budgets.maxBehaviors?.let { declared ->
+                if (behaviors.length() > declared) {
+                    return ValidationResult.fail(
+                        "budget.maxBehaviors: manifest declares ${behaviors.length()} behaviors " +
+                            "(limit $declared)"
+                    )
+                }
+            }
             if (behaviors.length() > MAX_BEHAVIORS) {
                 return ValidationResult.fail("Behavior count (${behaviors.length()}) exceeds global cap of $MAX_BEHAVIORS")
             }
@@ -642,7 +716,65 @@ object PackageValidator {
             }
         }
 
-        return ValidationResult.success()
+        // Advisory only: visibility and face instancing are runtime facts, so this is a derivation
+        // from the graph, not a measurement. It can only warn, never reject.
+        budgets.maxDrawCalls?.let { declared ->
+            val estimate = estimateDrawCalls(manifestJson)
+            if (estimate > declared) {
+                warnings += "budget.maxDrawCalls: derived estimate is $estimate draw calls " +
+                    "(declared limit $declared) — advisory, not a measurement"
+            }
+        }
+
+        return ValidationResult.success(warnings)
+    }
+
+    /**
+     * Two assets declaring the same `id`, which a `HashSet` cannot detect and `Compiler` resolves by
+     * silently keeping the last one. Duplicate **paths** are legal (one image backing several ids)
+     * and are not reported here.
+     */
+    fun assetIdDuplicateError(manifestJson: JSONObject): String? {
+        val assets = manifestJson.optJSONArray("assets") ?: return null
+        val seen = HashSet<String>()
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val id = asset.optString("id", "")
+            if (id.isEmpty()) continue
+            if (!seen.add(id)) {
+                var occurrences = 0
+                for (j in 0 until assets.length()) {
+                    if (assets.optJSONObject(j)?.optString("id", "") == id) occurrences++
+                }
+                return "budget.assetIdDuplicate: id '$id' declared $occurrences times"
+            }
+        }
+        return null
+    }
+
+    /**
+     * A conservative per-frame draw-call estimate, used only against a declared `maxDrawCalls`.
+     *
+     * Stage nodes (sprites, models, face-mesh passes, occluders) draw once per visible face, so they
+     * are multiplied by the declared `compatibility.maxFaces`; screen-space post and overlay nodes
+     * are per-frame passes and are counted once. It deliberately ignores tier visibility and frustum
+     * culling, because neither is knowable at install — which is why the result is advisory.
+     */
+    private fun estimateDrawCalls(manifestJson: JSONObject): Int {
+        val nodes = manifestJson.optJSONArray("nodes") ?: return 0
+        val faces = manifestJson.optJSONObject("compatibility")
+            ?.optInt("maxFaces", 1)?.coerceAtLeast(1) ?: 1
+        var stageNodes = 0
+        var screenNodes = 0
+        for (i in 0 until nodes.length()) {
+            val node = nodes.optJSONObject(i) ?: continue
+            when (node.optString("type", "")) {
+                "post", "overlay" -> screenNodes++
+                "group" -> Unit
+                else -> stageNodes++
+            }
+        }
+        return stageNodes * faces + screenNodes
     }
 
     /**
@@ -656,7 +788,8 @@ object PackageValidator {
     private fun validateRenderGraph(
         manifestJson: JSONObject,
         schema: String,
-        declaredAssetIds: Set<String>
+        declaredAssetIds: Set<String>,
+        budgets: CompiledBudgets
     ): ValidationResult {
         val hasRenderGraph = manifestJson.has("renderGraph") && !manifestJson.isNull("renderGraph")
         if (hasRenderGraph && manifestJson.opt("renderGraph") !is JSONObject) {
@@ -681,6 +814,9 @@ object PackageValidator {
                     }
                 }
             }
+            // A package with no `renderGraph` still allocates the implicit `$scene` target, so a
+            // declared render-target byte ceiling applies here too.
+            rtByteBudgetError(null, manifestJson, budgets)?.let { return ValidationResult.fail(it) }
             return ValidationResult.success()
         }
 
@@ -737,6 +873,14 @@ object PackageValidator {
         if (root.has("renderTargets") && !root.isNull("renderTargets")) {
             val rtArr = root.optJSONArray("renderTargets")
                 ?: return ValidationResult.fail("renderGraph.renderTargets must be an array of objects")
+            budgets.maxTargets?.let { declared ->
+                if (rtArr.length() > declared) {
+                    return ValidationResult.fail(
+                        "budget.maxTargets: manifest declares ${rtArr.length()} render targets " +
+                            "(limit $declared)"
+                    )
+                }
+            }
             if (rtArr.length() > RenderGraphContract.MAX_RENDER_TARGETS) {
                 return ValidationResult.fail(
                     "renderGraph.renderTargets count (${rtArr.length()}) exceeds cap of ${RenderGraphContract.MAX_RENDER_TARGETS}"
@@ -1308,21 +1452,59 @@ object PackageValidator {
             }
         }
 
-        rtBudgetError(root, manifestJson)?.let { return ValidationResult.fail(it) }
+        // The render-target model is evaluated once and used for both judgements: the author's own
+        // declared ceiling (their promise) and the established 128 MB engine cap.
+        rtByteBudgetError(root, manifestJson, budgets)?.let { return ValidationResult.fail(it) }
 
         return ValidationResult.success()
     }
 
     /**
-     * Builds the [RtMemoryBudget] inputs from the manifest and rejects the package when the estimated
-     * footprint of a 1080x1920 reference viewport exceeds [RenderGraphContract.MAX_RT_BYTES_1080P].
+     * Evaluates the render-target model **once** and checks it against the author's declared ceiling
+     * and the established engine cap.
+     *
+     * Shared by both render-graph paths because the implicit model — one `$scene` target, no
+     * declared targets — allocates without any `renderGraph` block, so a manifest that declares
+     * `maxRenderTargetBytes` is making a promise there too.
+     */
+    private fun rtByteBudgetError(
+        root: JSONObject?,
+        manifestJson: JSONObject,
+        budgets: CompiledBudgets
+    ): String? {
+        val breakdown = buildRtBudgetModel(root ?: JSONObject(), manifestJson).estimateAt()
+        budgets.maxRenderTargetBytes?.let { declared ->
+            if (breakdown.totalBytes > declared) {
+                return "budget.maxRenderTargetBytes: estimated ${breakdown.totalBytes} bytes at " +
+                    "${RtMemoryBudget.REFERENCE_WIDTH}x${RtMemoryBudget.REFERENCE_HEIGHT} " +
+                    "(${breakdown.describe()}) exceeds the declared limit $declared"
+            }
+        }
+        if (breakdown.totalBytes > RenderGraphContract.MAX_RT_BYTES_1080P) {
+            return "renderGraph estimated render-target memory " +
+                "(${breakdown.totalBytes / (1024 * 1024)} MB at " +
+                "${RtMemoryBudget.REFERENCE_WIDTH}x${RtMemoryBudget.REFERENCE_HEIGHT}: " +
+                "${breakdown.describe()}) exceeds the " +
+                "${RenderGraphContract.MAX_RT_BYTES_1080P / (1024 * 1024)} MB budget"
+        }
+        return null
+    }
+
+    /**
+     * Builds the [RtMemoryBudget] model from the manifest — the **one** derivation, used by the
+     * install-time check at the reference viewport and (via `CompiledEffect.rtBudgetModel`) by the
+     * runtime re-estimate at the live viewport.
+     *
+     * This returns inputs, not a verdict: the install-time caller evaluates it at 1080x1920 and
+     * rejects on [RenderGraphContract.MAX_RT_BYTES_1080P]; the runtime caller evaluates the same model
+     * at the surface size and reports, never rejects.
      *
      * Every trigger mirrors a traced allocation path — see `RtMemoryBudget` for the sites. The scene
      * post chain exists because the canonical `POST_NODES` stage calls `PostRenderer.renderPass`
      * unconditionally (which calls `resize`), while a per-camera chain exists only when that camera
      * has a layer-selected post node (R1.3b guards it on `postCount > 0`).
      */
-    private fun rtBudgetError(root: JSONObject, manifestJson: JSONObject): String? {
+    fun buildRtBudgetModel(root: JSONObject, manifestJson: JSONObject): RtMemoryBudget.Model {
         val declared = ArrayList<RtMemoryBudget.DeclaredTarget>()
         var sceneAa = RtMemoryBudget.SceneAa.OFF
         var sceneMsaaSamples = 1
@@ -1469,7 +1651,7 @@ object PackageValidator {
         for ((_, layers) in namedCameras) maskIds.addAll(postNodeMaskRegions(manifestJson, layers))
         maskIds.addAll(postNodeMaskRegions(manifestJson, sceneLayers))
 
-        val breakdown = RtMemoryBudget.estimate(
+        return RtMemoryBudget.Model(
             declared = declared,
             sceneAa = sceneAa,
             sceneMsaaSamples = sceneMsaaSamples,
@@ -1477,12 +1659,6 @@ object PackageValidator {
             postChains = chains,
             maskIds = maskIds
         )
-        if (breakdown.totalBytes <= RenderGraphContract.MAX_RT_BYTES_1080P) return null
-        return "renderGraph estimated render-target memory " +
-            "(${breakdown.totalBytes / (1024 * 1024)} MB at " +
-            "${RtMemoryBudget.REFERENCE_WIDTH}x${RtMemoryBudget.REFERENCE_HEIGHT}: " +
-            "${breakdown.describe()}) exceeds the " +
-            "${RenderGraphContract.MAX_RT_BYTES_1080P / (1024 * 1024)} MB budget"
     }
 
     private fun <T> rtField(
@@ -1745,9 +1921,26 @@ object PackageValidator {
         val ext = file.extension.lowercase()
         return when (ext) {
             "png", "jpg", "jpeg" -> validateImageSignature(file)
+            "astc" -> validateAstcStructure(file)
             "glb" -> validateGlbStructure(file)
             else -> ValidationResult.success()
         }
+    }
+
+    /**
+     * P4.5: raw `.astc` structural validation — magic, block footprint, positive dimensions within
+     * the engine cap, and a payload whose size exactly matches the blocks the header describes.
+     * A valid container holds one base surface (no mip chain).
+     */
+    fun validateAstcStructure(file: File): ValidationResult {
+        val bytes = try {
+            file.readBytes()
+        } catch (e: Exception) {
+            return ValidationResult.fail("Could not read ASTC file ${file.name}: ${e.message}")
+        }
+        val error = com.example.engine.render.AstcSupport.validatePayload(bytes)
+        return if (error == null) ValidationResult.success()
+        else ValidationResult.fail("ASTC '${file.name}': $error")
     }
 
     private fun validateImageSignature(file: File): ValidationResult {
@@ -1834,6 +2027,28 @@ object PackageValidator {
                 // Validate glTF contents
                 if (!gltf.has("asset")) {
                     return ValidationResult.fail("glTF missing required 'asset' object in ${file.name}")
+                }
+
+                // Category 9 Phase 2 (P30): a required extension the loader cannot honour. Rejected
+                // by name rather than passed through, because the failure otherwise happens at
+                // draw time (nothing rendered) or, worse, silently reads as zero geometry: a Draco
+                // primitive's indices are compressed and have no readable accessor.
+                val required = gltf.optJSONArray("extensionsRequired")
+                if (required != null) {
+                    val unsupported = ArrayList<String>()
+                    for (i in 0 until required.length()) {
+                        val name = required.optString(i, "")
+                        if (name.isNotEmpty() && name !in GlbCensus.SUPPORTED_EXTENSIONS) {
+                            unsupported.add(name)
+                        }
+                    }
+                    if (unsupported.isNotEmpty()) {
+                        return ValidationResult.fail(
+                            "GLB ${file.name} requires unsupported extensions: " +
+                                "${unsupported.joinToString(", ")} (the loader implements none of " +
+                                "them, so the geometry cannot be decoded)"
+                        )
+                    }
                 }
             }
         } catch (e: Exception) {

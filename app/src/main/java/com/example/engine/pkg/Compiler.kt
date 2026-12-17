@@ -1418,6 +1418,25 @@ object Compiler {
 
         val minTier = adapted.optString("minTier", requires?.optString("minTier", null)).takeIf { !it.isNullOrBlank() }
 
+        // Category 9 Phase 2 (P2.1): carry the author's budget declaration into the immutable effect.
+        // Read from `adapted` because a legacy adapter has to have carried `budgets` across for it to
+        // survive at all. The read is deliberately lenient — `PackageValidator` is the gate, and this
+        // path is also reached without validation (the bundled directory path), where a malformed key
+        // must read as undeclared rather than abort the compile.
+        val budgets = PackageBudgets.parse(adapted)
+
+        // Category 9 P2.4: retain the render-target model so the runtime can re-estimate it at the
+        // actual viewport. Built from the adapted manifest — the same form the render resource
+        // compiler consumed — so the model describes what this effect will actually allocate.
+        // A failure here must never abort a compile: the model is telemetry, and a package that
+        // compiled without one still renders.
+        val rtBudgetModel = try {
+            PackageValidator.buildRtBudgetModel(adapted.optJSONObject("renderGraph") ?: JSONObject(), adapted)
+        } catch (e: Exception) {
+            android.util.Log.w("Compiler", "RT budget model unavailable for '$id': ${e.message}")
+            null
+        }
+
         return CompiledEffect(
             packageId = id,
             packageName = name,
@@ -1445,7 +1464,9 @@ object Compiler {
             requestedBlendshapes = requestedBlendshapes,
             photoPolicy = photoPolicy,
             lifecyclePolicy = lifecyclePolicy,
-            renderResources = renderResources
+            renderResources = renderResources,
+            budgets = budgets,
+            rtBudgetModel = rtBudgetModel
         )
     }
 

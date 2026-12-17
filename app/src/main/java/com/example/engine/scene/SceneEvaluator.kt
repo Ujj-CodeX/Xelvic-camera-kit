@@ -12,7 +12,7 @@ import kotlin.math.sin
  * Resolves anchors, parent transforms, rotationFollow, and scales by FW.
  * Preallocates memory to guarantee zero frame-loop allocations.
  */
-class SceneEvaluator(val maxNodes: Int = 64) {
+class SceneEvaluator(val maxNodes: Int = DEFAULT_CAPACITY) {
 
     // 16 floats per node matrix
     val worldMatrices = FloatArray(maxNodes * 16)
@@ -294,6 +294,19 @@ class SceneEvaluator(val maxNodes: Int = 64) {
         out[outOffset + 13] = pose[1] * baseX + pose[5] * baseY + pose[9] * baseZ + pose[13] + pivotOffsetY
         out[outOffset + 14] = pose[2] * baseX + pose[6] * baseY + pose[10] * baseZ + pose[14] + pivotOffsetZ
         out[outOffset + 15] = 1f
+    }
+
+    companion object {
+        /**
+         * How many nodes this evaluator can produce visibility and world matrices for.
+         *
+         * This is the **single** scene-node capacity in the engine. `PackageValidator.MAX_NODES`
+         * (what a package may declare and what validation rejects) and `RenderGraph.MAX_SCENE_NODES`
+         * (what the renderer may iterate) both reference this value, because a second, larger number
+         * anywhere makes the renderer read evaluator slots that were never written — an
+         * `ArrayIndexOutOfBoundsException` on the GL thread, not a graceful truncation.
+         */
+        const val DEFAULT_CAPACITY = 64
     }
 
     private fun quaternionToMatrix(qx: Float, qy: Float, qz: Float, qw: Float, out: FloatArray) {

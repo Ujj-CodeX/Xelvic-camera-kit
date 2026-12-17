@@ -142,6 +142,37 @@ object TierPolicy {
     }
 
     /**
+     * Snaps a requested post-node scale to the three resolutions the canonical post path supports.
+     * Values at/below 0.375 become 0.25, at/below 0.75 become 0.5, everything else is 1.0.
+     */
+    fun snapPostScale(raw: Float): Float = when {
+        !raw.isFinite() || raw <= 0f -> 1.0f
+        raw <= 0.375f -> 0.25f
+        raw <= 0.75f -> 0.5f
+        else -> 1.0f
+    }
+
+    /**
+     * Resolves the canonical post-node scale from the published tier config.
+     *
+     * Keys are checked in order: the node id (e.g. `my_beauty_pass`), the explicit post prefix
+     * (`post:my_beauty_pass`), then the normalized effect name (`bilateral`). The caller is
+     * responsible for only asking about scalable effects; unsupported effects remain 1.0.
+     */
+    fun resolvePostScale(
+        nodeId: String,
+        effectName: String,
+        tierConfig: EffectiveTierConfig?
+    ): Float {
+        val overrides = tierConfig?.passScaleOverrides ?: return 1.0f
+        val raw = overrides[nodeId]
+            ?: overrides["post:$nodeId"]
+            ?: overrides[effectName]
+            ?: return 1.0f
+        return snapPostScale(raw)
+    }
+
+    /**
      * Enforces optional package `minTier` (e.g. if minTier is "B", Tier.C is clamped to Tier.B).
      */
     fun clampToMinTier(

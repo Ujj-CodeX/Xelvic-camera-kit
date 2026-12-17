@@ -11,8 +11,9 @@ import java.io.File
  * header fields at compile time makes the intrinsic aspect ratio available on `CompiledAsset`, is
  * deterministic, and is cheap (a few dozen bytes per asset).
  *
- * Supported: PNG (IHDR) and JPEG (SOF0–SOF15, excluding DHT/JPG/DAC). Anything else returns `null`
- * and stretch modes fall back to `stretch` (the historical behaviour).
+ * Supported: PNG (IHDR), JPEG (SOF0–SOF15, excluding DHT/JPG/DAC), raw ASTC (16-byte header)
+ * and WebP (VP8, VP8L, VP8X). Anything else returns `null` and stretch modes fall back to
+ * `stretch` (the historical behaviour).
  */
 object ImageDimensions {
 
@@ -36,6 +37,8 @@ object ImageDimensions {
             when {
                 isPng(header) -> pngSize(header)
                 isJpeg(header) -> jpegSize(header)
+                isAstc(header) -> astcSize(header)
+                isWebp(header) -> webpSize(header)
                 else -> null
             }
         } catch (_: Throwable) {
@@ -47,8 +50,75 @@ object ImageDimensions {
     fun read(bytes: ByteArray): Pair<Int, Int>? = when {
         isPng(bytes) -> pngSize(bytes)
         isJpeg(bytes) -> jpegSize(bytes)
+        isAstc(bytes) -> astcSize(bytes)
+        isWebp(bytes) -> webpSize(bytes)
         else -> null
     }
+
+    /** P4.5: raw `.astc` 16-byte header (magic 0x5CA1AB13, block dims, 24-bit pixel dims). */
+    private fun isAstc(b: ByteArray): Boolean =
+        b.size >= 16 &&
+            (b[0].toInt() and 0xFF) == 0x13 &&
+            (b[1].toInt() and 0xFF) == 0xAB &&
+            (b[2].toInt() and 0xFF) == 0xA1 &&
+            (b[3].toInt() and 0xFF) == 0x5C
+
+    private fun astcSize(b: ByteArray): Pair<Int, Int>? {
+        if (b.size < 16) return null
+        if ((b[6].toInt() and 0xFF) != 1) return null // 3D unsupported
+        val w = read24Le(b, 7)
+        val h = read24Le(b, 10)
+        val depth = read24Le(b, 13)
+        if (w <= 0 || h <= 0 || depth != 1) return null
+        return w to h
+    }
+
+    /** P4.5: WebP container (RIFF + "WEBP" + VP8 / VP8L / VP8X chunk). */
+    private fun isWebp(b: ByteArray): Boolean =
+        b.size >= 16 &&
+            b[0] == 'R'.code.toByte() && b[1] == 'I'.code.toByte() &&
+            b[2] == 'F'.code.toByte() && b[3] == 'F'.code.toByte() &&
+            b[8] == 'W'.code.toByte() && b[9] == 'E'.code.toByte() &&
+            b[10] == 'B'.code.toByte() && b[11] == 'P'.code.toByte()
+
+    private fun webpSize(b: ByteArray): Pair<Int, Int>? {
+        if (b.size < 30) return null
+        return when {
+            // VP8 lossy: frame tag at 12.., start code at 23..25, dimensions at 26..29.
+            b[12] == 'V'.code.toByte() && b[13] == 'P'.code.toByte() && b[14] == '8'.code.toByte() &&
+                b[15] == ' '.code.toByte() -> {
+                if (b[23] != 0x9D.toByte() || b[24] != 0x01.toByte() || b[25] != 0x2A.toByte()) return null
+                val w = ((b[26].toInt() and 0xFF) or ((b[27].toInt() and 0xFF) shl 8)) and 0x3FFF
+                val h = ((b[28].toInt() and 0xFF) or ((b[29].toInt() and 0xFF) shl 8)) and 0x3FFF
+                if (w <= 0 || h <= 0) null else w to h
+            }
+            // VP8L lossless: signature 0x2F at 20, 14-bit dimensions at 21..24.
+            b[12] == 'V'.code.toByte() && b[13] == 'P'.code.toByte() && b[14] == '8'.code.toByte() &&
+                b[15] == 'L'.code.toByte() -> {
+                if (b.size < 25 || (b[20].toInt() and 0xFF) != 0x2F) return null
+                val bits = (b[21].toInt() and 0xFF) or
+                    ((b[22].toInt() and 0xFF) shl 8) or
+                    ((b[23].toInt() and 0xFF) shl 16) or
+                    ((b[24].toInt() and 0xFF) shl 24)
+                val w = (bits and 0x3FFF) + 1
+                val h = ((bits shr 14) and 0x3FFF) + 1
+                if (w <= 0 || h <= 0) null else w to h
+            }
+            // VP8X extended: 24-bit (width-1, height-1) at 24..29.
+            b[12] == 'V'.code.toByte() && b[13] == 'P'.code.toByte() && b[14] == '8'.code.toByte() &&
+                b[15] == 'X'.code.toByte() -> {
+                val w = read24Le(b, 24) + 1
+                val h = read24Le(b, 27) + 1
+                if (w <= 0 || h <= 0) null else w to h
+            }
+            else -> null
+        }
+    }
+
+    private fun read24Le(b: ByteArray, offset: Int): Int =
+        (b[offset].toInt() and 0xFF) or
+            ((b[offset + 1].toInt() and 0xFF) shl 8) or
+            ((b[offset + 2].toInt() and 0xFF) shl 16)
 
     private fun isPng(b: ByteArray): Boolean =
         b.size >= 24 &&

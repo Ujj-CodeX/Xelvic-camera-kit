@@ -252,6 +252,9 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
               "schema": "xfilter/3",
               "id": "test_masked_skin_soften",
               "name": "Masked Skin Soften",
+              "tiers": {
+                "B": { "passScaleOverrides": { "skin_pass": 0.5 } }
+              },
               "nodes": [
                 {
                   "id": "skin_pass",
@@ -276,10 +279,16 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         effectNoDetail.signalBus.evaluate(faceState, 0.1f)
         evaluator.evaluate(effectNoDetail, faceState, effectNoDetail.propertySlots)
 
-        // Verify RenderGraph leases HALF (0.5x) RtPool target and evaluates $mask:skin
+        // Verify the render path selects the HALF (0.5x) target and evaluates $mask:skin
+        effectNoDetail.activeTier = "B"
         val renderGraph = RenderGraph()
         renderGraph.render(effectNoDetail, faceState, evaluator, 256, 256)
-        assertTrue("bilateral/skinSoften must lease a HALF-res RtPool target", renderGraph.post.lastUsedHalfResTarget)
+        val skinPlan = renderGraph.post.lastPostPassPlans.single { it.nodeId == "skin_pass" }
+        assertEquals(0.5f, skinPlan.appliedScale)
+        assertTrue("the half-res target must be selected", skinPlan.usedScaledTarget)
+        assertEquals(128, skinPlan.outputWidth)
+        assertEquals(128, skinPlan.outputHeight)
+        assertTrue(renderGraph.post.lastUsedHalfResTarget)
         assertTrue(
             "bilateral with \$mask:skin must evaluate \$mask:skin into RtPool",
             renderGraph.regionMask.lastEvaluatedMaskIds.contains("\$mask:skin")
@@ -372,6 +381,9 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
               "schema": "xfilter/3",
               "id": "test_soft_focus_lens",
               "name": "Soft Focus Lens",
+              "tiers": {
+                "B": { "passScaleOverrides": { "soft_focus_pass": 0.25 } }
+              },
               "nodes": [
                 {
                   "id": "soft_focus_pass",
@@ -396,9 +408,15 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         evaluator.evaluate(effect, faceState, effect.propertySlots)
 
         val renderGraph = RenderGraph()
+        effect.activeTier = "B"
         renderGraph.render(effect, faceState, evaluator, 256, 256)
+        val softPlan = renderGraph.post.lastPostPassPlans.single { it.nodeId == "soft_focus_pass" }
+        assertEquals(0.25f, softPlan.appliedScale)
+        assertTrue("the quarter-res target must be selected", softPlan.usedScaledTarget)
+        assertEquals(64, softPlan.outputWidth)
+        assertEquals(64, softPlan.outputHeight)
         assertTrue(
-            "softFocus must lease a QUARTER-res (0.25x) RtPool target for Kawase highlight bloom",
+            "softFocus must select a QUARTER-res (0.25x) RtPool target for Kawase highlight bloom",
             renderGraph.post.lastUsedQuarterResTarget
         )
 
@@ -704,7 +722,7 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
 
         val renderGraph = RenderGraph()
 
-        // 1. Tier A: All 5 post passes execute; half-res bilateral + $mask:skin and quarter-res softFocus
+        // 1. Tier A: all 5 post passes execute at full resolution (no scale declaration)
         effect.activeTier = "A"
         renderGraph.render(effect, faceState, evaluator, 256, 256)
         assertEquals(5, renderGraph.lastRenderedPostCount)
@@ -718,11 +736,19 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
             ),
             renderGraph.post.lastExecutedPasses.map { it.nodeId }
         )
-        assertTrue(renderGraph.post.lastUsedHalfResTarget)
-        assertTrue(renderGraph.post.lastUsedQuarterResTarget)
+        val tierASkinPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "skin_bilateral_smooth" }
+        val tierASoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
+        assertEquals(1.0f, tierASkinPlan.appliedScale)
+        assertEquals(1.0f, tierASoftPlan.appliedScale)
+        assertEquals(256, tierASkinPlan.outputWidth)
+        assertEquals(256, tierASoftPlan.outputWidth)
+        assertFalse(tierASkinPlan.usedScaledTarget)
+        assertFalse(tierASoftPlan.usedScaledTarget)
+        assertFalse(renderGraph.post.lastUsedHalfResTarget)
+        assertFalse(renderGraph.post.lastUsedQuarterResTarget)
         assertTrue(renderGraph.regionMask.lastEvaluatedMaskIds.contains("\$mask:skin"))
 
-        // 2. Tier B: All 5 post passes execute with Tier B paramOverrides (radius=2.0, softFocus amount=0.14)
+        // 2. Tier B: all 5 post passes execute with Tier B paramOverrides and declared scales
         effect.activeTier = "B"
         renderGraph.render(effect, faceState, evaluator, 256, 256)
         assertEquals(5, renderGraph.lastRenderedPostCount)
@@ -730,8 +756,18 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         val tierBSoftParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "dreamy_soft_focus" }.params
         assertEquals(2.0f, tierBSkinParams["radius"] ?: 0f, 1e-4f)
         assertEquals(0.14f, tierBSoftParams["amount"] ?: 0f, 1e-4f)
+        val tierBSkinPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "skin_bilateral_smooth" }
+        val tierBSoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
+        assertEquals(0.5f, tierBSkinPlan.appliedScale)
+        assertEquals(0.25f, tierBSoftPlan.appliedScale)
+        assertEquals(128, tierBSkinPlan.outputWidth)
+        assertEquals(64, tierBSoftPlan.outputWidth)
+        assertTrue(tierBSkinPlan.usedScaledTarget)
+        assertTrue(tierBSoftPlan.usedScaledTarget)
+        assertTrue(renderGraph.post.lastUsedHalfResTarget)
+        assertTrue(renderGraph.post.lastUsedQuarterResTarget)
 
-        // 3. Tier C: hideNodes hides face_subtle_morph and skin_bilateral_smooth -> 3 passes execute
+        // 3. Tier C: hideNodes hides face_subtle_morph and skin_bilateral_smooth -> 3 passes
         effect.activeTier = "C"
         renderGraph.render(effect, faceState, evaluator, 256, 256)
         assertEquals(3, renderGraph.lastRenderedPostCount)
@@ -743,6 +779,11 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         val tierCVigParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "portrait_vignette" }.params
         assertEquals(0.10f, tierCSoftParams["amount"] ?: 0f, 1e-4f)
         assertEquals(0.05f, tierCVigParams["amount"] ?: 0f, 1e-4f)
+        val tierCSoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
+        assertEquals(0.25f, tierCSoftPlan.appliedScale)
+        assertEquals(64, tierCSoftPlan.outputWidth)
+        assertTrue(tierCSoftPlan.usedScaledTarget)
+        assertTrue(renderGraph.post.lastPostPassPlans.none { it.nodeId == "skin_bilateral_smooth" })
 
         // 4. OffscreenRenderer photo capture with Tier A active
         effect.activeTier = "A"

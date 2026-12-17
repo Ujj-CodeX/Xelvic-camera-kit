@@ -1,0 +1,70 @@
+{
+  "schema": "xfilter/3",
+  "id": "ref_astc_texture",
+  "name": "ASTC Badge Reference",
+  "version": "1.0.0",
+  "description": "ASTC authoring reference: sprite texture declared as a raw .astc asset with a sibling PNG fallback for devices without ASTC LDR support.",
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "node.sprite@1",
+      "material.unlit@1",
+      "blend.alpha@1"
+    ],
+    "faces": 1
+  },
+  "materials": {
+    "mat_badge": {
+      "template": "unlit@1",
+      "params": {
+        "map": "badge"
+      },
+      "blend": "alpha"
+    }
+  },
+  "nodes": [
+    {
+      "id": "badge_node",
+      "type": "sprite",
+      "anchor": "cheek_left",
+      "material": "mat_badge",
+      "asset": "badge",
+      "size": {
+        "widthFW": 0.18,
+        "heightFW": 0.18
+      },
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.02
+        ],
+        "rotationFollow": "full"
+      }
+    }
+  ],
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "assets": [
+    {
+      "id": "badge",
+      "type": "image",
+      "path": "assets/badge.astc",
+      "sha256": "250bb82600ec54bee4a9f6f9c239ee7bc97371bd2c7dcb8879abe85f4ca9c8cb",
+      "bytes": 4112
+    }
+  ],
+  "tiers": {
+    "A": {
+      "textureMaxSize": 1024
+    },
+    "B": {
+      "textureMaxSize": 512
+    },
+    "C": {
+      "textureMaxSize": 256
+    }
+  }
+}

@@ -4,7 +4,8 @@
 - **Date:** 2026-12-12
 - **Scope:** the device procedure that closes the evidence gaps identified in `category9_phase0_phase1_device2_evidence_audit.md`. Preparation only — no deferred requirement is implemented here.
 - **Tooling:** `tools/capture_device_evidence.py` (scenario runner), `tools/perfetto_phase0.cfg` (generated from `PerfettoConfig.build`).
-- **Status:** procedure ready; **no run has been executed**. No device was attached when this was prepared.
+- **Status:** procedure ready, and **partially executed since it was written.** Nine capture sets exist under `device_evidence/20261212-*` — seven `steady`, one `coldstart` (complete, with a trace and `meminfo_before/after`) and one `recovery` that issued `am send-trim-memory` but retained no `Memory pressure latched` line and no `meminfo_mid/after`. One `steady` set is complete (61 MB trace, `meminfo_before/mid/after`, `surfaceflinger_latency`, `thermal_before/mid/after`).
+- **Status, precisely:** the *runner* has run; the *gates* have not been evaluated against the output, and the `recovery` scenario did not capture enough to evaluate D7/D13. "Never run" is no longer a true description of W10/W11 — see `category9_phase2_implementation_plan.md` §1.4 (rev. 3).
 
 ---
 
@@ -14,7 +15,7 @@
 
 - the cold-start window was gone before the first retained logcat line (the app had drawn 7601 frames), so **LAT was never measurable**;
 - `logcat -d` after the fact cannot overlap an earlier Perfetto window, so frame-time and app-side evidence could not be correlated where it mattered;
-- a single build cannot be compared against itself, so **D2/D11/D12 were never measurable at all**.
+- a single build cannot be compared againsta itself, so **D2/D11/D12 were never measurable at all**.
 
 This procedure therefore defines a **matrix of runs**, each shaped for the question it answers, and §6 states plainly which gates no run in this matrix can satisfy.
 
@@ -42,7 +43,7 @@ Verified against `tools/capture_device_evidence.py` before this document was wri
 | No trace-validity check | A short or empty trace was pulled silently | Remote size must be ≥ 100 kB, else abort with the diagnostic |
 | No SurfaceFlinger layer data | H5 (the 4-slot queue) had no present-time evidence | `dumpsys SurfaceFlinger --list` + `--latency` for the matching layer, recorded as supplementary |
 
-**Still not validated by anything:** the tool's device-facing paths have never run. `adb get-state`, `send-trim-memory`, `SurfaceFlinger --latency`, and the `perfetto --background` invocation are exercised for the first time on the first real run. `am send-trim-memory` is standard since API 24, but the tool refuses to proceed if the latch does not appear rather than assuming it worked.
+**Device-facing paths: exercised, not yet trusted.** The 2026-12-12 runs did call `adb get-state`, `SurfaceFlinger --latency`, the `perfetto --background` invocation and the `meminfo` snapshots — the evidence sets contain their output, so "never run" is no longer accurate. What remains unproven is the *result*, not the call: `adb get-state` gates a run that then produced nine directories; `SurfaceFlinger --latency` produced 7.7 KB of slots in the complete `steady` set; the trace path produced a 61 MB `device.pftrace`. The `recovery` scenario is the outlier — `am send-trim-memory` was issued, but no `Memory pressure latched` line survived in its logcat and no `meminfo_mid/after` was written, so **that** path is still unvalidated end to end. The tool refuses to proceed if the latch does not appear rather than assuming it worked, which is the property that matters for re-running it.
 
 ---
 

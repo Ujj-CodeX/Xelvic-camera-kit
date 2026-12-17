@@ -2,6 +2,7 @@ package com.example
 
 import com.example.engine.debug.ActivationProbeState
 import com.example.engine.debug.ActivationTimer
+import android.os.PowerManager
 import com.example.engine.debug.AttributionInputs
 import com.example.engine.debug.Bottleneck
 import com.example.engine.debug.BottleneckAttributor
@@ -617,6 +618,83 @@ class Category9Phase0InstrumentationUnitTest {
             Bottleneck.TRACKER_WAIT,
             classify { frameIntervalMs = 40f; cadenceMs = 16.6f; trackerAgeMs = 200f }
         )
+        assertEquals(
+            "A measured back-buffer wait over half the frame is the present path",
+            Bottleneck.PRESENT_LIMITED,
+            classify {
+                frameIntervalMs = 40f; cadenceMs = 16.6f
+                bufferAcquireMs = 25f
+                bufferAcquireAvailability = MetricAvailability.MEASURED
+            }
+        )
+    }
+
+    /**
+     * P3.0.3: the present-path verdict is deliberately last. A dominant buffer wait must never hide a
+     * CPU/GPU/encoder/tracker cause, and a missing wait is not evidence.
+     */
+    @Test
+    fun presentLimitedNeverMasksComputeGpuOrMissingEvidence() {
+        val attributor = BottleneckAttributor()
+        val input = AttributionInputs()
+
+        fun classify(block: AttributionInputs.() -> Unit): Bottleneck {
+            input.reset()
+            input.frameIntervalMs = 40f
+            input.cadenceMs = 16.6f
+            input.block()
+            return attributor.attribute(input)
+        }
+
+        // GPU and CPU evidence win even when the buffer wait alone would qualify.
+        assertEquals(
+            Bottleneck.GPU_BOUND,
+            classify {
+                gpuMs = 30f
+                bufferAcquireMs = 30f
+                bufferAcquireAvailability = MetricAvailability.MEASURED
+            }
+        )
+        assertEquals(
+            Bottleneck.CPU_BOUND,
+            classify {
+                cpuDrawMs = 35f
+                bufferAcquireMs = 30f
+                bufferAcquireAvailability = MetricAvailability.MEASURED
+            }
+        )
+        assertEquals(
+            Bottleneck.ENCODER_BOUND,
+            classify {
+                encoderDrainMs = 30f
+                bufferAcquireMs = 30f
+                bufferAcquireAvailability = MetricAvailability.MEASURED
+            }
+        )
+        assertEquals(
+            Bottleneck.TRACKER_WAIT,
+            classify {
+                trackerAgeMs = 200f
+                bufferAcquireMs = 30f
+                bufferAcquireAvailability = MetricAvailability.MEASURED
+            }
+        )
+
+        // A small measured wait is not a present limit; a missing/unavailable wait is not a zero.
+        assertEquals(
+            Bottleneck.UNKNOWN,
+            classify {
+                bufferAcquireMs = 1f
+                bufferAcquireAvailability = MetricAvailability.MEASURED
+            }
+        )
+        assertEquals(
+            Bottleneck.UNKNOWN,
+            classify {
+                bufferAcquireMs = 30f
+                bufferAcquireAvailability = MetricAvailability.UNAVAILABLE
+            }
+        )
     }
 
     @Test
@@ -1007,6 +1085,168 @@ class Category9Phase0InstrumentationUnitTest {
         assertEquals(
             MetricAvailability.UNAVAILABLE,
             hub.availabilityReport().toMap()["lensAttributableMb"]
+        )
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // P3.0 — measurement-integrity prerequisites
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * W5 separated "reclaim measured" from "pressure latched", but the production path never supplied
+     * the availability input. A readable vmstat with a rising scan count must therefore reach
+     * MEMORY_RECLAIM, not stay pinned to MEMORY_PRESSURE.
+     */
+    @Test
+    fun measuredReclaimAvailabilityReachesTheAttributor() {
+        var pgscan = 100_000L
+        val backend = object : ProcessMemoryBackend {
+            override fun totalPssKb(): Long = 900_000L
+            override fun javaHeapBytes(): Long = 12_000_000L
+            override fun nativeHeapBytes(): Long = 3_000_000L
+            override fun readVmstat(): VmstatSnapshot =
+                VmstatSnapshot(pgscanKswapd = pgscan, pgscanDirect = 0L)
+        }
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = backend,
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+
+        // First sample establishes the baseline; the second, 2 s later, shows reclaim climbing.
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(40f, 5f, 1_000_000L, 0, false, nowNs = 0L)
+        pgscan += 50_000L
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(40f, 5f, 17_666_667L, 0, false, nowNs = 2_000_000_000L)
+
+        assertEquals(MetricAvailability.MEASURED, hub.availabilityReport().toMap()["pageScanReclaim"])
+        assertEquals(Bottleneck.MEMORY_RECLAIM, hub.attributor.current)
+        assertTrue(hub.attributor.evidence.contains("page-scan reclaim active"))
+    }
+
+    /**
+     * The negative control: an unreadable vmstat is `UNAVAILABLE`, not a measured zero, and pressure
+     * alone is MEMORY_PRESSURE — the evidence must say the reclaim signal was unavailable.
+     */
+    @Test
+    fun unreadableReclaimIsUnavailableAndNeverReportedAsFalse() {
+        val backend = object : ProcessMemoryBackend {
+            override fun totalPssKb(): Long = 900_000L
+            override fun javaHeapBytes(): Long = 12_000_000L
+            override fun nativeHeapBytes(): Long = 3_000_000L
+            override fun readVmstat(): VmstatSnapshot? = null
+        }
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = backend,
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(40f, 5f, 0L, 0, memoryPressured = true, nowNs = 0L)
+
+        assertEquals(MetricAvailability.UNAVAILABLE, hub.availabilityReport().toMap()["pageScanReclaim"])
+        assertEquals(Bottleneck.MEMORY_PRESSURE, hub.attributor.current)
+        assertTrue(hub.attributor.evidence.contains("reclaim=UNAVAILABLE"))
+        assertFalse(hub.attributor.evidence.contains("reclaim=false"))
+        val report = hub.report()
+        assertTrue(report.contains("thermalStatus=0(NONE)"))
+        assertTrue("headroom with no provider is n/a", report.contains("headroom=n/a"))
+    }
+
+    /**
+     * P3.0.2: the report carries the thermal status and a rate-limited headroom sample. Headroom is a
+     * platform forecast, so it is ESTIMATED; an absent value prints n/a.
+     */
+    @Test
+    fun thermalStatusAndHeadroomAreReportedAndSampledAtMostOncePerSecond() {
+        var calls = 0
+        var headroom = 0.75f
+        val hub = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink()),
+            thermalHeadroomProvider = { calls++; headroom }
+        )
+
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(16.6f, 5f, 0L, PowerManager.THERMAL_STATUS_MODERATE, false, nowNs = 0L)
+        assertEquals(1, calls)
+        var availability = hub.availabilityReport().toMap()
+        assertEquals(MetricAvailability.ESTIMATED, availability["thermalHeadroom"])
+        var report = hub.report()
+        assertTrue(report.contains("thermalStatus=2(MODERATE)"))
+        assertTrue(report.contains("headroom=0.75"))
+
+        // Inside the sampling interval: the provider is not called again.
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(16.6f, 5f, 0L, PowerManager.THERMAL_STATUS_MODERATE, false, nowNs = 500_000_000L)
+        assertEquals(1, calls)
+
+        // Past it: one new sample.
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(16.6f, 5f, 0L, PowerManager.THERMAL_STATUS_SEVERE, false, nowNs = 1_500_000_000L)
+        assertEquals(2, calls)
+        assertEquals(PowerManager.THERMAL_STATUS_SEVERE, hub.lastThermalStatus)
+        assertTrue(hub.report().contains("thermalStatus=3(SEVERE)"))
+
+        // A non-finite provider value is unavailable, never reported as a number.
+        headroom = Float.NaN
+        hub.onFrameStart(0L)
+        hub.onFrameEnd(16.6f, 5f, 0L, PowerManager.THERMAL_STATUS_SEVERE, false, nowNs = 3_000_000_000L)
+        availability = hub.availabilityReport().toMap()
+        assertEquals(MetricAvailability.UNAVAILABLE, availability["thermalHeadroom"])
+        report = hub.report()
+        assertTrue(report.contains("headroom=n/a"))
+    }
+
+    /**
+     * P3.3: owner-target accounting must distinguish a wired provider returning zero (no TAA/OIT/MSAA
+     * targets allocated) from an unwired provider (unavailable). Printing one as the other is the
+     * exact ambiguity the rest of the instrumentation avoids.
+     */
+    @Test
+    fun ownerTargetAccountingDistinguishesZeroFromUnavailable() {
+        val wiredZero = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink()),
+            renderOwnerTargetBytes = { 0L }
+        )
+        wiredZero.onFrameStart(0L)
+        wiredZero.onFrameEnd(16.6f, 5f, 0L, 0, false, nowNs = 0L)
+        assertEquals(
+            MetricAvailability.ESTIMATED,
+            wiredZero.availabilityReport().toMap()["renderOwnerTargetBytes"]
+        )
+        assertTrue(wiredZero.report().contains("renderOwnerTargetBytes=0"))
+
+        val unwired = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink())
+        )
+        unwired.onFrameStart(0L)
+        unwired.onFrameEnd(16.6f, 5f, 0L, 0, false, nowNs = 0L)
+        assertEquals(
+            MetricAvailability.UNAVAILABLE,
+            unwired.availabilityReport().toMap()["renderOwnerTargetBytes"]
+        )
+        assertTrue(unwired.report().contains("renderOwnerTargetBytes=n/a"))
+
+        // A negative/exception result is unavailable, never a fabricated zero.
+        val broken = Phase0Telemetry(
+            gpuTimerBackend = FakeGpuBackend(),
+            memoryBackend = FakeMemoryBackend(),
+            tracing = FrameTracing(RecordingTraceSink()),
+            renderOwnerTargetBytes = { -1L }
+        )
+        broken.onFrameStart(0L)
+        broken.onFrameEnd(16.6f, 5f, 0L, 0, false, nowNs = 0L)
+        assertEquals(
+            MetricAvailability.UNAVAILABLE,
+            broken.availabilityReport().toMap()["renderOwnerTargetBytes"]
         )
     }
 

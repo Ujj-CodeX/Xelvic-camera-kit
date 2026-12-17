@@ -38,7 +38,27 @@ data class CompiledEffect(
      * Category 8 R1.1 compiled Camera / Layer / Render-Target model. Defaults to the implicit
      * pre-R1 contract (one perspective camera, `default` layer, `$scene` target).
      */
-    val renderResources: CompiledRenderResources = CompiledRenderResources.defaultImplicit()
+    val renderResources: CompiledRenderResources = CompiledRenderResources.defaultImplicit(),
+    /**
+     * Category 9 Phase 2 (P2.1): the package's own content-budget declaration, parsed and
+     * range-checked at compile time. [CompiledBudgets.DEFAULT] means the package declared nothing,
+     * which is *not* the same as declaring every key at the engine cap.
+     *
+     * Carried so the runtime has the declaration without re-parsing JSON. Nothing reads it yet:
+     * static enforcement is P2.2 and runtime arbitration is P2.4. It is deliberately kept out of
+     * `EffectiveTierConfig`, whose every field participates in the quality plan's equality test.
+     *
+     * Declared last so that adding it cannot renumber any existing positional construction.
+     */
+    val budgets: CompiledBudgets = CompiledBudgets.DEFAULT,
+    /**
+     * Category 9 Phase 2 (P2.4): the render-target model this manifest compiles to, retained so the
+     * runtime can re-estimate it at the live viewport instead of scaling a reference figure.
+     *
+     * **Telemetry only** — nothing reads it to accept, reject, demote or fail. Null when the model
+     * could not be built (the constructors that predate it, and any caller that does not supply one).
+     */
+    val rtBudgetModel: com.example.engine.render.RtMemoryBudget.Model? = null
 ) {
     fun reset() {
         propertySlots.reset()

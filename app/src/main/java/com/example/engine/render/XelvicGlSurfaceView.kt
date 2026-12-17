@@ -16,10 +16,12 @@ import com.example.engine.capture.CameraInputSurface
 import com.example.engine.capture.CameraSession
 import com.example.engine.capture.FrameClock
 import com.example.engine.debug.AndroidProcessMemoryBackend
+import com.example.engine.debug.Bottleneck
 import com.example.engine.debug.GlTimerQueryBackend
 import com.example.engine.debug.MetricAvailability
 import com.example.engine.debug.Phase0Telemetry
 import com.example.engine.debug.LatencyProbe
+import com.example.engine.governor.DeviceProfile
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.PackagePreloader
@@ -150,6 +152,8 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                 // Category 9 Phase 0 LAT: arm at selection, where the user's wait actually begins.
                 phase0Telemetry.activation.markPackageReady(FrameClock.elapsedRealtimeNs())
             }
+            // P2.4: a Lens switch changes both the model and its declared cap.
+            refreshRtBudgetTelemetry()
         }
     var governor: PerformanceGovernor = PerformanceGovernor(context)
         set(value) {
@@ -180,7 +184,15 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         engineTextureBytes = { renderGraph.textures.totalBytes },
         appPackage = context.packageName ?: "",
         cpuCores = Runtime.getRuntime().availableProcessors(),
-        isLoggingEnabled = BuildConfig.DEBUG
+        isLoggingEnabled = BuildConfig.DEBUG,
+        // P3.0.2: read-only thermal-headroom sample. It is only reported; no governor decision reads
+        // it, and the 1 s rate limit lives in the provider (and in the hub's sampling cadence).
+        thermalHeadroomProvider = { governor.thermalMonitor.queryThermalHeadroomIfNeeded() },
+        // P3.3: owner-scoped targets outside RtPool. `0` is a valid estimate; an absent provider would
+        // print `n/a` in the report.
+        renderOwnerTargetBytes = {
+            renderGraph.ownerTargetBytes + compositionSurface.estimatedMsaaBytes
+        }
     )
 
     /** Package the LAT probe is currently armed for; a change re-arms it. */
@@ -313,6 +325,9 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     private var lastFrameTimeNs = 0L
     private var renderStartTimeNs = FrameClock.elapsedRealtimeNs()
 
+    /** GL-thread mirror of the governor's EMERGENCY/SHUTDOWN latch, for one-shot transition work. */
+    private var wasEmergencyWorkloadSuspended = false
+
     // Main-thread Choreographer vsync tracking for frame-to-frame interval
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
@@ -389,6 +404,29 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         val released = renderGraph.rtPool.trimToFraction(0.5f, renderGraph.resourceOwner)
         if (released > 0L) {
             Log.w(TAG, "Memory pressure: released $released bytes of pooled render targets")
+        }
+        // Owner-scoped targets (TAA history, OIT layers, MSAA) are GL-thread-owned. Queue the trim and
+        // re-check the context generation on the GL thread: a context loss between this callback and
+        // the runnable invalidates every handle, and deleting old-context names is the failure class
+        // the Category 8 regression fixes guard against.
+        val generation = renderGraph.resourceOwner.contextGeneration
+        try {
+            queueEvent {
+                if (renderGraph.resourceOwner.contextGeneration != generation) return@queueEvent
+                val ownerReleased = renderGraph.trimIdlePostTargets(generation)
+                val msaaReleased = compositionSurface.trimIdleMsaa(generation)
+                // Release the queued names now, while we are on the GL thread with the context this
+                // generation refers to. `drainPendingDeletions` is a no-op for an empty queue.
+                renderGraph.resourceOwner.drainPendingDeletions()
+                if (ownerReleased + msaaReleased > 0L) {
+                    Log.w(
+                        TAG,
+                        "Memory pressure: released ${ownerReleased + msaaReleased} bytes of owner-scoped targets"
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            // The view may not be attached yet; the pooled/texture trim above already ran.
         }
     }
 
@@ -672,7 +710,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                 latch.countDown()
             }
         }
-        if (renderGraph.resourceOwner.isBoundGlThread()) {
+        if (renderGraph.resourceOwner.isCurrentThreadTheBoundGlThread()) {
             releaseTask.run()
         } else {
             glReleaseQueuedBeforeSuperOnPauseCount++
@@ -767,6 +805,18 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         }
         Log.i(TAG, "GLSurfaceView depthBits=$actualDepthBits")
         (cameraSession?.latencyProbe ?: latencyProbe).recordDepthBits(actualDepthBits)
+
+        // Category 9 Phase 2 (P2.3): the only GPU signal that is free of GPU work. `GL_RENDERER`/
+        // `GL_VENDOR` are readable only with a current context, which exists here and nowhere
+        // earlier; `onSurfaceCreated` runs for a brand-new EGL context, so this is once per context
+        // generation and always before the first frame publishes a quality plan. The governor acts
+        // on it one way only — it may lower the capability ceiling, never raise it.
+        val renderer = runCatching { GLES30.glGetString(GLES30.GL_RENDERER) }.getOrNull()
+        val vendor = runCatching { GLES30.glGetString(GLES30.GL_VENDOR) }.getOrNull()
+        governor.applyDeviceProfile(
+            DeviceProfile.classify(renderer, vendor, DeviceProfile.ProfileSource.GL_PROBE),
+            FrameClock.elapsedRealtimeNs() / 1_000_000L
+        )
         transparentOverlaySurface.activeEffect = activeEffect
         singleSceneSurface.activeEffect = activeEffect
         // Single idempotent entry point for GL resource creation/restoration.
@@ -801,6 +851,38 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         } ?: 0
         transparentOverlaySurface.onSurfaceChanged(viewportWidth, viewportHeight, rot)
         singleSceneSurface.onSurfaceChanged(viewportWidth, viewportHeight, rot)
+        // P2.4: re-estimate the retained render-target model at the new surface size.
+        refreshRtBudgetTelemetry()
+    }
+
+    /**
+     * The most recent live-viewport render-target estimate for the active Lens.
+     *
+     * Telemetry only (Category 9 P2.4): the value is reported, never acted on. It is recomputed only
+     * when the Lens or the surface size changes, and the model itself is re-evaluated rather than
+     * scaled from the reference figure — the A1.6 terms do not scale uniformly with pixels.
+     */
+    @Volatile
+    var lastRtBudgetReport: RtMemoryBudget.ViewportReport? = null
+        private set
+
+    private var rtBudgetReportedKey: String? = null
+
+    private fun refreshRtBudgetTelemetry() {
+        val effect = activeEffect ?: return
+        val model = effect.rtBudgetModel ?: return
+        if (viewportWidth <= 0 || viewportHeight <= 0) return
+        val key = "${effect.packageId}@${viewportWidth}x${viewportHeight}"
+        if (key == rtBudgetReportedKey) return
+        rtBudgetReportedKey = key
+        val report = RtMemoryBudget.compareAtViewport(
+            model = model,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            declaredLimit = effect.budgets.maxRenderTargetBytes
+        )
+        lastRtBudgetReport = report
+        Log.i(TAG, "${effect.packageId}: ${report.describe()}")
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -859,14 +941,33 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         val bufferAcquireMs = (System.nanoTime() - preBufferAcquireNano) / 1_000_000f
 
-        // Spread any queued background preload GPU uploads across frames (1 upload per frame)
-        preloader?.stepGlUploads(renderGraph, renderGraph.textures, maxUploadsPerFrame = 1)
+        // Category 9 P3.1: EMERGENCY/SHUTDOWN suspends optional filter rendering and analysis. The
+        // latch is set immediately by the governor, not after the dwell, so the device can shed load
+        // before a ladder step would land. Clearing it resumes on the next frame; TAA history is
+        // invalidated once so the resume cannot blend pre-suspension history.
+        val emergencySuspended = governor.isEmergencyWorkloadSuspended
+        if (emergencySuspended != wasEmergencyWorkloadSuspended) {
+            wasEmergencyWorkloadSuspended = emergencySuspended
+            if (emergencySuspended) renderGraph.onWorkloadSuspended()
+        }
+        cameraSession?.setEmergencySuspended(emergencySuspended)
 
         val pipeline = signalPipeline
         val effect = activeEffect
         val predOn = isPredictionEnabled && (pipeline?.isPredictionEnabled != false)
         var currentFaceState: FaceState? = null
         var resultAgeMs = 0f
+        var snapshotReadbackMs = 0f
+
+        if (emergencySuspended) {
+            // Present an empty transparent frame; the camera preview beneath remains live. No filter
+            // render, no preload upload and no blocking still readback happens while suspended.
+            GLES30.glClearColor(0f, 0f, 0f, 0f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+            pendingSnapshotCallback.getAndSet(null)?.invoke(null)
+        } else {
+        // Spread any queued background preload GPU uploads across frames (1 upload per frame)
+        preloader?.stepGlUploads(renderGraph, renderGraph.textures, maxUploadsPerFrame = 1)
 
         if (pipeline != null && effect != null) {
             // 1. Single-face fast path: return the primary FaceState directly with no List
@@ -946,7 +1047,6 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // A still-photo capture ends in a synchronous glFinish() inside renderAndReadOffscreenBitmap —
         // a GPU sync on the GL thread, not CPU work — so it is timed and subtracted from `cpuFrameMs`
         // rather than spiking the CPU figure on snapshot frames. Reported separately as well.
-        var snapshotReadbackMs = 0f
         if (snapshotCb != null) {
             val captureState = when {
                 currentFaceState != null && currentFaceState.isVisible && currentFaceState.fadeWeight >= 0.01f -> currentFaceState
@@ -961,6 +1061,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             }
             snapshotReadbackMs = (System.nanoTime() - snapshotStartNano) / 1_000_000f
             snapshotCb.invoke(bmp)
+        }
         }
 
         // Old System.nanoTime() duration around onDrawFrame kept ONLY as a debug stat
@@ -984,6 +1085,19 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         val trackerHz = cameraSession?.measuredTrackerRateHz ?: governor.targetTrackerCadenceHz.toFloat()
         val convMs = currentFaceState?.conversionMs ?: activeProbe.lastConversionMs
         val infMs = currentFaceState?.inferenceMs ?: activeProbe.lastInferenceMs
+
+        // Category 9 P2.4: the two inputs the governor needs to bound its frame budget and to tell a
+        // display-capped frame from an overloaded one. The cadence is written to the governor only
+        // when it actually moves (deadband inside the setter); the attribution verdict is timestamped
+        // when it was produced, not when it was read, so a stopped attributor's last verdict ages out
+        // instead of suppressing demotion forever. Both use the elapsed-realtime clock the governor's
+        // `nowMs` uses.
+        governor.setDisplayCadenceMs(phase0Telemetry.pacing.cadenceMs)
+        governor.reportFrameAttribution(
+            displayCapped = phase0Telemetry.attributor.current == Bottleneck.DISPLAY_CAPPED,
+            cadenceMs = phase0Telemetry.pacing.cadenceMs,
+            atMs = phase0Telemetry.lastAttributionNs / 1_000_000L
+        )
         governor.recordFrameDuration(
             durationMs = frameIntervalMs,
             nowMs = nowElapsedNs / 1_000_000L,
@@ -1175,7 +1289,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                 latch.countDown()
             }
         }
-        if (renderGraph.resourceOwner.isBoundGlThread()) {
+        if (renderGraph.resourceOwner.isCurrentThreadTheBoundGlThread()) {
             task.run()
         } else {
             queueEvent(task)

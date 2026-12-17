@@ -3,6 +3,7 @@ package com.example.repository
 import android.content.Context
 import android.util.Log
 import com.example.engine.pkg.Compiler
+import com.example.engine.pkg.PackageBudgets
 import com.example.engine.pkg.PackageInstaller
 import com.example.engine.pkg.PackagePreloader
 import com.example.engine.scene.CompiledEffect
@@ -106,6 +107,22 @@ class FilterRepository(private val context: Context) {
             if (manifestFile.exists()) {
                 try {
                     val json = JSONObject(manifestFile.readText())
+
+                    // Category 9 Phase 2 (§3.3): this path copies the asset directory and compiles
+                    // directly, so `validateManifest` never runs and a manifest-only check would be
+                    // invisible on the shipped corpus. Run the budget-only entry point — content
+                    // budgets without the schema gate, which the legacy packages were never run
+                    // through. A failure skips the package but not the loop, so one bad package
+                    // cannot stop startup.
+                    val budgetVal = PackageBudgets.validateContent(json, dir)
+                    if (!budgetVal.isValid) {
+                        Log.w(TAG, "Skipping ${dir.name}: ${budgetVal.errorReason}")
+                        continue
+                    }
+                    for (warning in budgetVal.warnings) {
+                        Log.w(TAG, "${dir.name}: $warning")
+                    }
+
                     val id = json.optString("id", dir.name)
                     val name = json.optString("name", dir.name)
                     val desc = json.optString("description", "")

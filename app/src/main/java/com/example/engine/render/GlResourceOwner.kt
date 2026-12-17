@@ -65,10 +65,25 @@ class GlResourceOwner {
      * Non-mutating "am I the GL thread" predicate for *diagnostic* call sites (lifecycle code that
      * runs on the main thread). [isOnGlThread] increments [crossThreadViolationCount], so using it
      * as a benign test would pollute the counter that is supposed to reveal real violations.
+     *
+     * **Unbound ownership is treated as bound for headless compatibility.** Lifecycle code that is
+     * deciding whether it may execute GL work must use [isCurrentThreadTheBoundGlThread] instead:
+     * this predicate cannot distinguish "no GL thread has been bound yet" from "the caller is the
+     * GL thread", and running a release on the main thread before the first bind is BUG-01.
      */
     fun isBoundGlThread(): Boolean {
         val bound = glThreadId
         return bound == -1L || Thread.currentThread().id == bound
+    }
+
+    /**
+     * Exact ownership predicate: true only when a GL thread has been bound **and** the caller is
+     * that thread. Returns false while unbound, so a lifecycle caller queues GL work instead of
+     * claiming ownership from the main thread.
+     */
+    fun isCurrentThreadTheBoundGlThread(): Boolean {
+        val bound = glThreadId
+        return bound != -1L && Thread.currentThread().id == bound
     }
 
     /**

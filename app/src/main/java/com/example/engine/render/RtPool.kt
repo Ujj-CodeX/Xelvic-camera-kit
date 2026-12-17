@@ -277,6 +277,22 @@ class RtPool {
         return released
     }
 
+    /**
+     * P4.2: invalidates the colour attachments of named `$mask:*` targets after their last reader
+     * in the frame. Mask contents are re-evaluated before every read; named `$rt:*`/`$scene` outputs
+     * are deliberately untouched because their consumers are graph-dependent.
+     */
+    fun invalidateMaskTargets(invalidator: GlFramebufferInvalidator): Int {
+        var count = 0
+        for ((name, target) in namedTargets) {
+            if (!name.startsWith("\$mask:")) continue
+            if (target.fboId == 0) continue
+            invalidator.invalidateColor(target.fboId, "mask:$name")
+            count++
+        }
+        return count
+    }
+
     /** Bytes held by temporary targets currently free for reuse. */
     val freeTempBytes: Long
         get() {
@@ -499,7 +515,7 @@ class RtPool {
                     }
                 }
             }
-            if (resourceOwner.isBoundGlThread()) {
+            if (resourceOwner.isCurrentThreadTheBoundGlThread()) {
                 resourceOwner.drainPendingDeletions()
             }
         } else if (hasActiveGlContext()) {

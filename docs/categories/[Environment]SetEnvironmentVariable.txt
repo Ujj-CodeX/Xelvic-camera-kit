@@ -1,0 +1,2 @@
+[Environment]::SetEnvironmentVariable("AGENTROUTER_API_KEY", "sk-9GIuzD5MfTkUnaU85YFCn6TQV7kZmf850QWCqpnroStPKBaT", "User")
+$env:AGENTROUTER_API_KEY = [Environment]::GetEnvironmentVariable("AGENTROUTER_API_KEY", "User")

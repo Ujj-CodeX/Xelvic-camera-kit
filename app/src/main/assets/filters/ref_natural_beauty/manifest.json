@@ -243,12 +243,20 @@
   "tiers": {
     "A": {},
     "B": {
+      "passScaleOverrides": {
+        "skin_bilateral_smooth": 0.5,
+        "soft_skin_glow": 0.25
+      },
       "paramOverrides": {
         "post:skin_bilateral_smooth.radius": 2.0,
         "post:soft_skin_glow.amount": 0.09
       }
     },
     "C": {
+      "passScaleOverrides": {
+        "skin_bilateral_smooth": 0.5,
+        "soft_skin_glow": 0.25
+      },
       "hideNodes": [
         "skin_bilateral_smooth",
         "soft_skin_glow",

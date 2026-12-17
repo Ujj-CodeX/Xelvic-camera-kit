@@ -30,6 +30,9 @@ No single capture satisfies every acceptance gate. Each scenario produces its ow
     recovery    Drives the memory-pressure latch deterministically with `am send-trim-memory`, then
                 backgrounds and foregrounds the app to exercise the only clear path. Needs the
                 engine's own "Memory pressure latched" line to confirm the latch actually landed.
+    soak        10-minute sustained run: settles, then captures 30 s Perfetto windows at
+                t = 0/2/5/8/10 min with point-in-time memory/thermal snapshots. Produces
+                `segments.json` for `tools/analyze_soak.py`.
 
 Usage
 -----
@@ -45,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import json
 import os
 import re
 import shutil
@@ -76,8 +80,11 @@ PROMOTION_MARKER = "Promoted ("
 REMOTE_CFG = "/data/misc/perfetto-configs/perfetto.cfg"
 REMOTE_TRACE = "/data/misc/perfetto-traces/xelvic.pftrace"
 
-SCENARIOS = ("steady", "coldstart", "recovery")
-DEFAULT_DURATION = {"steady": 30, "coldstart": 45, "recovery": 90}
+SCENARIOS = ("steady", "coldstart", "recovery", "soak")
+DEFAULT_DURATION = {"steady": 30, "coldstart": 45, "recovery": 90, "soak": 630}
+SOAK_SEGMENTS_S = (0, 120, 300, 480, 600)
+SOAK_TRACE_S = 30
+SOAK_WARMUP_S = 60
 
 
 def die(message: str) -> "NoReturn":  # type: ignore[valid-type]
@@ -317,6 +324,46 @@ class Logcat:
         return text
 
 
+def write_meta(
+    adb: list[str],
+    out_dir: Path,
+    package: str,
+    scenario: str,
+    duration_s: int,
+    warmup_s: int,
+    segments_s: tuple[int, ...] = (),
+) -> None:
+    """Machine-readable run identity; the prior ad-hoc sets could not say which build produced them."""
+    def prop(name: str) -> str | None:
+        value = run_optional(adb + ["shell", "getprop", name])
+        return value.strip() if value is not None else None
+
+    apk = REPO_ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+    meta = {
+        "package": package,
+        "scenario": scenario,
+        "started": _dt.datetime.now().isoformat(timespec="seconds"),
+        "duration_s": duration_s,
+        "warmup_s": warmup_s,
+        "segments_s": list(segments_s),
+        "device": {
+            "model": prop("ro.product.model"),
+            "fingerprint": prop("ro.build.fingerprint"),
+            "sdk": prop("ro.build.version.sdk"),
+            "wm_size": (run_optional(adb + ["shell", "wm", "size"]) or "").strip() or None,
+            "battery": (run_optional(adb + ["shell", "dumpsys", "battery"]) or "").strip() or None,
+        },
+        "apk": {
+            "path": str(apk),
+            "exists": apk.is_file(),
+            "size": apk.stat().st_size if apk.is_file() else None,
+            "mtime": _dt.datetime.fromtimestamp(apk.stat().st_mtime).isoformat() if apk.is_file() else None,
+        },
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print("  wrote meta.json")
+
+
 def snapshot(adb: list[str], out_dir: Path, tag: str, package: str) -> None:
     """Everything that is a point-in-time reading rather than a stream."""
     write_checked(out_dir / f"meminfo_{tag}.txt", run(adb + ["shell", "dumpsys", "meminfo", package]),
@@ -373,17 +420,17 @@ def start_trace(adb: list[str], duration_s: int) -> float:
     return deadline
 
 
-def stop_trace(adb: list[str], out_dir: Path, deadline: float) -> None:
+def stop_trace(adb: list[str], out_dir: Path, deadline: float, filename: str = "device.pftrace") -> None:
     # Wait only for the remaining capture window, plus finalization margin.
     time.sleep(max(0.0, deadline - time.monotonic()) + 5)
     size = run(adb + ["shell", "stat", "-c", "%s", REMOTE_TRACE]).strip()
     if not size.isdigit() or int(size) < 100_000:
         die(f"trace missing or implausibly small ({size!r} bytes)")
-    trace_path = out_dir / "device.pftrace"
+    trace_path = out_dir / filename
     run(adb + ["pull", REMOTE_TRACE, str(trace_path)], capture=False)
     if not trace_path.is_file() or trace_path.stat().st_size != int(size):
         die("pulled trace size does not match device trace")
-    print(f"  wrote device.pftrace ({trace_path.stat().st_size} bytes)")
+    print(f"  wrote {filename} ({trace_path.stat().st_size} bytes)")
 
 
 def wait_for_logcat_marker(text_path: Path, marker: str, timeout_s: float, what: str) -> bool:
@@ -403,6 +450,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scenario", choices=SCENARIOS, default="steady")
     parser.add_argument("--duration", type=int, help="trace window in seconds (default per scenario)")
+    parser.add_argument(
+        "--warmup",
+        type=int,
+        default=SOAK_WARMUP_S,
+        help="soak only: seconds to settle before t=0 (default 60)",
+    )
     parser.add_argument("--package", help="applicationId (default: resolved from build.gradle.kts)")
     parser.add_argument("--serial", help="adb device serial, when more than one device is attached")
     parser.add_argument("--out", help="output directory (default: device_evidence/<timestamp>-<scenario>)")
@@ -415,6 +468,8 @@ def main() -> int:
         parser.error("--duration must be positive")
     if scenario == "recovery" and duration_s < 90:
         parser.error("recovery requires at least 90 seconds")
+    if scenario == "soak" and duration_s < 600:
+        parser.error("soak requires at least 600 seconds of post-warm-up window")
 
     adb_bin = find_adb()
     package = resolve_package(args.package)
@@ -429,6 +484,15 @@ def main() -> int:
     out_dir = Path(args.out) if args.out else REPO_ROOT / "device_evidence" / f"{stamp}-{scenario}{suffix}"
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"Writing evidence to {out_dir}")
+    write_meta(
+        adb = adb,
+        out_dir = out_dir,
+        package = package,
+        scenario = scenario,
+        duration_s = duration_s,
+        warmup_s = args.warmup if scenario == "soak" else 0,
+        segments_s = SOAK_SEGMENTS_S if scenario == "soak" else (),
+    )
 
     # Point-in-time readings that do not depend on the scenario.
     write_checked(out_dir / "display.txt", run(adb + ["shell", "dumpsys", "display"]), "dumpsys display")
@@ -488,6 +552,37 @@ def main() -> int:
                 print("  NOTE: no promotion observed yet; the run may need to be longer")
 
             stop_trace(adb, out_dir, deadline)
+            snapshot(adb, out_dir, "after", package)
+            text = logcat.stop()
+
+        elif scenario == "soak":
+            require_running(package, adb)
+            logcat.start()
+            snapshot(adb, out_dir, "before", package)
+            warmup_s = args.warmup
+            print(f"  settling for {warmup_s}s before t=0")
+            time.sleep(max(0, warmup_s))
+
+            start = time.monotonic()
+            marks = []
+            for offset_s in SOAK_SEGMENTS_S:
+                delay = start + offset_s - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                tag = f"t{offset_s:03d}"
+                print(f"  soak segment {tag} ({offset_s}s)")
+                snapshot(adb, out_dir, f"{tag}_before", package)
+                deadline = start_trace(adb, SOAK_TRACE_S)
+                trace_name = f"device_{tag}.pftrace"
+                stop_trace(adb, out_dir, deadline, filename=trace_name)
+                snapshot(adb, out_dir, f"{tag}_after", package)
+                marks.append({
+                    "offset_s": offset_s,
+                    "trace": trace_name,
+                    "wall": _dt.datetime.now().isoformat(timespec="seconds"),
+                })
+            (out_dir / "segments.json").write_text(json.dumps(marks, indent=2), encoding="utf-8")
+            print("  wrote segments.json")
             snapshot(adb, out_dir, "after", package)
             text = logcat.stop()
 

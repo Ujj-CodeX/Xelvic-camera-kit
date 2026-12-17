@@ -191,9 +191,11 @@ class W8W9ContractTest(unittest.TestCase):
             capture.write_checked(Path("unused.txt"), "No process found for: com.example", "dumpsys meminfo")
 
     def test_every_scenario_is_known_and_has_a_default_duration(self):
-        self.assertEqual({"steady", "coldstart", "recovery"}, set(capture.SCENARIOS))
+        self.assertEqual({"steady", "coldstart", "recovery", "soak"}, set(capture.SCENARIOS))
         for scenario in capture.SCENARIOS:
             self.assertIn(scenario, capture.DEFAULT_DURATION)
+        self.assertGreaterEqual(capture.DEFAULT_DURATION["soak"], 600)
+        self.assertEqual((0, 120, 300, 480, 600), capture.SOAK_SEGMENTS_S)
 
 
 if __name__ == "__main__":

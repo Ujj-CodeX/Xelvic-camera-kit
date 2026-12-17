@@ -49,6 +49,49 @@ class OitRenderer {
     var lastLayersRendered: Int = 0
         private set
 
+    /** Owner-scoped estimate: `MAX_LAYERS` x (RGBA8 colour + D24 depth) at the current size. */
+    val estimatedTargetBytes: Long
+        get() = if (targetsReady) RtMemoryBudget.oitTargetBytes(width, height) else 0L
+
+    /**
+     * Releases the OIT layer targets when the feature is inactive. Keeps the composite program and
+     * quad geometry, so reactivation is `ensureTargets` only. Must run on the GL thread; the
+     * generation guard makes a queued trim a no-op after an EGL context loss.
+     *
+     * @return the estimated bytes released.
+     */
+    fun trimIdleTargets(resourceOwner: GlResourceOwner?, expectedContextGeneration: Int): Long {
+        if (resourceOwner != null &&
+            resourceOwner.contextGeneration != expectedContextGeneration
+        ) {
+            return 0L
+        }
+        if (!targetsReady) return 0L
+        val bytes = estimatedTargetBytes
+        releaseTargets(resourceOwner)
+        return bytes
+    }
+
+    /** JVM-test seam: set the logical target state without an EGL context. Issues no GL calls. */
+    internal fun setTargetStateForTest(width: Int, height: Int, ready: Boolean) {
+        this.width = width
+        this.height = height
+        this.targetsReady = ready
+    }
+
+    /**
+     * P4.2: after a successful composite the layer colour/depth attachments have no reader until the
+     * next frame's `beginLayer` clears them. Invalidate both attachments per layer.
+     */
+    fun invalidateTransientFramebuffers(invalidator: GlFramebufferInvalidator) {
+        if (!targetsReady) return
+        for (i in 0 until OitPolicy.MAX_LAYERS) {
+            if (layerFbos[i] != 0) {
+                invalidator.invalidateColorAndDepth(layerFbos[i], "oitLayer$i")
+            }
+        }
+    }
+
     fun init(resourceOwner: GlResourceOwner?) {
         if (compositeProgram != 0 || !hasActiveGlContext()) return
         try {

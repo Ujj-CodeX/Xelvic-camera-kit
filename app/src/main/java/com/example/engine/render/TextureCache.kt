@@ -34,6 +34,13 @@ class TextureCache @JvmOverloads constructor(
         private const val TAG = "TextureCache"
         private const val LUT_MAX_DIMENSION = 4096
         private val syntheticTexIdGenerator = AtomicInteger(1000)
+        /** P4.5: raster textures use trilinear mip filtering; LUTs stay exact and linear. */
+        internal fun minFilterFor(isLut: Boolean): Int =
+            if (isLut) GLES30.GL_LINEAR else GLES30.GL_LINEAR_MIPMAP_LINEAR
+
+        /** P4.5: mipmaps are generated for raster uploads only, never for LUTs or compressed ASTC. */
+        internal fun generatesMipmaps(isLut: Boolean): Boolean = !isLut
+
         fun computeBoundedDimensions(srcWidth: Int, srcHeight: Int, maxSize: Int, isLut: Boolean = false): Pair<Int, Int> {
             if (isLut) {
                 return Pair(srcWidth.coerceIn(1, LUT_MAX_DIMENSION), srcHeight.coerceIn(1, LUT_MAX_DIMENSION))
@@ -77,7 +84,9 @@ class TextureCache @JvmOverloads constructor(
         val height: Int,
         val byteCount: Long,
         val stagedGeneration: Int = 0,
-        val isLut: Boolean = false
+        val isLut: Boolean = false,
+        /** P4.5: an `.astc` payload is uploaded compressed on the GL thread (no Bitmap decode). */
+        val isAstc: Boolean = false
     )
 
     // Access-ordered LinkedHashMap for true LRU eviction
@@ -183,6 +192,51 @@ class TextureCache @JvmOverloads constructor(
             return false
         }
 
+        // P4.5: a valid `.astc` asset is staged without Bitmap decoding; the GL thread uploads the
+        // compressed payload (or falls back to the sibling image) in `getOrLoad`. An asset larger
+        // than the tier cap is not staged as ASTC — the raster sibling path handles the bound.
+        if (assetPath.endsWith(".astc", ignoreCase = true)) {
+            val bytes = try {
+                file.readBytes()
+            } catch (_: Throwable) {
+                return false
+            }
+            val info = AstcSupport.parseHeader(bytes)
+            if (info != null && AstcSupport.validatePayload(bytes) == null &&
+                maxOf(info.width, info.height) <= clampedMax
+            ) {
+                val astcBytes = AstcSupport.decodedByteSize(info)
+                val astcStaged = StagedBitmapUpload(
+                    key = key,
+                    assetPath = assetPath,
+                    maxSizeCap = clampedMax,
+                    bitmap = null,
+                    width = info.width,
+                    height = info.height,
+                    byteCount = astcBytes,
+                    stagedGeneration = currentGen,
+                    isLut = isLut,
+                    isAstc = true
+                )
+                stagedKeys[key] = true
+                pendingUploadsQueue.add(astcStaged)
+                return true
+            }
+            val fallback = findSiblingImage(assetPath) ?: return false
+            return preloadRasterToStaging(fallback, assetPath, key, clampedMax, currentGen, isLut)
+        }
+
+        return preloadRasterToStaging(file, assetPath, key, clampedMax, currentGen, isLut)
+    }
+
+    private fun preloadRasterToStaging(
+        file: File,
+        assetPath: String,
+        key: String,
+        clampedMax: Int,
+        currentGen: Int,
+        isLut: Boolean
+    ): Boolean {
         val bitmap = decodeBitmapBounded(file, clampedMax, isLut) ?: return false
         if (isPaused) {
             if (!bitmap.isRecycled) bitmap.recycle()
@@ -309,6 +363,34 @@ class TextureCache @JvmOverloads constructor(
             }
             if (existing != null) {
                 if (staged.bitmap != null && !staged.bitmap.isRecycled) staged.bitmap.recycle()
+                continue
+            }
+
+            if (staged.isAstc) {
+                // P4.5: staged ASTC payload; on GL the compressed upload may fail or be unsupported,
+                // in which case the sibling image fallback path runs and records the real entry.
+                val astcUploaded = uploadAstcStagedOnGlThread(staged)
+                if (astcUploaded != null) {
+                    resourceOwner.trackTexture(astcUploaded.textureId)
+                    val entry = TextureEntry(
+                        key = staged.key,
+                        assetPath = staged.assetPath,
+                        textureId = astcUploaded.textureId,
+                        width = astcUploaded.width,
+                        height = astcUploaded.height,
+                        maxSizeCap = staged.maxSizeCap,
+                        byteCount = astcUploaded.byteCount,
+                        contextGeneration = currentGen,
+                        isLut = staged.isLut
+                    )
+                    synchronized(lruMap) { putEntryLocked(entry) }
+                    uploaded++
+                    continue
+                }
+                // Capability/validation fallback: never drop the staged upload silently. The normal
+                // GL-thread path re-resolves the sibling image and caches it under the same key.
+                val fallbackTex = getOrLoad(staged.assetPath, staged.maxSizeCap, staged.isLut)
+                if (fallbackTex != 0) uploaded++
                 continue
             }
 
@@ -591,18 +673,31 @@ class TextureCache @JvmOverloads constructor(
         val byteCount: Long
     )
 
+    /** P4.5: GL-thread upload for a staged ASTC payload; null means the raster fallback should run. */
+    private fun uploadAstcStagedOnGlThread(staged: StagedBitmapUpload): AstcUpload? {
+        if (isPaused) return null
+        val file = File(staged.assetPath)
+        if (!file.exists()) return null
+        return uploadAstcOnGlThread(file, staged.maxSizeCap)
+    }
+
     /** R6: uploads a raw `.astc` payload; returns null to trigger the sibling-image fallback. */
     private fun uploadAstcOnGlThread(file: File, maxSize: Int): AstcUpload? {
         if (!hasActiveGlContext()) return null
         return try {
             val bytes = file.readBytes()
+            val payloadError = AstcSupport.validatePayload(bytes)
+            if (payloadError != null) {
+                Log.w(TAG, "ASTC validation failed for ${file.name}: $payloadError; using fallback")
+                return null
+            }
             val info = AstcSupport.parseHeader(bytes) ?: return null
+            // Tier limit: an ASTC asset larger than the active tier cap is not downscaled (the
+            // compressed payload cannot be resampled without decoding); the sibling PNG fallback
+            // is used instead, which honours the same tier cap on the raster path.
             if (maxOf(info.width, info.height) > maxSize) return null
             if (!AstcSupport.isSupported()) return null
-            val available = bytes.size - info.dataOffset
-            val dataSize = minOf(info.dataByteSize, available)
-            if (dataSize <= 0) return null
-
+            val dataSize = info.dataByteSize
             val buffer = java.nio.ByteBuffer.allocateDirect(dataSize)
                 .order(java.nio.ByteOrder.nativeOrder())
             buffer.put(bytes, info.dataOffset, dataSize)
@@ -668,14 +763,13 @@ class TextureCache @JvmOverloads constructor(
         }
 
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
-        val minFilter = if (isLut) GLES30.GL_LINEAR else GLES30.GL_LINEAR_MIPMAP_LINEAR
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilterFor(isLut))
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
 
         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
-        if (!isLut) {
+        if (generatesMipmaps(isLut)) {
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
