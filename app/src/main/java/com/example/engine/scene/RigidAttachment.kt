@@ -9,8 +9,15 @@ import org.json.JSONObject
  * damp its world translation and rotation with a frame-rate-independent exponential filter. Scale
  * is never damped, so a fading or scaling attachment cannot "breathe". Damping is adaptive: the
  * time constant relaxes from `positionDampingMs`/`rotationDampingMs` towards `minDampingMs` as the
- * measured target speed rises, so stationary landmark jitter is suppressed while rapid head motion
+ * estimated target speed rises, so stationary landmark jitter is suppressed while rapid head motion
  * incurs only a bounded lag.
+ *
+ * BUG-04: target speed is estimated from the **target pose's own motion** (successive target
+ * translation quaternion deltas, passed through a short signed-vector EMA), never from the
+ * filter's output error. Alternating stationary jitter cancels in the signed EMA and keeps the
+ * full damping time constant (strong jitter suppression); sustained motion survives the EMA and
+ * relaxes the time constant so following lag stays small instead of accumulating on top of the
+ * pose filter.
  *
  * Nodes without an `attachment` object are untouched, and deforming `faceMesh` nodes can never
  * declare one, so existing packages and expression tracking are unchanged.
@@ -31,9 +38,20 @@ data class RigidAttachment(
         const val DEFAULT_MIN_DAMPING_MS = 8f
         const val MAX_DAMPING_MS = 250f
 
-        /** Target speeds at which the adaptive time constant reaches `minDampingMs`. */
-        const val FAST_LINEAR_SPEED_MPS = 0.8f
-        const val FAST_ANGULAR_SPEED_DEG_PER_SEC = 180f
+        /**
+         * Target speeds at which the adaptive time constant reaches `minDampingMs`. Calibrated on
+         * the smoothed target velocity (not the filter's lagging error), so these are real-world
+         * face speeds: a 0.25 m/s head move or 90 deg/s turn opens the damping fully.
+         */
+        const val FAST_LINEAR_SPEED_MPS = 0.25f
+        const val FAST_ANGULAR_SPEED_DEG_PER_SEC = 90f
+
+        /**
+         * Time constant of the signed target-velocity EMA used for adaptation. Long enough that
+         * ±jitter alternating every frame cancels out, short enough to react within ~2 frames of
+         * sustained motion.
+         */
+        const val TARGET_VELOCITY_SMOOTHING_MS = 60f
 
         val ALLOWED_KEYS: Set<String> = linkedSetOf(
             "mode", "positionDampingMs", "rotationDampingMs", "minDampingMs", "adaptive"

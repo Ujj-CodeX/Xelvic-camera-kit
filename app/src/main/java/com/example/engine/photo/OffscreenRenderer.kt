@@ -1442,10 +1442,15 @@ class OffscreenRenderer {
             if (abs(screenRollDeg) > 0.05f && screenRollDeg.isFinite()) {
                 canvas.rotate(screenRollDeg, instCx, instCy)
             }
-            if (node.spriteFlipH || node.spriteFlipV) {
+            // BUG-06: the 3D projection mirrors the front camera once, which in the GL path also
+            // mirrors the quad's texture content. The CPU raster path must apply the same single
+            // horizontal content mirror (XOR with the node's explicit flipH), otherwise a still
+            // photo's front-camera sprite artwork is not WYSIWYG with preview.
+            val effectiveFlipH = node.spriteFlipH != isFrontCamera
+            if (effectiveFlipH || node.spriteFlipV) {
                 // Mirror the drawn sprite about its centre (equivalent to the GL UV flip).
                 canvas.scale(
-                    if (node.spriteFlipH) -1f else 1f,
+                    if (effectiveFlipH) -1f else 1f,
                     if (node.spriteFlipV) -1f else 1f,
                     instCx,
                     instCy
@@ -1497,7 +1502,7 @@ class OffscreenRenderer {
                     tintG = tintG,
                     tintB = tintB,
                     blendMode = blendMode,
-                    flipH = node.spriteFlipH,
+                    flipH = effectiveFlipH,
                     flipV = node.spriteFlipV,
                     tileMode = tileRepeat
                 )

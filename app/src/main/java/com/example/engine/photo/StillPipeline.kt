@@ -9,6 +9,7 @@ import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometryProvider
 import com.example.engine.perception.FaceGeometrySnapshot
+import com.example.engine.scene.AnchorResolver
 import com.example.engine.scene.BehaviorRunner
 import com.example.engine.scene.CompiledEffect
 import com.example.engine.scene.SceneEvaluator
@@ -16,6 +17,7 @@ import com.example.engine.signal.FaceLifecycle
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
 import com.example.engine.signal.PoseDecomposer
+import com.example.engine.signal.ProjectionParams
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -153,7 +155,14 @@ class StillPipeline(
         val memoryTelemetry: MemoryTelemetry
     )
 
-    private val sceneEvaluator = SceneEvaluator()
+    /**
+     * BUG-06: the photo runtime is isolated from live preview. Each capture gets its own
+     * [SceneEvaluator] and [AnchorResolver] instance (same immutable anchor table, own mutable
+     * scratch/telemetry), so a still evaluated on the photo worker cannot race the preview
+     * evaluator or disturb its anchor resolver scratch state.
+     */
+    private fun createPhotoEvaluator(effect: CompiledEffect): SceneEvaluator =
+        SceneEvaluator(anchorResolverOverride = AnchorResolver(effect.anchorResolver.customAnchors))
 
     /**
      * Processes a captured still photograph end-to-end on a background worker thread:
@@ -352,11 +361,13 @@ class StillPipeline(
         val qualityPlan = governor?.currentQualityPlan(effect)
         val tierConfig = qualityPlan?.config
 
-        // Step 8: Evaluate the active CompiledEffect deterministically with the manifest's `photo` policy
+        // Step 8: Evaluate the active CompiledEffect deterministically with the manifest's `photo` policy.
+        // BUG-06: use a photo-local evaluator/anchor resolver, never the live preview runtime.
+        val photoEvaluator = createPhotoEvaluator(effect)
         val settledReport = evaluateCompiledEffectForPhoto(
             effect = effect,
             freshFaceState = freshFaceState,
-            evaluator = sceneEvaluator,
+            evaluator = photoEvaluator,
             governor = governor,
             tierConfig = tierConfig
         )
@@ -372,7 +383,7 @@ class StillPipeline(
             baseBitmap = basePhotoBmp,
             effect = effect,
             faceState = freshFaceState,
-            evaluator = sceneEvaluator,
+            evaluator = photoEvaluator,
             sharedContext = sharedEglContext,
             forceCpuFallback = forceCpuFallback,
             tierMaxTexSize = effectiveTier.textureMaxSize,
@@ -447,7 +458,9 @@ class StillPipeline(
                             landmarks = faceState.landmarks?.clone(),
                             rawPoseMatrix = faceState.poseMatrix.clone(),
                             blendshapes = HashMap(faceState.blendshapes),
-                            imageToViewTransform = faceState.imageToViewTransform?.clone()
+                            imageToViewTransform = faceState.imageToViewTransform?.clone(),
+                            // BUG-06: preserve the source FaceState's analysis-crop/FOV contract.
+                            projectionParams = faceState.projectionParams
                         )
                     } else {
                         FaceGeometrySnapshot.noFace(ts, bmp.width, bmp.height, front, rot)
@@ -481,10 +494,13 @@ class StillPipeline(
     fun evaluateCompiledEffectForPhoto(
         effect: CompiledEffect,
         freshFaceState: FaceState,
-        evaluator: SceneEvaluator = sceneEvaluator,
+        evaluator: SceneEvaluator? = null,
         governor: PerformanceGovernor? = null,
         tierConfig: TierPolicy.EffectiveTierConfig? = null
     ): BehaviorRunner.PhotoEvaluationReport {
+        // BUG-06: when the caller does not supply an evaluator, build a photo-local one so direct
+        // calls are isolated from the live preview's mutable anchor resolver as well.
+        val photoEvaluator = evaluator ?: createPhotoEvaluator(effect)
         // D4: the photo policy reads the same session plan the preview renders with.
         val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
             ?: TierPolicy.applyEffectiveTier(
@@ -516,8 +532,8 @@ class StillPipeline(
 
         // BUG-04: preview/capture parity — a still capture evaluates the settled pose, never the
         // live attachment's damped (lagging) filter state.
-        evaluator.resetAttachmentDamping()
-        evaluator.evaluate(effect, freshFaceState, effect.propertySlots)
+        photoEvaluator.resetAttachmentDamping()
+        photoEvaluator.evaluate(effect, freshFaceState, effect.propertySlots)
         return photoReport
     }
 
@@ -530,12 +546,51 @@ class StillPipeline(
         val rawMatrix = snapshot.rawPoseMatrix!!.clone()
         val decomposed = PoseDecomposer.decompose(rawMatrix)
         val fullAspect = transform.fullWidth.toFloat() / transform.fullHeight.toFloat().coerceAtLeast(1f)
-        val fw = FacePoseAdapter.computeFaceWidth(snapshot.landmarks, rawMatrix, fullAspect)
+
+        // BUG-06: the still landmarks are normalized to the downsampled analysis crop
+        // (`snapshot.imageWidth x imageHeight`), not to the full-resolution output. Use that crop's
+        // aspect and the snapshot's analysis-crop FOV for both the metric face width and the
+        // normalized photo transform, instead of the output aspect with a hard-coded 60° FOV.
+        val analysisAspect = if (snapshot.imageWidth > 0 && snapshot.imageHeight > 0) {
+            snapshot.imageWidth.toFloat() / snapshot.imageHeight.toFloat().coerceAtLeast(1f)
+        } else {
+            transform.fullWidth.toFloat() / transform.fullHeight.toFloat().coerceAtLeast(1f)
+        }
+        val snapshotProj = snapshot.projectionParams
+        val cropAspect = if (snapshotProj !== ProjectionParams.DEFAULT &&
+            snapshotProj.cropAspectRatio.isFinite() && snapshotProj.cropAspectRatio > 0.01f
+        ) {
+            snapshotProj.cropAspectRatio
+        } else {
+            analysisAspect
+        }
+        val fovYCropDeg = if (snapshotProj.fovYDeg.isFinite() && snapshotProj.fovYDeg in 1.0f..179.0f) {
+            snapshotProj.fovYDeg
+        } else {
+            ProjectionParams.DEFAULT_FOV_Y_DEG
+        }
+        // BUG-06: never drop the snapshot's projection parameters. A DEFAULT snapshot carries the
+        // default FOV but must still describe the actual analysis crop so unprojection and the
+        // render projection agree for non-9:16 captures.
+        val effectiveProjParams = if (snapshotProj !== ProjectionParams.DEFAULT &&
+            snapshotProj.cropAspectRatio.isFinite() && snapshotProj.cropAspectRatio > 0.01f
+        ) {
+            snapshotProj
+        } else {
+            snapshotProj.copy(cropAspectRatio = cropAspect)
+        }
+        val fw = FacePoseAdapter.computeFaceWidth(
+            snapshot.landmarks,
+            rawMatrix,
+            imageAspectRatio = cropAspect,
+            fovYCropDeg = fovYCropDeg
+        )
 
         // Normalized [0..1] -> [0..1] 3x3 row-major transform from unmirrored inferenceBmp
-        // to the final cropped (and front-camera mirrored) basePhotoBmp
+        // to the final cropped (and front-camera mirrored) basePhotoBmp. This is the single-stage
+        // front-camera mirror for the 2D landmark path; the 3D path mirrors in the projection.
         val photoTransform = FacePoseAdapter.computeManualFillCenterImageToViewTransform(
-            cropAspectRatio = fullAspect,
+            cropAspectRatio = cropAspect,
             viewAspectRatio = fullAspect,
             isFrontCamera = isFrontCamera
         )
@@ -560,7 +615,10 @@ class StillPipeline(
             imageWidth = transform.fullWidth,
             imageHeight = transform.fullHeight,
             isFrontCamera = isFrontCamera,
-            triggeredEvent = null
+            triggeredEvent = null,
+            poseTimestampNs = timestampNs,
+            projectionParams = effectiveProjParams,
+            landmarkPoseMatrix = rawMatrix
         )
     }
 

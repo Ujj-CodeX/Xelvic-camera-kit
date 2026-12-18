@@ -114,7 +114,7 @@
       "id": "head_depth",
       "type": "occluder",
       "shape": "ellipsoid",
-      "anchor": "eyes_center",
+      "anchor": "rigid_eyes_center",
       "transform": {
         "position": [
           0.0,
