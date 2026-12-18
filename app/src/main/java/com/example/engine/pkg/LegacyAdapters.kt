@@ -507,6 +507,25 @@ object LegacyAdapters {
      * Converts `xelvic-filter-rnd` / `MODEL_3D` multi-LOD layer manifests into canonical `xfilter/3`
      * nodes, occluders, tiers, lighting, signals, behaviors, and lifecycle policies.
      */
+    /**
+     * BUG-04: translate the R&D authoring-package `attachment` block
+     * (`mode: RIGID_HEAD_POSE`, `poseSmoothing: translation_plus_quaternion_slerp`) into the
+     * canonical xfilter/3 node `attachment` object. Unknown fields are ignored rather than
+     * propagated, because the legacy package schema is not validated by the strict field gate.
+     */
+    private fun mapLegacyAttachment(raw: JSONObject): JSONObject? {
+        val mode = raw.optString("mode", "RIGID_HEAD_POSE").trim().uppercase()
+        if (mode != "RIGID_HEAD_POSE") return null
+        val out = JSONObject()
+        out.put("mode", "rigidHeadPose")
+        // `boundedPrediction` is the legacy name for the same opt-in damping intent; carry it as
+        // `adaptive` so the manifest's existing tuning remains meaningful.
+        if (raw.has("boundedPrediction")) {
+            out.put("adaptive", raw.optBoolean("boundedPrediction", true))
+        }
+        return out
+    }
+
     private fun adaptRndModel3d(json: JSONObject): JSONObject {
         val adapted = JSONObject()
         adapted.put("schema", "xfilter/3")
@@ -811,6 +830,14 @@ object LegacyAdapters {
                     }
                     modelNode.put("transform", nodeTransform)
                     modelNode.put("renderOrder", renderOrderCounter++)
+                    // BUG-04: the R&D model manifests already declare an `attachment` block
+                    // (mode / poseSmoothing / boundedPrediction). Map it to the canonical opt-in
+                    // damping contract rather than dropping it during adaptation.
+                    val legacyAttachment = layer.optJSONObject("attachment")
+                    if (legacyAttachment != null) {
+                        val mapped = mapLegacyAttachment(legacyAttachment)
+                        if (mapped != null) modelNode.put("attachment", mapped)
+                    }
                     nodes.put(modelNode)
 
                     tierLodNodeMap.getOrPut(tierId) { ArrayList() }.add(nodeSelector)

@@ -61,6 +61,12 @@ import kotlin.math.abs
  * anchor still override it with their own calibration. `cranium_center` is a new **additive**
  * anchor `[0, 0.10, -0.35]` FW behind the nose — the pose origin and `head_center` are not re-based.
  *
+ * BUG-04 adds `rigid_eyes_center`: the midpoint of the four eye corners (`#33`, `#133`, `#263`,
+ * `#362`) only. It excludes the upper/lower eyelid landmarks that `eyes_center` averages, so it is
+ * stable through blinks and most facial expressions; its Y/Z normalisation matches `eyes_center`
+ * (`+0.01`, `-0.237`) so the same package offset (e.g. `z = 0.39 FW`) keeps its placement.
+ * `eyes_center` is unchanged for compatibility.
+ *
  * ### Phase 2: per-anchor orientation and Z offset
  *
  * [CustomAnchorDef] may carry a normalized `orientation` quaternion and an additive `zOffsetFW`.
@@ -163,6 +169,7 @@ class AnchorResolver(
             "eye_right",
             "eye_center",
             "eyes_center",
+            "rigid_eyes_center",
             "eyeball_left",
             "eyeball_right",
             "ear_left",
@@ -308,6 +315,9 @@ class AnchorResolver(
 
     private val bilateralEyeLandmarkIds = intArrayOf(33, 133, 159, 145, 263, 362, 386, 374)
 
+    /** BUG-04: eye corners only — excludes the upper/lower eyelids (159, 145, 386, 374). */
+    private val rigidEyeCornerLandmarkIds = intArrayOf(33, 133, 263, 362)
+
     private fun resolveLiveEyesCenterFW(
         faceState: FaceState,
         out: FloatArray
@@ -330,6 +340,36 @@ class AnchorResolver(
         out[1] = (sumY * inv) + 0.01f
         // Normalize relative to canonical bilateral eye surface depth (~0.397 FW) so that
         // eyes_center + offsetFW (e.g. +0.39 FW) places rigid eyewear cleanly in front of the nasal bridge and eye sockets
+        out[2] = (sumZ * inv) - 0.237f
+        return true
+    }
+
+    /**
+     * BUG-04: expression-resistant rigid anchor. Averages only the four eye-corner landmarks
+     * (#33 right outer, #133 right inner, #263 left outer, #362 left inner), never the eyelids.
+     * Uses the same +0.01 Y and -0.237 Z normalisation as [resolveLiveEyesCenterFW] so a package
+     * that swaps `eyes_center` for `rigid_eyes_center` keeps its calibrated offset.
+     */
+    private fun resolveLiveRigidEyesCenterFW(
+        faceState: FaceState,
+        out: FloatArray
+    ): Boolean {
+        var sumX = 0f
+        var sumY = 0f
+        var sumZ = 0f
+        var count = 0
+        for (id in rigidEyeCornerLandmarkIds) {
+            if (resolveSingleLiveLandmarkLocalFW(faceState, id, scratchLocalFW)) {
+                sumX += scratchLocalFW[0]
+                sumY += scratchLocalFW[1]
+                sumZ += scratchLocalFW[2]
+                count++
+            }
+        }
+        if (count == 0) return false
+        val inv = 1f / count.toFloat()
+        out[0] = sumX * inv
+        out[1] = (sumY * inv) + 0.01f
         out[2] = (sumZ * inv) - 0.237f
         return true
     }
@@ -590,6 +630,11 @@ class AnchorResolver(
                         return
                     }
                 }
+                "rigid_eyes_center" -> {
+                    if (resolveLiveRigidEyesCenterFW(faceState, out)) {
+                        return
+                    }
+                }
                 "candide_center" -> {
                     if (resolveLiveCandideCenterFW(faceState, out)) {
                         return
@@ -689,6 +734,9 @@ class AnchorResolver(
                 out[0] = 0f; out[1] = 0.15f; out[2] = 0.12f
             }
             "eyes_center" -> {
+                out[0] = 0f; out[1] = 0.14f; out[2] = 0.16f
+            }
+            "rigid_eyes_center" -> {
                 out[0] = 0f; out[1] = 0.14f; out[2] = 0.16f
             }
             "candide_center" -> {

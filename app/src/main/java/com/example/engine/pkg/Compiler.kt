@@ -752,6 +752,21 @@ object Compiler {
                 rawMorphBindings[i] = raws
             }
 
+            // BUG-04: opt-in rigid-attachment damping. Only a root model/sprite may declare one;
+            // anything else fails closed with a named error.
+            val attachmentObj = if (n.has("attachment") && !n.isNull("attachment")) {
+                n.optJSONObject("attachment")
+                    ?: throw IllegalArgumentException("Node '$nodeId' attachment must be an object")
+            } else {
+                null
+            }
+            val attachmentParent = n.optString("parent", "").takeIf { it.isNotBlank() }
+            val attachment = if (attachmentObj != null) {
+                RigidAttachment.parse(nodeId, nodeType, attachmentParent, attachmentObj)
+            } else {
+                null
+            }
+
             nodesList.add(
                 CompiledNode(
                     index = i,
@@ -812,7 +827,8 @@ object Compiler {
                     faceMeshExternalAssetId = faceMeshExternalAssetId,
                     faceMeshExternalScale = faceMeshExternalScale,
                     faceMeshExternalUvSet = faceMeshExternalUvSet,
-                    faceMeshExpressionMultiplier = faceMeshExpressionMultiplier
+                    faceMeshExpressionMultiplier = faceMeshExpressionMultiplier,
+                    attachment = attachment
                 )
             )
         }

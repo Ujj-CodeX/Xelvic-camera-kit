@@ -391,6 +391,11 @@ abstract class BaseCompositionSurface(
             for (runtime in additionalFaceRuntimes) {
                 runtime.effect.reset()
             }
+            // BUG-04: a resumed session must not replay pre-pause attachment filter state.
+            sceneEvaluator.resetAttachmentDamping()
+            for (runtime in additionalFaceRuntimes) {
+                runtime.evaluator.resetAttachmentDamping()
+            }
         }
         if (surfaceWidth > 0 && surfaceHeight > 0 && hasInitializedOnce) {
             isSurfaceReady = true

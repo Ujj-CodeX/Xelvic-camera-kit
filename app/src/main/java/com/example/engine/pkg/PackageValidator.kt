@@ -402,6 +402,17 @@ object PackageValidator {
                         )
                     }
                 }
+                // BUG-04: opt-in rigid-attachment damping. Fail closed on any malformed or
+                // unsupported attachment block; a node without one is untouched.
+                if (n.has("attachment") && !n.isNull("attachment")) {
+                    val attachmentObj = n.optJSONObject("attachment")
+                        ?: return ValidationResult.fail("Node '$nId' attachment must be an object")
+                    val attachmentParent = n.optString("parent", "").takeIf { it.isNotBlank() }
+                    val attachmentError = com.example.engine.scene.RigidAttachment.validationError(
+                        nId, nType, attachmentParent, attachmentObj
+                    )
+                    if (attachmentError != null) return ValidationResult.fail(attachmentError)
+                }
                 // Phase 3: occluder shapes and their contracts. A missing shape keeps the
                 // historical ellipsoid default; a present but unknown shape fails closed.
                 if (nType == "occluder") {

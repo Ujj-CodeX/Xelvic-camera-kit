@@ -1003,7 +1003,10 @@ class PostRenderer {
             void main() {
                 vec4 base = texture(uBaseTex, vTexCoord);
                 vec4 effect = texture(uEffectTex, vTexCoord);
-                float m = uHasMask == 1 ? clamp(texture(uMaskTex, vTexCoord).r, 0.0, 1.0) : 1.0;
+                // The mask target follows the top-down viewUv convention (same as FS_POST), so
+                // sample it with the Y flip rather than the scene's bottom-up vTexCoord.
+                vec2 viewUv = vec2(vTexCoord.x, 1.0 - vTexCoord.y);
+                float m = uHasMask == 1 ? clamp(texture(uMaskTex, viewUv).r, 0.0, 1.0) : 1.0;
                 fragColor = mix(base, effect, m);
             }
         """
@@ -1712,22 +1715,28 @@ class PostRenderer {
 
             var skinMaskTarget: RtPool.PooledRenderTarget? = null
             val wantsSkinMask = node.faceMeshRegion != null || effectName == "bilateral" || effectName == "skinSoften"
-            if (wantsSkinMask && regionMask != null && rtPool != null && faceState.isVisible) {
+            if (wantsSkinMask && regionMask != null && rtPool != null) {
                 val maskIdStr = (node.faceMeshRegion ?: "skin").removePrefix("\$mask:").trim().lowercase().replace('-', '_')
-                val maskExpr = effect.maskDefs[maskIdStr]
-                    ?: RegionMaskPass.BUILTIN_MASKS[maskIdStr]
-                    ?: RegionMaskPass.BUILTIN_SKIN_MASK
-                skinMaskTarget = regionMask.evaluateMaskToRtPool(
-                    maskId = maskIdStr,
-                    expr = maskExpr,
-                    faceState = faceState,
-                    viewportWidth = viewportWidth,
-                    viewportHeight = viewportHeight,
-                    rtPool = rtPool,
-                    propertySlots = effect.propertySlots,
-                    scaleFactor = RtPool.RtScale.HALF.factor,
-                    resourceOwner = resourceOwner
-                )
+                // BUG-05: an already-supplied mask target must still gate the effect when the
+                // face state is not visible (face fade-out and pre-populated mask callers).
+                // evaluateMaskToRtPool itself skips re-evaluation while !faceState.isVisible.
+                val existingMask = rtPool.getNamedTarget("\$mask:$maskIdStr")
+                if (faceState.isVisible || existingMask != null) {
+                    val maskExpr = effect.maskDefs[maskIdStr]
+                        ?: RegionMaskPass.BUILTIN_MASKS[maskIdStr]
+                        ?: RegionMaskPass.BUILTIN_SKIN_MASK
+                    skinMaskTarget = regionMask.evaluateMaskToRtPool(
+                        maskId = maskIdStr,
+                        expr = maskExpr,
+                        faceState = faceState,
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight,
+                        rtPool = rtPool,
+                        propertySlots = effect.propertySlots,
+                        scaleFactor = RtPool.RtScale.HALF.factor,
+                        resourceOwner = resourceOwner
+                    )
+                }
             }
 
             // Resolve 3D LUT texture and layout dimensions when effectName == "lut"
@@ -2281,7 +2290,7 @@ class PostRenderer {
         val uWarpWeights = GLES30.glGetUniformLocation(program, "uWarpWeights")
 
         if (directInputTexId != 0) {
-            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, targetFbo)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, directInputTexId)
         } else {
@@ -2289,8 +2298,19 @@ class PostRenderer {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, pingPongTex)
             GLES30.glCopyTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 0, 0, viewportWidth, viewportHeight)
-            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, targetFbo)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
         }
+        // BUG-05: every post draw owns its complete destination state. A reduced-resolution
+        // pass writes to a smaller FBO than the caller's full-res viewport; without this the
+        // full-res viewport crops the fullscreen quad and stretches it inside the skin mask.
+        GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glUseProgram(program)
+        GLES30.glBindVertexArray(quadVao)
         val texelW = if (texelSourceWidth > 0) texelSourceWidth else viewportWidth
         val texelH = if (texelSourceHeight > 0) texelSourceHeight else viewportHeight
         val resScale = max(1.0f, kotlin.math.min(texelW, texelH).toFloat() / 360.0f)

@@ -1226,6 +1226,8 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                 if (compositionSurface.mode == CompositionMode.SINGLE_SCENE_GL && singleSceneSurface.isCameraTextureOk) {
                     singleSceneSurface.renderCameraBackgroundToCurrentFbo()
                 }
+                // BUG-04: the still snapshot is the settled pose, independent of live damping state.
+                evaluator.resetAttachmentDamping()
                 evaluator.evaluate(effect, faceState, effect.propertySlots)
                 val snapshotFrameCtx = DeterministicFrameContext.forPhoto(
                     packageId = effect.packageId,

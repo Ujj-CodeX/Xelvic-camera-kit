@@ -8,8 +8,9 @@
   - BUG-04 (P1) Eyewear attachment jitter and stability
 - **Status:** accepted by the owner as the authoritative defect investigation record (2026-12-16).
   **BUG-01 was fixed on 2026-12-16** (§2.4); **BUG-03 package-level depth calibration was applied on
-  2026-12-17** (§4.5); **BUG-02 was implemented as P4.1 on 2026-12-17** (§3.5). **BUG-04 remains
-  investigation-only.** No device is attached; nothing below is a device-confirmed visual result.
+  2026-12-17** (§4.5); **BUG-02 was implemented as P4.1 on 2026-12-17** (§3.5); **BUG-04 was
+  implemented on 2026-12-18** (§5.6). Device acceptance for all four remains pending. No device is
+  attached; nothing below is a device-confirmed visual result.
 - **Method:** direct source read, manifest/GLB geometry inspection, and comparison with the existing lifecycle/occlusion/attachment test contracts. Where a conclusion needs hardware, it is labelled **hypothesis / needs device capture**, not fact.
 
 ---
@@ -403,6 +404,51 @@ for the eyewear path, not switched on blindly.
    `eyes_center` moves above it.
 5. Device capture at rest and during speech/blinks; compare HUD stationary-jitter metrics before
    and after.
+
+### 5.6 Implementation update (2026-12-18) — BUG-04 delivered
+
+**Change set.**
+- **Rigid anchor** — `AnchorResolver.BUILT_IN_ANCHOR_NAMES` gains `rigid_eyes_center`: the midpoint
+  of the four eye corners (`#33`, `#133`, `#263`, `#362`) only, excluding the eyelid landmarks
+  (`#159/#145/#386/#374`). Y/Z normalisation matches `eyes_center` (`+0.01`, `-0.237` FW), so a
+  package that swaps anchors keeps its calibrated `z` offset. `eyes_center` is unchanged.
+- **Opt-in adaptive damping** — new `engine/scene/RigidAttachment.kt` and a root-`model`/`sprite`
+  node `attachment` block (`mode: "rigidHeadPose"`, `positionDampingMs`, `rotationDampingMs`,
+  `minDampingMs`, `adaptive`). `SceneEvaluator` applies a frame-rate-independent exponential filter
+  to world translation and rotation using the face timestamp delta; scale is never damped. The
+  time constant relaxes from the configured damping toward `minDampingMs` with target speed, so
+  stationary jitter is suppressed and rapid motion tracks with bounded lag.
+- **Snap boundaries** — damping state resets on first visibility, after face loss (node hidden),
+  on a new `acquisitionTimeNs`, on a face-slot change, on a different effect, on explicit
+  `resetAttachmentDamping()`, and on resume. A reacquired face therefore snaps to the true pose
+  instead of animating from a stale one.
+- **Parity** — still capture (`StillPipeline`, `XelvicGlSurfaceView` snapshot) resets damping before
+  evaluating, so photo capture uses the settled pose and matches preview intent. Nodes without an
+  `attachment` block, and all `faceMesh` nodes, are untouched.
+- **Compatibility** — `Compiler` and `PackageValidator` fail closed on malformed/unsupported
+  attachment declarations (non-model/sprite, child node, unknown key, out-of-range damping);
+  `LegacyAdapters` maps the R&D `attachment` block (`RIGID_HEAD_POSE`, `boundedPrediction`) to
+  canonical form; `CapabilityRegistry` advertises `anchor.rigidEyesCenter@1` and
+  `pose.rigidAttachmentDamping@1`.
+- **Package opt-in** — `approved_rectangular_eyewear` moves its model node to `rigid_eyes_center`
+  and declares `attachment` damping (45/45 ms, 8 ms floor, adaptive). No other package changed.
+
+**Tests.** `Category9Bug04RigidAttachmentUnitTest` (10): blink moves `eyes_center` while
+`rigid_eyes_center` stays fixed; calibration/static-fallback parity; stationary jitter suppression
+and bounded rapid-motion lag; rotation damped with exact scale; 30 Hz vs 60 Hz convergence;
+face-loss/reacquisition snap; face-index snap and reset; no-attachment negative control; invalid
+declarations rejected; compilation and legacy-adapter mapping.
+
+**Verification:** 740 JVM tests / 0 failures, 22/22 tool tests, `assembleDebug` OK, 19/19 packages
+validate, hardcoding check PASSED.
+
+**Pending device acceptance (not claimed).**
+- Stationary-jitter metric at rest and during speech/blinks with the rigid anchor and damping on vs
+  off, on the reference device class.
+- Confirm no visible motion lag during rapid head turns (bounded lag), no scale breathing, and no
+  pop on blink/expression changes.
+- Face loss/reacquire and pause/resume snap with no visible jump; preview vs still parity.
+- No claim is made about which of the two measures (anchor vs damping) dominates until the capture.
 
 ---
 

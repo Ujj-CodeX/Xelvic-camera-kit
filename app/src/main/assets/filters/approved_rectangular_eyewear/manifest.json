@@ -19,7 +19,9 @@
       "occluder.ellipsoid@1",
       "anchor.eyesCenter@1",
       "signal.pose@1",
-      "behavior.map@1"
+      "behavior.map@1",
+      "anchor.rigidEyesCenter@1",
+      "pose.rigidAttachmentDamping@1"
     ],
     "faces": 1
   },
@@ -131,7 +133,7 @@
     {
       "id": "eyewear_model",
       "type": "model",
-      "anchor": "eyes_center",
+      "anchor": "rigid_eyes_center",
       "asset": "eyewear",
       "material": "frame",
       "transform": {
@@ -144,7 +146,13 @@
         "rotationFollow": "full"
       },
       "renderOrder": 10,
-      "opacity": 1.0
+      "opacity": 1.0,
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8
+      }
     }
   ],
   "behaviors": [

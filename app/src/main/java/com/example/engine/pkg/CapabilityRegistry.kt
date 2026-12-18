@@ -147,6 +147,10 @@ object CapabilityRegistry {
         //   Cranium Center    -> cranium_center (new opt-in anchor; the pose origin is NOT re-based)
         "anchor.headCenter@1",
         "anchor.eyesCenter@1",
+        // BUG-04: expression-resistant rigid eye anchor (eye corners only, no eyelids).
+        "anchor.rigidEyesCenter@1",
+        // BUG-04: opt-in adaptive rigid-attachment damping (`node.attachment`).
+        "pose.rigidAttachmentDamping@1",
         "anchor.candideCenter@1",
         "anchor.faceMeshCenter@1",
         "anchor.leftEyeball@1",

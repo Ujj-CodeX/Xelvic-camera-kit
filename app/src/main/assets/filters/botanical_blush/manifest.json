@@ -1,0 +1,240 @@
+{
+  "schema": "xfilter/3",
+  "id": "botanical_blush",
+  "name": "Botanical Blush",
+  "version": "1.0.0",
+  "description": "Delicate rose-pink and ivory botanical face art, soft blush and very subtle texture-preserving retouch. Canonical face UV; ASTC with PNG fallback. No hair tracking or GLB required.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "runtime@3",
+      "node.faceMesh@1",
+      "material.faceTexture@1",
+      "blend.alpha@1",
+      "node.post@1",
+      "post.bilateral@1",
+      "pixel.recolor@1",
+      "behavior.map@1"
+    ],
+    "faces": 1
+  },
+  "assets": [
+    {
+      "id": "botanical_face",
+      "type": "texture",
+      "path": "assets/botanical_face.astc",
+      "sha256": "3cbab0223f01eee8a916fa0ba39ed709c62bf87f256c27ad6ad25e019df1d091",
+      "bytes": 1048592
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "params": {
+    "skinSmoothing": {
+      "type": "float",
+      "default": 0.22,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "detailPreserve": {
+      "type": "float",
+      "default": 0.93,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "blushStrength": {
+      "type": "float",
+      "default": 0.105,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "lipTint": {
+      "type": "float",
+      "default": 0.055,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "noseTint": {
+      "type": "float",
+      "default": 0.028,
+      "min": 0.0,
+      "max": 1.0
+    }
+  },
+  "materials": {
+    "mat_paint": {
+      "template": "faceTexture@1",
+      "params": {
+        "map": "botanical_face",
+        "uvLayout": "mediapipe_canonical_468_v1",
+        "opacity": 1.0
+      },
+      "blend": "alpha",
+      "depthTest": true,
+      "depthWrite": false
+    }
+  },
+  "nodes": [
+    {
+      "id": "lip_tint",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:lips",
+      "params": {
+        "color": "#DC939A",
+        "strength": "$lipTint",
+        "luminancePreserve": 0.99,
+        "featherPx": 4.0,
+        "intensity": 0.72
+      },
+      "renderOrder": 10,
+      "opacity": 1.0
+    },
+    {
+      "id": "cheek_blush",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:cheeks",
+      "params": {
+        "color": "#F1A0AF",
+        "strength": "$blushStrength",
+        "luminancePreserve": 0.985,
+        "featherPx": 6.0,
+        "intensity": 0.8
+      },
+      "renderOrder": 20,
+      "opacity": 1.0
+    },
+    {
+      "id": "nose_tint",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:nose_bridge",
+      "params": {
+        "color": "#F3B3AA",
+        "strength": "$noseTint",
+        "luminancePreserve": 0.99,
+        "featherPx": 4.0,
+        "intensity": 0.65
+      },
+      "renderOrder": 25,
+      "opacity": 1.0
+    },
+    {
+      "id": "botanical_art",
+      "type": "faceMesh",
+      "material": "mat_paint",
+      "region": "face_oval",
+      "renderOrder": 45,
+      "opacity": 1.0
+    },
+    {
+      "id": "skin_smooth",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": "$skinSmoothing",
+        "radius": 2.0,
+        "edgePreserve": 0.96,
+        "detailPreserve": "$detailPreserve",
+        "intensity": 0.65
+      },
+      "renderOrder": 100,
+      "opacity": 1.0
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "fade_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0.0,
+        1.0
+      ],
+      "outputRange": [
+        0.0,
+        1.0
+      ],
+      "writes": [
+        {
+          "path": "lip_tint.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "cheek_blush.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "nose_tint.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "botanical_art.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_smooth.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "lifecycle": {
+    "faceLost": {
+      "holdMs": 180,
+      "fadeMs": 180,
+      "fadeCurve": "ease_out",
+      "afterFade": "hide"
+    },
+    "reacquire": {
+      "cancelFade": true,
+      "easeInMs": 90,
+      "preserveState": true,
+      "replayStartOn": "face_found"
+    }
+  },
+  "tiers": {
+    "A": {
+      "textureMaxSize": 1024
+    },
+    "B": {
+      "textureMaxSize": 512,
+      "passScaleOverrides": {
+        "skin_smooth": 0.5
+      },
+      "paramOverrides": {
+        "post:skin_smooth.radius": 1.7
+      }
+    },
+    "C": {
+      "textureMaxSize": 256,
+      "passScaleOverrides": {
+        "skin_smooth": 0.5
+      },
+      "paramOverrides": {
+        "post:skin_smooth.amount": 0.16,
+        "post:skin_smooth.radius": 1.5
+      }
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "timeSec": 0.5,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 6,
+    "maxBehaviors": 2,
+    "maxPackageBytes": 3145728,
+    "maxTextureDim": 1024
+  }
+}

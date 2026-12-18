@@ -2,10 +2,15 @@ package com.example.engine.scene
 
 import android.opengl.Matrix
 import com.example.engine.render.SpriteRenderer
+import com.example.engine.signal.FaceLifecycle
 import com.example.engine.signal.FaceState
+import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * SceneEvaluator computes the 4x4 model-view matrices for all nodes in the scene.
@@ -30,11 +35,83 @@ class SceneEvaluator(val maxNodes: Int = DEFAULT_CAPACITY) {
     private val billboardMat = FloatArray(16)
     private val billboardLocalMat = FloatArray(16)
 
+    // BUG-04: per-node opt-in attachment damping state. Indexed by node; only nodes that compile
+    // a RigidAttachment ever read or write it. Allocated once for `maxNodes`, never per frame.
+    private val dampHasState = BooleanArray(maxNodes)
+    private val dampTranslation = FloatArray(maxNodes * 3)
+    private val dampRotation = FloatArray(maxNodes * 4)
+    private val dampTimestampsNs = LongArray(maxNodes)
+    private val dampFaceSlots = IntArray(maxNodes)
+    private val dampWasVisible = BooleanArray(maxNodes)
+    private var dampHasGlobalTimestamp = false
+    private var dampLastTimestampNs = 0L
+    private var dampEffectId: String? = null
+    private var dampAcquisitionNs: Long = 0L
+    private var dampWasTracking = false
+    private val dampMatrix = FloatArray(16)
+    private val dampTargetT = FloatArray(3)
+    private val dampTargetQ = FloatArray(4)
+
+    /**
+     * BUG-04: the timestamp of the most recent [evaluate] call, nanoseconds on the same monotonic
+     * domain as `FaceState.timestampNs`. When unset or non-advancing, damping uses a fixed 1/60 s
+     * step so a headless or paused clock can never change the filter's convergence.
+     */
+    @Volatile
+    var lastEvaluationTimestampNs: Long = 0L
+        private set
+
+    /** Clears all attachment damping state (on resume/reacquire, filter switch, or explicit reset). */
+    fun resetAttachmentDamping() {
+        dampHasState.fill(false)
+        dampWasVisible.fill(false)
+        dampTimestampsNs.fill(0L)
+        dampFaceSlots.fill(-1)
+        dampHasGlobalTimestamp = false
+        dampLastTimestampNs = 0L
+        lastEvaluationTimestampNs = 0L
+        dampEffectId = null
+        dampAcquisitionNs = 0L
+        dampWasTracking = false
+    }
+
     fun evaluate(
         effect: CompiledEffect,
         faceState: FaceState,
         slots: PropertySlots
     ) {
+        val nowNs = faceState.timestampNs
+
+        // A different effect is a new scene: any damping state from the previous one is discarded.
+        if (dampEffectId != effect.packageId) {
+            dampEffectId = effect.packageId
+            dampHasState.fill(false)
+            dampWasVisible.fill(false)
+            dampFaceSlots.fill(-1)
+            dampAcquisitionNs = faceState.acquisitionTimeNs
+            dampWasTracking = false
+        }
+        // A new acquisition (face lost -> reacquired) or a drop out of TRACKING clears the filter,
+        // so reacquisition snaps to the true pose instead of animating from a stale pre-loss pose.
+        val isTracking = faceState.lifecycle == FaceLifecycle.State.TRACKING
+        if (faceState.acquisitionTimeNs != dampAcquisitionNs || (dampWasTracking && !isTracking)) {
+            dampAcquisitionNs = faceState.acquisitionTimeNs
+            dampHasState.fill(false)
+            dampWasVisible.fill(false)
+        }
+        dampWasTracking = isTracking
+
+        val dtSec = when {
+            nowNs <= 0L -> 0f // no clock: snap rather than invent a step rate
+            dampHasGlobalTimestamp && nowNs > dampLastTimestampNs ->
+                ((nowNs - dampLastTimestampNs).toFloat() / 1_000_000_000f).coerceIn(0f, 0.25f)
+            else -> DEFAULT_DAMP_STEP_SEC
+        }
+        if (nowNs > 0L) {
+            dampLastTimestampNs = nowNs
+            dampHasGlobalTimestamp = true
+            lastEvaluationTimestampNs = nowNs
+        }
         val nodes = effect.nodes
         val count = nodes.size.coerceAtMost(maxNodes)
         val fw = faceState.faceWidth.coerceAtLeast(0.01f)
@@ -56,7 +133,15 @@ class SceneEvaluator(val maxNodes: Int = DEFAULT_CAPACITY) {
             val slotVis = slots.visible[i]
             val isVis = baseVisInTier && (slotVis > 0.5f) && (slots.opacity[i] > 0.001f)
             isNodeVisible[i] = isVis
-            if (!isVis) continue
+            if (!isVis) {
+                // A hidden damped attachment drops its filter state, so a fade-out/fade-in cannot
+                // replay stale motion and a reacquired face snaps to the true pose.
+                if (node.attachment != null) {
+                    dampHasState[i] = false
+                    dampWasVisible[i] = false
+                }
+                continue
+            }
 
             // 1. Resolve Anchor
             if (node.anchor != null) {
@@ -216,6 +301,202 @@ class SceneEvaluator(val maxNodes: Int = DEFAULT_CAPACITY) {
                     }
                 }
             }
+
+            // BUG-04: opt-in rigid-attachment damping. Applied to the composed world matrix for
+            // root nodes that compile an `attachment` block; every other node is untouched.
+            val attachment = node.attachment
+            if (attachment != null && attachment.enabled && node.parentIndex < 0) {
+                applyRigidDamping(
+                    nodeIndex = i,
+                    offset = offset,
+                    attachment = attachment,
+                    dtSec = dtSec,
+                    faceIndex = faceState.faceIndex
+                )
+            }
+        }
+    }
+
+    /**
+     * BUG-04: frame-rate-independent exponential damping of a rigid attachment's world
+     * translation and rotation. Scale is never damped (no breathing). The time constant is
+     * adaptive: it relaxes from the configured damping towards `minDampingMs` as the target's
+     * translation/rotation speed rises, so jitter is suppressed at rest while rapid head motion
+     * incurs only a bounded lag. The first frame after visibility/reset/face-index change snaps.
+     */
+    private fun applyRigidDamping(
+        nodeIndex: Int,
+        offset: Int,
+        attachment: RigidAttachment,
+        dtSec: Float,
+        faceIndex: Int
+    ) {
+        // Target world transform from the just-composed column-major matrix.
+        val tx = worldMatrices[offset + 12]
+        val ty = worldMatrices[offset + 13]
+        val tz = worldMatrices[offset + 14]
+
+        // Column lengths are the target scale; normalise columns into an orthonormal rotation.
+        val sx = sqrt(worldMatrices[offset] * worldMatrices[offset] +
+            worldMatrices[offset + 1] * worldMatrices[offset + 1] +
+            worldMatrices[offset + 2] * worldMatrices[offset + 2]).coerceAtLeast(1e-6f)
+        val sy = sqrt(worldMatrices[offset + 4] * worldMatrices[offset + 4] +
+            worldMatrices[offset + 5] * worldMatrices[offset + 5] +
+            worldMatrices[offset + 6] * worldMatrices[offset + 6]).coerceAtLeast(1e-6f)
+        val sz = sqrt(worldMatrices[offset + 8] * worldMatrices[offset + 8] +
+            worldMatrices[offset + 9] * worldMatrices[offset + 9] +
+            worldMatrices[offset + 10] * worldMatrices[offset + 10]).coerceAtLeast(1e-6f)
+
+        val r00 = worldMatrices[offset] / sx
+        val r10 = worldMatrices[offset + 1] / sx
+        val r20 = worldMatrices[offset + 2] / sx
+        val r01 = worldMatrices[offset + 4] / sy
+        val r11 = worldMatrices[offset + 5] / sy
+        val r21 = worldMatrices[offset + 6] / sy
+        val r02 = worldMatrices[offset + 8] / sz
+        val r12 = worldMatrices[offset + 9] / sz
+        val r22 = worldMatrices[offset + 10] / sz
+
+        matrixToQuaternion(r00, r10, r20, r01, r11, r21, r02, r12, r22, dampTargetQ)
+
+        val tIdx = nodeIndex * 3
+        val qIdx = nodeIndex * 4
+        val canSnap = !dampHasState[nodeIndex] ||
+            !dampWasVisible[nodeIndex] ||
+            dampFaceSlots[nodeIndex] != faceIndex ||
+            dtSec <= 0f
+
+        if (canSnap) {
+            dampTranslation[tIdx] = tx
+            dampTranslation[tIdx + 1] = ty
+            dampTranslation[tIdx + 2] = tz
+            System.arraycopy(dampTargetQ, 0, dampRotation, qIdx, 4)
+            dampHasState[nodeIndex] = true
+            dampWasVisible[nodeIndex] = true
+            dampFaceSlots[nodeIndex] = faceIndex
+            if (dtSec <= 0f) return
+            // With no elapsed time the target is simply written; it will be smoothed next frame.
+            return
+        }
+
+        dampWasVisible[nodeIndex] = true
+        dampFaceSlots[nodeIndex] = faceIndex
+
+        // Translation damping.
+        var alphaT = 1f
+        if (attachment.positionDampingMs > 0f) {
+            val dx = tx - dampTranslation[tIdx]
+            val dy = ty - dampTranslation[tIdx + 1]
+            val dz = tz - dampTranslation[tIdx + 2]
+            val speed = sqrt(dx * dx + dy * dy + dz * dz) / dtSec
+            val tauMs = adaptiveTauMs(attachment.positionDampingMs, attachment, speed / RigidAttachment.FAST_LINEAR_SPEED_MPS)
+            alphaT = if (tauMs <= 0f) 1f else 1f - exp(-dtSec / (tauMs / 1000f))
+            dampTranslation[tIdx] += dx * alphaT
+            dampTranslation[tIdx + 1] += dy * alphaT
+            dampTranslation[tIdx + 2] += dz * alphaT
+        } else {
+            dampTranslation[tIdx] = tx
+            dampTranslation[tIdx + 1] = ty
+            dampTranslation[tIdx + 2] = tz
+        }
+
+        // Rotation damping.
+        val qx = dampRotation[qIdx]
+        val qy = dampRotation[qIdx + 1]
+        val qz = dampRotation[qIdx + 2]
+        val qw = dampRotation[qIdx + 3]
+        if (attachment.rotationDampingMs > 0f) {
+            val dot = (qx * dampTargetQ[0] + qy * dampTargetQ[1] + qz * dampTargetQ[2] + qw * dampTargetQ[3])
+                .coerceIn(-1f, 1f)
+            val angleDeg = Math.toDegrees(2.0 * acos(abs(dot)).toDouble()).toFloat()
+            val angularSpeed = angleDeg / dtSec
+            val tauMs = adaptiveTauMs(attachment.rotationDampingMs, attachment, angularSpeed / RigidAttachment.FAST_ANGULAR_SPEED_DEG_PER_SEC)
+            val alphaQ = if (tauMs <= 0f) 1f else 1f - exp(-dtSec / (tauMs / 1000f))
+            // Target hemisphere must match the current quaternion so slerp takes the short arc.
+            val sign = if (dot < 0f) -1f else 1f
+            var nx = qx + (dampTargetQ[0] * sign - qx) * alphaQ
+            var ny = qy + (dampTargetQ[1] * sign - qy) * alphaQ
+            var nz = qz + (dampTargetQ[2] * sign - qz) * alphaQ
+            var nw = qw + (dampTargetQ[3] * sign - qw) * alphaQ
+            val len = sqrt(nx * nx + ny * ny + nz * nz + nw * nw)
+            if (len > 1e-6f) {
+                nx /= len; ny /= len; nz /= len; nw /= len
+            } else {
+                nx = dampTargetQ[0]; ny = dampTargetQ[1]; nz = dampTargetQ[2]; nw = dampTargetQ[3]
+            }
+            dampRotation[qIdx] = nx
+            dampRotation[qIdx + 1] = ny
+            dampRotation[qIdx + 2] = nz
+            dampRotation[qIdx + 3] = nw
+        } else {
+            System.arraycopy(dampTargetQ, 0, dampRotation, qIdx, 4)
+        }
+
+        // Recompose the world matrix: damped rotation, exact target scale, damped translation.
+        val dqx = dampRotation[qIdx]
+        val dqy = dampRotation[qIdx + 1]
+        val dqz = dampRotation[qIdx + 2]
+        val dqw = dampRotation[qIdx + 3]
+        quaternionToMatrix(dqx, dqy, dqz, dqw, dampMatrix)
+        dampMatrix[0] *= sx; dampMatrix[1] *= sx; dampMatrix[2] *= sx
+        dampMatrix[4] *= sy; dampMatrix[5] *= sy; dampMatrix[6] *= sy
+        dampMatrix[8] *= sz; dampMatrix[9] *= sz; dampMatrix[10] *= sz
+        dampMatrix[12] = dampTranslation[tIdx]
+        dampMatrix[13] = dampTranslation[tIdx + 1]
+        dampMatrix[14] = dampTranslation[tIdx + 2]
+        System.arraycopy(dampMatrix, 0, worldMatrices, offset, 16)
+    }
+
+    private fun adaptiveTauMs(baseMs: Float, attachment: RigidAttachment, normalizedSpeed: Float): Float {
+        if (!attachment.adaptive) return baseMs
+        val blend = normalizedSpeed.coerceIn(0f, 1f)
+        // Smoothstep keeps the transition gradual so no velocity boundary produces a visible step.
+        val s = blend * blend * (3f - 2f * blend)
+        return baseMs + (attachment.minDampingMs - baseMs) * s
+    }
+
+    private fun matrixToQuaternion(
+        r00: Float, r10: Float, r20: Float,
+        r01: Float, r11: Float, r21: Float,
+        r02: Float, r12: Float, r22: Float,
+        out: FloatArray
+    ) {
+        val trace = r00 + r11 + r22
+        var qx: Float
+        var qy: Float
+        var qz: Float
+        var qw: Float
+        if (trace > 0f) {
+            val s = 0.5f / sqrt(trace + 1.0f)
+            qw = 0.25f / s
+            qx = (r21 - r12) * s
+            qy = (r02 - r20) * s
+            qz = (r10 - r01) * s
+        } else if (r00 > r11 && r00 > r22) {
+            val s = 2.0f * sqrt(1.0f + r00 - r11 - r22)
+            qw = (r21 - r12) / s
+            qx = 0.25f * s
+            qy = (r01 + r10) / s
+            qz = (r02 + r20) / s
+        } else if (r11 > r22) {
+            val s = 2.0f * sqrt(1.0f + r11 - r00 - r22)
+            qw = (r02 - r20) / s
+            qx = (r01 + r10) / s
+            qy = 0.25f * s
+            qz = (r12 + r21) / s
+        } else {
+            val s = 2.0f * sqrt(1.0f + r22 - r00 - r11)
+            qw = (r10 - r01) / s
+            qx = (r02 + r20) / s
+            qy = (r12 + r21) / s
+            qz = 0.25f * s
+        }
+        val len = sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+        if (len > 1e-6f) {
+            val inv = 1f / len
+            out[0] = qx * inv; out[1] = qy * inv; out[2] = qz * inv; out[3] = qw * inv
+        } else {
+            out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 1f
         }
     }
 
@@ -307,6 +588,9 @@ class SceneEvaluator(val maxNodes: Int = DEFAULT_CAPACITY) {
          * `ArrayIndexOutOfBoundsException` on the GL thread, not a graceful truncation.
          */
         const val DEFAULT_CAPACITY = 64
+
+        /** Fallback integration step when no advancing timestamp is available (paused/headless). */
+        const val DEFAULT_DAMP_STEP_SEC = 1f / 60f
     }
 
     private fun quaternionToMatrix(qx: Float, qy: Float, qz: Float, qw: Float, out: FloatArray) {

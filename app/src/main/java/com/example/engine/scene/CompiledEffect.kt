@@ -173,7 +173,12 @@ data class CompiledNode(
      * Category 8 R1.1 render layer. Cameras with an explicit `renderGraph` select nodes by layer;
      * the default keeps every existing package on the implicit `default` layer.
      */
-    val layer: String = CompiledRenderResources.DEFAULT_LAYER
+    val layer: String = CompiledRenderResources.DEFAULT_LAYER,
+    /**
+     * BUG-04: opt-in rigid-attachment damping. `null` means no damping (the historical behaviour);
+     * only a root `model`/`sprite` node that declares an `attachment` block compiles one.
+     */
+    val attachment: RigidAttachment? = null
 ) {
     companion object {
         const val ROTATION_FOLLOW_FULL = "full"

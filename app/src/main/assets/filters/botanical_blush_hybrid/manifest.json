@@ -1,0 +1,408 @@
+{
+  "schema": "xfilter/3",
+  "id": "botanical_blush_hybrid",
+  "name": "Botanical Blush Hybrid",
+  "version": "2.0.0",
+  "description": "Three real 3D dusty-pink dahlia blooms, independent cheek and forehead floral decals, and a gentle blush with lightweight texture-aware beauty. Face tracking, not hair tracking.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "runtime@3",
+      "node.faceMesh@1",
+      "material.faceTexture@1",
+      "blend.alpha@1",
+      "node.post@1",
+      "post.bilateral@1",
+      "pixel.recolor@1",
+      "behavior.map@1",
+      "node.model@1",
+      "occluder.faceMesh@1"
+    ],
+    "faces": 1
+  },
+  "assets": [
+    {
+      "id": "cheek_art",
+      "type": "texture",
+      "path": "assets/cheek_art.astc",
+      "bytes": 262160,
+      "sha256": "47e5f81212714b5db027626182ae400747d02439798eecc01b627c411f0d0074"
+    },
+    {
+      "id": "forehead_art",
+      "type": "texture",
+      "path": "assets/forehead_art.astc",
+      "bytes": 262160,
+      "sha256": "31394e97b63e1fda0b54a1135eea08998eca8fae5fbb64586e8d01729bec24e0"
+    },
+    {
+      "id": "dahlia_bloom",
+      "type": "model",
+      "path": "assets/dahlia_3d.glb",
+      "bytes": 245440,
+      "sha256": "23eaecdbc16042c26e6e8f2ebb529b15d797628937cfada661cb72faa9842507"
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "anchors": {
+    "temple_a": {
+      "landmarks": [
+        {
+          "id": 21,
+          "weight": 0.56
+        },
+        {
+          "id": 54,
+          "weight": 0.34
+        },
+        {
+          "id": 103,
+          "weight": 0.1
+        }
+      ]
+    },
+    "temple_b": {
+      "landmarks": [
+        {
+          "id": 251,
+          "weight": 0.57
+        },
+        {
+          "id": 284,
+          "weight": 0.33
+        },
+        {
+          "id": 332,
+          "weight": 0.1
+        }
+      ]
+    },
+    "upper_temple_a": {
+      "landmarks": [
+        {
+          "id": 54,
+          "weight": 0.12
+        },
+        {
+          "id": 103,
+          "weight": 0.76
+        },
+        {
+          "id": 67,
+          "weight": 0.12
+        }
+      ]
+    }
+  },
+  "lighting": {
+    "space": "camera",
+    "ambient": [
+      0.74,
+      0.74,
+      0.74
+    ],
+    "lights": [
+      {
+        "dirToLight": [
+          -0.25,
+          0.68,
+          0.69
+        ],
+        "color": [
+          1.0,
+          0.97,
+          0.96
+        ],
+        "intensity": 0.55
+      },
+      {
+        "dirToLight": [
+          0.3,
+          0.2,
+          0.93
+        ],
+        "color": [
+          1.0,
+          0.96,
+          0.98
+        ],
+        "intensity": 0.16
+      }
+    ]
+  },
+  "params": {
+    "skinSmoothing": {
+      "type": "float",
+      "default": 0.28,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "detailPreserve": {
+      "type": "float",
+      "default": 0.92,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "blushStrength": {
+      "type": "float",
+      "default": 0.19,
+      "min": 0.0,
+      "max": 1.0
+    }
+  },
+  "materials": {
+    "mat_cheek_art": {
+      "template": "faceTexture@1",
+      "params": {
+        "map": "cheek_art",
+        "uvLayout": "mediapipe_canonical_468_v1",
+        "opacity": 1.0
+      },
+      "blend": "alpha",
+      "depthTest": true,
+      "depthWrite": false
+    },
+    "mat_forehead_art": {
+      "template": "faceTexture@1",
+      "params": {
+        "map": "forehead_art",
+        "uvLayout": "mediapipe_canonical_468_v1",
+        "opacity": 1.0
+      },
+      "blend": "alpha",
+      "depthTest": true,
+      "depthWrite": false
+    }
+  },
+  "nodes": [
+    {
+      "id": "face_depth",
+      "type": "occluder",
+      "shape": "faceMesh",
+      "pushBackFW": 0.012,
+      "renderOrder": 0
+    },
+    {
+      "id": "cheek_blush",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:cheeks",
+      "params": {
+        "color": "#EE8EA6",
+        "strength": "$blushStrength",
+        "luminancePreserve": 0.98,
+        "featherPx": 7.0,
+        "intensity": 0.88
+      },
+      "renderOrder": 20,
+      "opacity": 1.0
+    },
+    {
+      "id": "cheek_art",
+      "type": "faceMesh",
+      "material": "mat_cheek_art",
+      "region": "face_oval",
+      "renderOrder": 42,
+      "opacity": 1.0
+    },
+    {
+      "id": "forehead_art",
+      "type": "faceMesh",
+      "material": "mat_forehead_art",
+      "region": "face_oval",
+      "renderOrder": 43,
+      "opacity": 1.0
+    },
+    {
+      "id": "flower_main",
+      "type": "model",
+      "anchor": "temple_a",
+      "asset": "dahlia_bloom",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.055
+        ],
+        "scale": 0.216,
+        "rotationFollow": "full",
+        "rotation": [
+          0.0,
+          0.0,
+          -0.10452846326765347,
+          0.9945218953682733
+        ]
+      },
+      "renderOrder": 60,
+      "opacity": 1.0
+    },
+    {
+      "id": "flower_other",
+      "type": "model",
+      "anchor": "temple_b",
+      "asset": "dahlia_bloom",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.055
+        ],
+        "scale": 0.154,
+        "rotationFollow": "full",
+        "rotation": [
+          0.0,
+          0.0,
+          0.17364817766693033,
+          0.984807753012208
+        ]
+      },
+      "renderOrder": 61,
+      "opacity": 1.0
+    },
+    {
+      "id": "flower_upper",
+      "type": "model",
+      "anchor": "upper_temple_a",
+      "asset": "dahlia_bloom",
+      "transform": {
+        "position": [
+          0.0,
+          0.05,
+          0.028
+        ],
+        "scale": 0.078,
+        "rotationFollow": "full",
+        "rotation": [
+          0.0,
+          0.0,
+          0.0697564737441253,
+          0.9975640502598242
+        ]
+      },
+      "renderOrder": 62,
+      "opacity": 1.0
+    },
+    {
+      "id": "skin_smooth",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": "$skinSmoothing",
+        "radius": 2.0,
+        "edgePreserve": 0.95,
+        "detailPreserve": "$detailPreserve",
+        "intensity": 0.8
+      },
+      "renderOrder": 100,
+      "opacity": 1.0
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "fade_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0.0,
+        1.0
+      ],
+      "outputRange": [
+        0.0,
+        1.0
+      ],
+      "writes": [
+        {
+          "path": "cheek_blush.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "cheek_art.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "forehead_art.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "flower_main.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "flower_other.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "flower_upper.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_smooth.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "lifecycle": {
+    "faceLost": {
+      "holdMs": 180,
+      "fadeMs": 180,
+      "fadeCurve": "ease_out",
+      "afterFade": "hide"
+    },
+    "reacquire": {
+      "cancelFade": true,
+      "easeInMs": 90,
+      "preserveState": true,
+      "replayStartOn": "face_found"
+    }
+  },
+  "tiers": {
+    "A": {
+      "textureMaxSize": 512,
+      "passScaleOverrides": {
+        "skin_smooth": 0.5
+      }
+    },
+    "B": {
+      "textureMaxSize": 512,
+      "passScaleOverrides": {
+        "skin_smooth": 0.5
+      },
+      "paramOverrides": {
+        "post:skin_smooth.amount": 0.23,
+        "post:skin_smooth.radius": 1.7
+      }
+    },
+    "C": {
+      "textureMaxSize": 256,
+      "passScaleOverrides": {
+        "skin_smooth": 0.25
+      },
+      "paramOverrides": {
+        "post:skin_smooth.amount": 0.16,
+        "post:skin_smooth.radius": 1.5
+      }
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "timeSec": 0.5,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 8,
+    "maxBehaviors": 2,
+    "maxPackageBytes": 2097152,
+    "maxTextureDim": 512,
+    "maxTriangles": 4000
+  }
+}

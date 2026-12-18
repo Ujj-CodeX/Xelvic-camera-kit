@@ -514,6 +514,9 @@ class StillPipeline(
             hiddenNodes = hiddenNodes
         )
 
+        // BUG-04: preview/capture parity — a still capture evaluates the settled pose, never the
+        // live attachment's damped (lagging) filter state.
+        evaluator.resetAttachmentDamping()
         evaluator.evaluate(effect, freshFaceState, effect.propertySlots)
         return photoReport
     }
