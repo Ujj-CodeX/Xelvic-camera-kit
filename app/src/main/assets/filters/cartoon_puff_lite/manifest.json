@@ -1,0 +1,138 @@
+{
+  "schema": "xfilter/3",
+  "id": "cartoon_puff_lite",
+  "name": "Cartoon Puff Lite",
+  "version": "1.0.0",
+  "description": "Current-runtime approximation: large expressive eyes, small nose, compact chin, light smoothing. No advanced mouth/cheek deformation.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "faces": 1,
+    "features": [
+      "runtime@3",
+      "node.post@1",
+      "post.warp@1",
+      "post.bilateral@1",
+      "behavior.map@1"
+    ]
+  },
+  "assets": [
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "path": "preview.jpg",
+      "sha256": "26b453455a41e1e491d99da2f92f369b6e92bc4e23ceebe88c671dd7e3a19b5a",
+      "bytes": 40545
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "nodes": [
+    {
+      "id": "soft_skin",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": 0.2,
+        "radius": 1.6,
+        "edgePreserve": 0.94,
+        "detailPreserve": 0.84,
+        "intensity": 0.65
+      },
+      "opacity": 1.0,
+      "renderOrder": 10
+    },
+    {
+      "id": "main_shape",
+      "type": "post",
+      "effect": "warp",
+      "params": {
+        "jawSlim": 0,
+        "eyeEnlarge": 1.0,
+        "noseSlim": 0.9,
+        "chinVLine": 0.9,
+        "radiusFW": 0.45,
+        "intensity": 1.0
+      },
+      "opacity": 1.0,
+      "renderOrder": 20
+    },
+    {
+      "id": "eye_boost",
+      "type": "post",
+      "effect": "warp",
+      "params": {
+        "jawSlim": 0,
+        "eyeEnlarge": 0.87,
+        "noseSlim": 0,
+        "chinVLine": 0,
+        "radiusFW": 0.42,
+        "intensity": 1.0
+      },
+      "opacity": 1.0,
+      "renderOrder": 30
+    }
+  ],
+  "tiers": {
+    "A": {},
+    "B": {
+      "passScaleOverrides": {
+        "soft_skin": 0.5
+      }
+    },
+    "C": {
+      "hideNodes": [
+        "soft_skin",
+        "eye_boost"
+      ]
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "clips": "settle",
+    "triggers": "disarmed",
+    "timeSec": 0.0,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 3,
+    "maxBehaviors": 1,
+    "maxPackageBytes": 65536
+  },
+  "behaviors": [
+    {
+      "id": "fade_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0,
+        1
+      ],
+      "outputRange": [
+        0,
+        1
+      ],
+      "writes": [
+        {
+          "path": "soft_skin.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "main_shape.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "eye_boost.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ]
+}

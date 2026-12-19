@@ -74,6 +74,26 @@ class CameraSession @JvmOverloads constructor(
     val sessionCadenceThrottledCount: Int
         get() = sessionCadenceThrottledCounter.get()
 
+    // BUG-09: bind/lens-scoped tracking generation. Every camera bind or lens/config switch
+    // advances this generation; frames, capture metadata and asynchronous inference snapshots from
+    // an older generation are rejected and can never repopulate tracking state.
+    private val trackingStateLock = Any()
+    private val trackingGeneration = AtomicLong(0L)
+
+    /** Current bind-scoped tracking generation (monotonic). */
+    val currentTrackingGeneration: Long
+        get() = trackingGeneration.get()
+
+    /** Number of complete per-camera tracking resets performed (telemetry/tests). */
+    @Volatile
+    var trackingResetCount: Long = 0L
+        private set
+
+    /** Number of asynchronous results dropped because they belonged to an older generation. */
+    @Volatile
+    var staleResultDroppedCount: Long = 0L
+        private set
+
     @Volatile
     var isDebugBlendshapesEnabled: Boolean = true
         private set
@@ -189,12 +209,20 @@ class CameraSession @JvmOverloads constructor(
      * one inference frame together.
      */
     private fun processSnapshots(snapshots: List<FaceGeometrySnapshot>) {
+        synchronized(trackingStateLock) {
             if (isPaused) {
                 // Drop any in-flight inference result that arrives while paused
                 droppedWhilePausedCount++
                 return
             }
             if (snapshots.isEmpty()) return
+            val currentGen = trackingGeneration.get()
+            if (snapshots.any { it.cameraGeneration != currentGen }) {
+                // BUG-09: an old-generation inference callback arrived after a camera switch/rebind.
+                // Reject it so it cannot repopulate FaceState, lifecycle, blendshapes or prediction.
+                staleResultDroppedCount++
+                return
+            }
             val primarySnapshot = snapshots.firstOrNull { it.faceIndex == 0 } ?: snapshots.first()
             val count = trackerFrameCount.incrementAndGet()
             val nowNs = FrameClock.elapsedRealtimeNs()
@@ -226,6 +254,7 @@ class CameraSession @JvmOverloads constructor(
                 }
                 multiFaceSignalChain.processSnapshots(processed, nowNs)
             }
+        }
     }
 
     private fun prepareForPipeline(snapshot: FaceGeometrySnapshot): FaceGeometrySnapshot {
@@ -414,8 +443,11 @@ class CameraSession @JvmOverloads constructor(
         formatLabel: String = latencyProbe.analysisFormatLabel,
         resolutionModeLabel: String = latencyProbe.resolutionModeLabel
     ) {
-        lastSubmittedTimestampNs.set(0L)
-        lastRawSensorTimestampNs.set(0L)
+        // BUG-09: a CameraX rebind invalidates all in-flight work from the previous bind and
+        // starts a clean per-camera tracking state.
+        synchronized(trackingStateLock) {
+            resetTrackingStateLocked(isFrontCamera, "analysisRebind")
+        }
         clockOffsetCalibrator.reset()
         latencyProbe.analysisFormatLabel = formatLabel
         latencyProbe.resolutionModeLabel = resolutionModeLabel
@@ -498,17 +530,23 @@ class CameraSession @JvmOverloads constructor(
         scalerCropLeft: Int = scalerCropRegion?.left ?: 0,
         scalerCropTop: Int = scalerCropRegion?.top ?: 0,
         scalerCropWidth: Int = scalerCropRegion?.let { (it.right - it.left).takeIf { w -> w > 0 } ?: it.width() } ?: 0,
-        scalerCropHeight: Int = scalerCropRegion?.let { (it.bottom - it.top).takeIf { h -> h > 0 } ?: it.height() } ?: 0
+        scalerCropHeight: Int = scalerCropRegion?.let { (it.bottom - it.top).takeIf { h -> h > 0 } ?: it.height() } ?: 0,
+        cameraGeneration: Long = -1L
     ) {
-        if (focalLengthMm != null && focalLengthMm.isFinite() && focalLengthMm > 0f) {
-            lastCaptureFocalLengthMm = focalLengthMm
-        }
-        if (scalerCropWidth > 0 && scalerCropHeight > 0) {
-            lastScalerCropRegion = (scalerCropRegion ?: Rect()).apply {
-                left = scalerCropLeft
-                top = scalerCropTop
-                right = scalerCropLeft + scalerCropWidth
-                bottom = scalerCropTop + scalerCropHeight
+        // BUG-09: reject capture metadata from an old camera bind/lens.
+        if (cameraGeneration >= 0L && cameraGeneration != trackingGeneration.get()) return
+        synchronized(trackingStateLock) {
+            if (cameraGeneration >= 0L && cameraGeneration != trackingGeneration.get()) return
+            if (focalLengthMm != null && focalLengthMm.isFinite() && focalLengthMm > 0f) {
+                lastCaptureFocalLengthMm = focalLengthMm
+            }
+            if (scalerCropWidth > 0 && scalerCropHeight > 0) {
+                lastScalerCropRegion = (scalerCropRegion ?: Rect()).apply {
+                    left = scalerCropLeft
+                    top = scalerCropTop
+                    right = scalerCropLeft + scalerCropWidth
+                    bottom = scalerCropTop + scalerCropHeight
+                }
             }
         }
     }
@@ -823,20 +861,68 @@ class CameraSession @JvmOverloads constructor(
         displayRotationDegrees = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
     }
 
+    /**
+     * BUG-09: complete, thread-safe per-camera tracking reset. Clears the published FaceState
+     * (to `FaceState.EMPTY`), lifecycle, pose/blendshape/face-width filters, held blendshapes,
+     * prediction/velocity history, region-rigidity gate history, intrinsics, capture metadata,
+     * projection parameters and bind generation. Caller must hold [trackingStateLock].
+     */
+    private fun resetTrackingStateLocked(isFront: Boolean, reason: String, newGeneration: Long = -1L) {
+        val prevGen = trackingGeneration.get()
+        val nextGen = if (newGeneration >= 0L) maxOf(newGeneration, prevGen + 1L) else prevGen + 1L
+        trackingGeneration.set(nextGen)
+        trackingResetCount++
+        multiFaceSignalChain.reset()
+        heldBlendshapesByFace.clear()
+        lastHeldBlendshapes = emptyMap()
+        lastSubmittedTimestampNs.set(0L)
+        lastRawSensorTimestampNs.set(0L)
+        lastCaptureFocalLengthMm = 0f
+        lastScalerCropRegion = null
+        lastProjectionParams = ProjectionParams.DEFAULT
+        activeIntrinsics = queryCameraIntrinsicsFromContext(governor.appContext, isFront)
+        clockOffsetCalibrator.configureSource(queryTimestampSourceFromContext(governor.appContext, isFront))
+        trackerFrameCount.set(0)
+        lastRateWindowNs.set(FrameClock.elapsedRealtimeNs())
+        measuredTrackerRateHz = 30.0f
+    }
+
+    /**
+     * BUG-09: called by CameraController at the start of every CameraX bind with its bind-scoped
+     * generation and authoritative lens/display rotation. A changed generation, lens or rotation
+     * performs the complete per-camera tracking reset in one synchronized transition.
+     */
+    fun beginCameraBind(
+        generation: Long,
+        isFront: Boolean,
+        rotationDegrees: Int = displayRotationDegrees,
+        reason: String = "bind"
+    ) {
+        val normalizedRotation = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
+        synchronized(trackingStateLock) {
+            val changed = generation != trackingGeneration.get() ||
+                isFront != this.isFrontCamera ||
+                normalizedRotation != this.displayRotationDegrees
+            this.isFrontCamera = isFront
+            this.displayRotationDegrees = normalizedRotation
+            if (changed) {
+                resetTrackingStateLocked(isFront, "cameraBind:$reason", newGeneration = generation)
+            }
+        }
+    }
+
     fun onCameraLensChanged(isFront: Boolean, rotationDegrees: Int = displayRotationDegrees) {
-        val changed = (this.isFrontCamera != isFront)
-        this.isFrontCamera = isFront
-        this.displayRotationDegrees = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
+        val normalizedRotation = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
+        val changed: Boolean
+        synchronized(trackingStateLock) {
+            changed = (this.isFrontCamera != isFront) || (this.displayRotationDegrees != normalizedRotation)
+            this.isFrontCamera = isFront
+            this.displayRotationDegrees = normalizedRotation
+            if (changed) {
+                resetTrackingStateLocked(isFront, "lensSwitch")
+            }
+        }
         if (changed) {
-            // Reset transient pose filter, velocity history, clock offset calibration, and cached intrinsics on lens switch
-            multiFaceSignalChain.resetPoseFilters()
-            lastSubmittedTimestampNs.set(0L)
-            lastRawSensorTimestampNs.set(0L)
-            lastCaptureFocalLengthMm = 0f
-            lastScalerCropRegion = null
-            activeIntrinsics = queryCameraIntrinsicsFromContext(governor.appContext, isFront)
-            val source = queryTimestampSourceFromContext(governor.appContext, isFront)
-            clockOffsetCalibrator.configureSource(source)
             triggerWarmup(
                 isGpuDelegateSwitch = false,
                 reason = "lensSwitch"
@@ -859,7 +945,8 @@ class CameraSession @JvmOverloads constructor(
         imageToViewTransform: FloatArray? = null,
         sensorTimestampNs: Long = -1L,
         arrivalElapsedRealtimeNs: Long = FrameClock.elapsedRealtimeNs(),
-        projectionParamsOverride: ProjectionParams? = null
+        projectionParamsOverride: ProjectionParams? = null,
+        cameraGeneration: Long = -1L
     ): Boolean {
         var handedToProvider = false
         try {
@@ -871,10 +958,15 @@ class CameraSession @JvmOverloads constructor(
             if (isEmergencySuspended) {
                 return false
             }
+            val frameGeneration = if (cameraGeneration >= 0L) cameraGeneration else trackingGeneration.get()
+            if (frameGeneration != trackingGeneration.get()) {
+                // BUG-09: stale analysis frame from an older camera bind/lens — drop and close once.
+                return false
+            }
             ensureProviderStartedOnResume()
-            this.isFrontCamera = isFrontCamera
+            // BUG-09: display rotation is authoritative session configuration; never overwrite it
+            // with the per-frame sensor/image rotation supplied by ImageProxy.
             val normalizedRotation = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
-            this.displayRotationDegrees = normalizedRotation
 
             // Record camera frame arrival in LatencyProbe before cadence throttling
             latencyProbe.recordCameraFrame(arrivalElapsedRealtimeNs)
@@ -976,7 +1068,8 @@ class CameraSession @JvmOverloads constructor(
                 imageToViewTransform = imageToViewTransform,
                 sensorTimestampNs = rawSensorTs,
                 submittedAtNs = arrivalElapsedRealtimeNs,
-                projectionParams = projParams
+                projectionParams = projParams,
+                cameraGeneration = frameGeneration
             )
             handedToProvider = true
             provider.submit(frame)

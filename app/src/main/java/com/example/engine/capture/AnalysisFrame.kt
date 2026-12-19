@@ -28,7 +28,12 @@ data class AnalysisFrame @JvmOverloads constructor(
     val sensorTimestampNs: Long = timestampNs,
     val submittedAtNs: Long = timestampNs,
     val projectionParams: ProjectionParams = ProjectionParams.DEFAULT,
-    val frameNumber: Long = timestampNs
+    val frameNumber: Long = timestampNs,
+    /**
+     * BUG-09: bind-scoped generation at frame submission. Results derived from a frame submitted
+     * under an older camera bind/lens are rejected instead of repopulating tracking state.
+     */
+    val cameraGeneration: Long = 0L
 )
 
 /**

@@ -1,0 +1,185 @@
+{
+  "schema": "xfilter/3",
+  "id": "baby_face_playful",
+  "name": "Baby Face — Playful",
+  "version": "1.0.0",
+  "description": "Original playful face illusion: large eyes, compact chin, gentle jaw and nose shaping, rosy cheeks and skin softening. Landmark-driven lightweight filter, no age inference or generated face replacement.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "faces": 1,
+    "features": [
+      "runtime@3",
+      "node.post@1",
+      "post.warp@1",
+      "post.bilateral@1",
+      "pixel.recolor@1",
+      "behavior.map@1"
+    ]
+  },
+  "assets": [
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "path": "preview.jpg",
+      "sha256": "df281ab98082de74d97d9d597a940707df5e0f1111f53e49c1b0a85aebb69f3e",
+      "bytes": 14820
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "params": {
+    "bigEyes": {
+      "type": "float",
+      "default": 0.96,
+      "min": 0,
+      "max": 1
+    },
+    "smallNose": {
+      "type": "float",
+      "default": 0.68,
+      "min": 0,
+      "max": 1
+    },
+    "smallChin": {
+      "type": "float",
+      "default": 0.78,
+      "min": -1,
+      "max": 1
+    },
+    "softJaw": {
+      "type": "float",
+      "default": 0.36,
+      "min": 0,
+      "max": 1
+    },
+    "babySkin": {
+      "type": "float",
+      "default": 0.64,
+      "min": 0,
+      "max": 1
+    },
+    "skinDetail": {
+      "type": "float",
+      "default": 0.73,
+      "min": 0,
+      "max": 1
+    },
+    "rosyCheeks": {
+      "type": "float",
+      "default": 0.19,
+      "min": 0,
+      "max": 0.7
+    }
+  },
+  "nodes": [
+    {
+      "id": "rosy_cheeks",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:cheeks",
+      "params": {
+        "color": "#E99BA1",
+        "strength": "$rosyCheeks",
+        "luminancePreserve": 0.97,
+        "featherPx": 7,
+        "intensity": 0.83
+      },
+      "opacity": 1.0,
+      "renderOrder": 20
+    },
+    {
+      "id": "baby_skin",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": "$babySkin",
+        "radius": 2.6,
+        "edgePreserve": 0.91,
+        "detailPreserve": "$skinDetail",
+        "intensity": 0.9
+      },
+      "opacity": 1.0,
+      "renderOrder": 100
+    },
+    {
+      "id": "baby_morph",
+      "type": "post",
+      "effect": "warp",
+      "params": {
+        "jawSlim": "$softJaw",
+        "eyeEnlarge": "$bigEyes",
+        "noseSlim": "$smallNose",
+        "chinVLine": "$smallChin",
+        "radiusFW": 0.45,
+        "intensity": 1.0
+      },
+      "opacity": 1.0,
+      "renderOrder": 110
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "fade_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0,
+        1
+      ],
+      "outputRange": [
+        0,
+        1
+      ],
+      "writes": [
+        {
+          "path": "rosy_cheeks.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "baby_skin.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "baby_morph.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "tiers": {
+    "A": {},
+    "B": {
+      "passScaleOverrides": {
+        "baby_skin": 0.5
+      },
+      "paramOverrides": {
+        "post:baby_skin.radius": 2.0
+      }
+    },
+    "C": {
+      "hideNodes": [
+        "baby_skin"
+      ]
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "clips": "settle",
+    "triggers": "disarmed",
+    "timeSec": 0.0,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 3,
+    "maxBehaviors": 1,
+    "maxPackageBytes": 65536
+  }
+}

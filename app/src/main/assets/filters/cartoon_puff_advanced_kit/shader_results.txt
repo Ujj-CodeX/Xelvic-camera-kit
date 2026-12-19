@@ -1,0 +1,20 @@
+Actual FS_POST: GLES3 compile and link PASS
+UV parity roll=0 mirror=False strength=0.0: max error 0.00195
+UV parity roll=0 mirror=False strength=0.55: max error 0.00354
+UV parity roll=0 mirror=False strength=1.0: max error 0.00360
+UV parity roll=0 mirror=True strength=0.0: max error 0.00195
+UV parity roll=0 mirror=True strength=0.55: max error 0.00355
+UV parity roll=0 mirror=True strength=1.0: max error 0.00362
+UV parity roll=40 mirror=False strength=0.0: max error 0.00195
+UV parity roll=40 mirror=False strength=0.55: max error 0.00351
+UV parity roll=40 mirror=False strength=1.0: max error 0.00352
+UV parity roll=40 mirror=True strength=0.0: max error 0.00195
+UV parity roll=40 mirror=True strength=0.55: max error 0.00353
+UV parity roll=40 mirror=True strength=1.0: max error 0.00350
+UV parity roll=90 mirror=False strength=0.0: max error 0.00195
+UV parity roll=90 mirror=False strength=0.55: max error 0.00363
+UV parity roll=90 mirror=False strength=1.0: max error 0.00373
+UV parity roll=90 mirror=True strength=0.0: max error 0.00195
+UV parity roll=90 mirror=True strength=0.55: max error 0.00360
+UV parity roll=90 mirror=True strength=1.0: max error 0.00371
+18/18 GPU/reference UV ramp checks PASS (Mesa software GLES; not Android).

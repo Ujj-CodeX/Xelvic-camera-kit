@@ -615,6 +615,16 @@ fun CameraScreen(
                     }
                 }
                 glSurfaceView = glView
+                // BUG-09: authoritative camera configuration (lens + display rotation + bind
+                // generation) comes from CameraController, never from a stale FaceState.
+                cameraController.onCameraConfigChanged = { front, rotation, generation ->
+                    glView.onCameraConfigChanged(front, rotation, generation)
+                }
+                glView.onCameraConfigChanged(
+                    cameraController.isFrontCamera.value,
+                    cameraController.cameraSession.displayRotationDegrees,
+                    cameraController.activeBindGeneration
+                )
                 container.addView(glView)
                 container.addView(diagnosticView)
 
@@ -745,10 +755,6 @@ fun CameraScreen(
                         onClick = {
                             previewViewRef?.let {
                                 cameraController.toggleCamera(it)
-                                glSurfaceView?.onCameraConfigChanged(
-                                    isFrontCamera = cameraController.isFrontCamera.value,
-                                    rotationDegrees = cameraController.cameraSession.displayRotationDegrees
-                                )
                             }
                         },
                         modifier = Modifier

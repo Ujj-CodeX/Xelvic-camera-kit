@@ -627,7 +627,8 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         next.activeEffect = activeEffect
         next.onCameraConfigChanged(
             isFrontCamera = compositionSurface.isFrontCamera,
-            rotationDegrees = compositionSurface.displayRotationDegrees
+            rotationDegrees = compositionSurface.displayRotationDegrees,
+            cameraGeneration = compositionSurface.cameraGeneration
         )
         if (prevReady && !next.isSurfaceReady) {
             next.onSurfaceChanged(viewportWidth, viewportHeight, compositionSurface.displayRotationDegrees)
@@ -658,9 +659,13 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     /**
      * Updates camera orientation and lens configuration and re-derives transforms through FacePoseAdapter.
      */
-    fun onCameraConfigChanged(isFrontCamera: Boolean, rotationDegrees: Int) {
-        transparentOverlaySurface.onCameraConfigChanged(isFrontCamera, rotationDegrees)
-        singleSceneSurface.onCameraConfigChanged(isFrontCamera, rotationDegrees)
+    fun onCameraConfigChanged(
+        isFrontCamera: Boolean,
+        rotationDegrees: Int,
+        cameraGeneration: Long = -1L
+    ) {
+        transparentOverlaySurface.onCameraConfigChanged(isFrontCamera, rotationDegrees, cameraGeneration)
+        singleSceneSurface.onCameraConfigChanged(isFrontCamera, rotationDegrees, cameraGeneration)
     }
 
     @Volatile

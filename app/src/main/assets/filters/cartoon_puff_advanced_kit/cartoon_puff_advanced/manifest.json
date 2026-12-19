@@ -1,0 +1,97 @@
+{
+  "schema": "xfilter/3",
+  "id": "cartoon_puff_advanced",
+  "name": "Cartoon Puff",
+  "version": "1.0.0",
+  "description": "Original exaggerated expression-led cartoon face with large round eyes, a wide grin and soft cheeks. Requires advanced warp engine.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "faces": 1,
+    "features": [
+      "runtime@3",
+      "node.post@1",
+      "post.warp@1",
+      "post.bilateral@1",
+      "post.warp@2"
+    ]
+  },
+  "assets": [
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "path": "preview.jpg",
+      "sha256": "26b453455a41e1e491d99da2f92f369b6e92bc4e23ceebe88c671dd7e3a19b5a",
+      "bytes": 40545
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "nodes": [
+    {
+      "id": "soft_skin",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": 0.2,
+        "radius": 1.6,
+        "edgePreserve": 0.94,
+        "detailPreserve": 0.84,
+        "intensity": 0.65
+      },
+      "opacity": 1.0,
+      "renderOrder": 10
+    },
+    {
+      "id": "cartoon_shape",
+      "type": "post",
+      "effect": "warp",
+      "params": {
+        "cartoonStrength": 1.0,
+        "eyeScaleX": 2.15,
+        "eyeScaleY": 2.4,
+        "noseScaleX": 0.66,
+        "noseScaleY": 0.74,
+        "mouthScaleX": 1.85,
+        "lipScaleY": 1.45,
+        "cheekScale": 1.4,
+        "lowerFaceScale": 0.78,
+        "intensity": 1.0
+      },
+      "opacity": 1.0,
+      "renderOrder": 20
+    }
+  ],
+  "tiers": {
+    "A": {},
+    "B": {
+      "passScaleOverrides": {
+        "soft_skin": 0.5
+      }
+    },
+    "C": {
+      "hideNodes": [
+        "soft_skin"
+      ]
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "clips": "settle",
+    "triggers": "disarmed",
+    "timeSec": 0.0,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 2,
+    "maxBehaviors": 1,
+    "maxPackageBytes": 65536
+  }
+}

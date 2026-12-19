@@ -3458,6 +3458,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
             }
             val isFront = frame?.isFrontCamera ?: true
             val rot = frame?.rotationDegrees ?: 0
+            val cameraGeneration = frame?.cameraGeneration ?: 0L
             val rawProjParams = frame?.projectionParams ?: ProjectionParams.DEFAULT
             val projParams = if (rawProjParams === ProjectionParams.DEFAULT && mpImage.width > 0 && mpImage.height > 0) {
                 rawProjParams.copy(cropAspectRatio = mpImage.width.toFloat() / mpImage.height.toFloat())
@@ -3506,7 +3507,8 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                     sourceHeight = srcH,
                     cropWidth = crpW,
                     cropHeight = crpH,
-                    conversionModeLabel = convModeLabel
+                    conversionModeLabel = convModeLabel,
+                    cameraGeneration = cameraGeneration
                 )
                 publishSnapshots(listOf(snapshot))
                 return
@@ -3670,7 +3672,8 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                         } else {
                             null
                         },
-                        faceIndex = faceIndex
+                        faceIndex = faceIndex,
+                        cameraGeneration = cameraGeneration
                     )
                 )
             }
@@ -3685,7 +3688,8 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                         imageHeight = mpImage.height,
                         isFrontCamera = isFront,
                         rotationDegrees = rot,
-                        faceIndex = 0
+                        faceIndex = 0,
+                        cameraGeneration = cameraGeneration
                     )
                 )
             }

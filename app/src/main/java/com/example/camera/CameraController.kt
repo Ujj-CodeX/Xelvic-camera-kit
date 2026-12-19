@@ -10,6 +10,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.util.Log
 import android.util.Size
+import android.view.Surface
 import android.view.View
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -177,6 +178,15 @@ class CameraController(
             return exact16By9 + otherCapped + remaining
         }
 
+        /** Maps normalized display rotation degrees to the CameraX `Surface.ROTATION_*` constant. */
+        fun displayRotationToSurfaceRotation(rotationDegrees: Int): Int =
+            when (FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)) {
+                90 -> Surface.ROTATION_90
+                180 -> Surface.ROTATION_180
+                270 -> Surface.ROTATION_270
+                else -> Surface.ROTATION_0
+            }
+
         private fun buildPhotoResolutionSelector(): ResolutionSelector {
             return ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
@@ -210,6 +220,26 @@ class CameraController(
     }
 
     private var cameraBindCount: Int = 0
+
+    /**
+     * BUG-09: bind-scoped generation incremented at the start of every CameraX bind. Captured by
+     * the analyzer, capture-metadata callback, SurfaceRequest callbacks and still-capture path so
+     * work from an older camera/lens cannot mutate newer state.
+     */
+    @Volatile
+    private var bindGeneration: Long = 0L
+
+    /** Current bind generation (telemetry / regression tests). */
+    val activeBindGeneration: Long
+        get() = bindGeneration
+
+    /**
+     * Authoritative active-camera configuration callback: (isFrontCamera, displayRotationDegrees,
+     * bindGeneration). Wired by the UI to the GL surface so composition mirroring/attachment
+     * suppression never depends on a FaceState from the previous camera.
+     */
+    @Volatile
+    var onCameraConfigChanged: ((Boolean, Int, Long) -> Unit)? = null
 
     private val analysisExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "CameraAnalysisExecutor").apply { isDaemon = true }
@@ -414,8 +444,29 @@ class CameraController(
     }
 
     fun onDisplayRotationChanged(rotationDegrees: Int) {
-        cameraSession.onDisplayRotationChanged(rotationDegrees)
+        val normalized = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
+        cameraSession.onDisplayRotationChanged(normalized)
+        // BUG-09: keep Preview, ImageAnalysis and ImageCapture target rotation synchronized with
+        // the display rotation; display rotation stays distinct from per-frame sensor/image rotation.
+        applyTargetRotationToUseCases(normalized)
         refreshCachedPreviewOutputTransformOnMainThread(boundPreviewView)
+        onCameraConfigChanged?.invoke(_isFrontCamera.value, normalized, bindGeneration)
+    }
+
+    private fun applyTargetRotationToUseCases(rotationDegrees: Int) {
+        val surfaceRotation = displayRotationToSurfaceRotation(rotationDegrees)
+        try {
+            preview?.setTargetRotation(surfaceRotation)
+        } catch (_: Throwable) {
+        }
+        try {
+            imageAnalysis?.setTargetRotation(surfaceRotation)
+        } catch (_: Throwable) {
+        }
+        try {
+            imageCapture?.setTargetRotation(surfaceRotation)
+        } catch (_: Throwable) {
+        }
     }
 
     @OptIn(TransformExperimental::class)
@@ -431,7 +482,8 @@ class CameraController(
                 viewportHeight = cachedPreviewHeight
             )
         )
-        cameraSession.onCameraLensChanged(nextFront)
+        // bindCamera advances the bind generation and performs the session's complete per-camera
+        // tracking reset in beginCameraBind (no separate lens-change reset/generation bump).
         bindCamera(previewView, CameraBindReason.USER_LENS_SWITCH)
     }
 
@@ -536,7 +588,7 @@ class CameraController(
         cameraInputSurface.updateOptions(
             cameraInputSurface.options.copy(
                 cropCenter = true,
-                mirrorH = _isFrontCamera.value,
+                mirrorH = cameraSession.isFrontCamera,
                 viewportWidth = cachedPreviewWidth,
                 viewportHeight = cachedPreviewHeight
             )
@@ -686,10 +738,18 @@ class CameraController(
     private fun bindCamera(previewView: PreviewView, reason: CameraBindReason) {
         val provider = cameraProvider ?: return
         cameraBindCount++
+        // BUG-09: bind-scoped generation. Everything created by this bind captures the generation
+        // and authoritative lens/display rotation; old callbacks are rejected against it.
+        val generation = ++bindGeneration
+        val isFront = _isFrontCamera.value
+        val displayRotation = cameraSession.displayRotationDegrees
+        val surfaceRotation = displayRotationToSurfaceRotation(displayRotation)
+        cameraSession.beginCameraBind(generation, isFront, displayRotation, reason.name)
         Log.i(
             TAG,
-            "Camera bind #$cameraBindCount reason=${reason.name} path=$pathMode " +
-                "front=${_isFrontCamera.value} inputAttach=${cameraInputSurface.telemetrySurfaceAttachCount} " +
+            "Camera bind #$cameraBindCount gen=$generation reason=${reason.name} path=$pathMode " +
+                "front=$isFront displayRotation=$displayRotation " +
+                "inputAttach=${cameraInputSurface.telemetrySurfaceAttachCount} " +
                 "inputDetach=${cameraInputSurface.telemetrySurfaceDetachCount} " +
                 "updateTexImage=${cameraInputSurface.telemetryUpdateTexImageCount} " +
                 "frames=${cameraInputSurface.frameRing.recordedFrameCount}"
@@ -703,7 +763,6 @@ class CameraController(
         }
         refreshCachedPreviewOutputTransformOnMainThread(previewView)
 
-        val isFront = _isFrontCamera.value
         val lensFacing = if (isFront) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
         val cameraSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
 
@@ -728,6 +787,7 @@ class CameraController(
 
         val builtPreview = Preview.Builder()
             .setTargetAspectRatio(AspectRatio.RATIO_16_9)
+            .setTargetRotation(surfaceRotation)
             .build().also {
                 previewView.visibility = View.VISIBLE
                 if (pathMode == CompositionMode.SINGLE_SCENE_GL) {
@@ -742,6 +802,7 @@ class CameraController(
         val builtCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setResolutionSelector(buildPhotoResolutionSelector())
+            .setTargetRotation(surfaceRotation)
             .build()
         imageCapture = builtCapture
 
@@ -754,6 +815,7 @@ class CameraController(
         val analysisBuilder = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(outputFormat)
+            .setTargetRotation(surfaceRotation)
 
         if (analysisResolutionMode == AnalysisResolutionMode.SMALL) {
             // Keep the exact same 16:9 aspect ratio as LEGACY & Preview, selecting smallest 16:9 >= 320x180
@@ -772,9 +834,16 @@ class CameraController(
                         request: CaptureRequest,
                         result: TotalCaptureResult
                     ) {
+                        // BUG-09: metadata from an old camera bind/lens must never overwrite the
+                        // active camera's intrinsics/crop state.
+                        if (generation != bindGeneration) return
                         val focalLen = result.get(CaptureResult.LENS_FOCAL_LENGTH)
                         val cropRegion = result.get(CaptureResult.SCALER_CROP_REGION)
-                        cameraSession.recordCaptureResultMetadata(focalLen, cropRegion)
+                        cameraSession.recordCaptureResultMetadata(
+                            focalLengthMm = focalLen,
+                            scalerCropRegion = cropRegion,
+                            cameraGeneration = generation
+                        )
                     }
                 }
             )
@@ -786,9 +855,13 @@ class CameraController(
             analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                 var submittedToSession = false
                 try {
+                    // BUG-09: reject frames from a superseded bind/lens before touching state;
+                    // the finally block closes the proxy exactly once.
+                    if (generation != bindGeneration) return@setAnalyzer
                     val arrivalNs = FrameClock.elapsedRealtimeNs()
                     val rot = imageProxy.imageInfo.rotationDegrees
-                    val frameIsFront = _isFrontCamera.value
+                    // Bind-scoped frozen lens state; never read mutable _isFrontCamera here.
+                    val frameIsFront = isFront
 
                     val cropRect = try {
                         imageProxy.cropRect
@@ -844,7 +917,8 @@ class CameraController(
                         rotationDegrees = rot,
                         isFrontCamera = frameIsFront,
                         imageToViewTransform = reusableImageToViewFloats,
-                        arrivalElapsedRealtimeNs = arrivalNs
+                        arrivalElapsedRealtimeNs = arrivalNs,
+                        cameraGeneration = generation
                     )
                 } finally {
                     if (!submittedToSession) {
@@ -895,6 +969,10 @@ class CameraController(
                 TAG,
                 "Camera bound (front=$isFront, resMode=$analysisResolutionMode, format=${cameraSession.latencyProbe.analysisFormatLabel}, delegate=${cameraSession.latencyProbe.delegateLabel})"
             )
+            // Publish the authoritative active-camera configuration (lens + display rotation +
+            // bind generation) to composition surfaces so background mirroring never follows a
+            // stale FaceState from the previous camera.
+            onCameraConfigChanged?.invoke(isFront, displayRotation, generation)
             mainHandler.postDelayed({
                 Log.i(
                     TAG,
@@ -920,6 +998,10 @@ class CameraController(
         glOverlayBitmap: Bitmap? = null,
         targetAspectRatio: Float? = 9f / 16f
     ): StillPipeline.PhotoResult? = withContext(photoWorkerDispatcher) {
+        // BUG-09: freeze the camera configuration at capture submission. The callback must never
+        // read mutable lens/generation state that may have changed while the capture was in flight.
+        val captureGeneration = bindGeneration
+        val captureIsFront = _isFrontCamera.value
         val capture = imageCapture
         if (capture != null) {
             val capturedResult = kotlinx.coroutines.suspendCancellableCoroutine<StillPipeline.PhotoResult?> { continuation ->
@@ -928,12 +1010,18 @@ class CameraController(
                     object : ImageCapture.OnImageCapturedCallback() {
                         override fun onCaptureSuccess(image: ImageProxy) {
                             try {
+                                if (captureGeneration != bindGeneration) {
+                                    // Stale capture from a superseded camera bind: reject without
+                                    // substituting preview pose.
+                                    continuation.resume(null) {}
+                                    return
+                                }
                                 val rawBitmap = imageProxyToRawBitmap(image)
                                 val rotation = image.imageInfo.rotationDegrees
                                 val photoResult = stillPipeline.processStillPhoto(
                                     rawCaptureBitmap = rawBitmap,
                                     effect = activeEffect,
-                                    isFrontCamera = _isFrontCamera.value,
+                                    isFrontCamera = captureIsFront,
                                     rotationDegrees = rotation,
                                     targetAspectRatio = targetAspectRatio,
                                     sourceAlreadyMirrored = false,
@@ -962,17 +1050,19 @@ class CameraController(
             if (capturedResult != null) {
                 return@withContext capturedResult
             }
+            if (captureGeneration != bindGeneration) return@withContext null
         }
 
         if (previewBitmap != null) {
+            if (captureGeneration != bindGeneration) return@withContext null
             return@withContext try {
                 stillPipeline.processStillPhoto(
                     rawCaptureBitmap = previewBitmap,
                     effect = activeEffect,
-                    isFrontCamera = _isFrontCamera.value,
+                    isFrontCamera = captureIsFront,
                     rotationDegrees = 0,
                     targetAspectRatio = targetAspectRatio,
-                    sourceAlreadyMirrored = _isFrontCamera.value,
+                    sourceAlreadyMirrored = captureIsFront,
                     previewFaceStateToIgnore = signalPipeline.getLatestState(),
                     governor = governor
                 )

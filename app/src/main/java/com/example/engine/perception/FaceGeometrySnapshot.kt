@@ -62,7 +62,13 @@ data class FaceGeometrySnapshot(
      * Stable per-face slot assigned by [FaceIdentityTracker] (`0..MAX_SUPPORTED_FACES-1`).
      * Excluded from [equals]/[hashCode] so existing snapshot comparisons remain unaffected.
      */
-    val faceIndex: Int = 0
+    val faceIndex: Int = 0,
+    /**
+     * BUG-09: camera bind/lens generation this snapshot was derived from (copied from the
+     * submitted `AnalysisFrame`). Excluded from equals/hashCode; CameraSession drops snapshots
+     * from an older generation.
+     */
+    val cameraGeneration: Long = 0L
 ) {
     val landmarkCount: Int
         get() = (landmarks?.size ?: 0) / 3
@@ -164,7 +170,8 @@ data class FaceGeometrySnapshot(
             cropHeight: Int = imageHeight,
             conversionModeLabel: String = "FAST",
             denseFlow: FlowField? = null,
-            faceIndex: Int = 0
+            faceIndex: Int = 0,
+            cameraGeneration: Long = 0L
         ): FaceGeometrySnapshot {
             return FaceGeometrySnapshot(
                 timestampNs = timestampNs,
@@ -203,7 +210,8 @@ data class FaceGeometrySnapshot(
                 cropHeight = cropHeight,
                 conversionModeLabel = conversionModeLabel,
                 denseFlow = denseFlow,
-                faceIndex = faceIndex
+                faceIndex = faceIndex,
+                cameraGeneration = cameraGeneration
             )
         }
 
@@ -229,7 +237,8 @@ data class FaceGeometrySnapshot(
             imageHeight: Int = 0,
             isFrontCamera: Boolean = true,
             rotationDegrees: Int = 0,
-            faceIndex: Int = 0
+            faceIndex: Int = 0,
+            cameraGeneration: Long = 0L
         ): FaceGeometrySnapshot {
             return FaceGeometrySnapshot(
                 timestampNs = timestampNs,
@@ -242,7 +251,8 @@ data class FaceGeometrySnapshot(
                 rawPoseMatrix = null,
                 blendshapes = emptyMap(),
                 modelSha256 = EXPECTED_MODEL_SHA256,
-                faceIndex = faceIndex
+                faceIndex = faceIndex,
+                cameraGeneration = cameraGeneration
             )
         }
     }

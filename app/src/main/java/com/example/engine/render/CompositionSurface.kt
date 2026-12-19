@@ -65,6 +65,9 @@ interface CompositionSurface {
     val surfaceHeight: Int
     val displayRotationDegrees: Int
     val isFrontCamera: Boolean
+    /** BUG-09: authoritative active-camera bind generation (default -1 when unknown). */
+    val cameraGeneration: Long
+        get() = -1L
     val contextLossRecoveryCount: Int
     val areGlResourcesAllocated: Boolean
     val glCreateCount: Int
@@ -117,7 +120,11 @@ interface CompositionSurface {
     /**
      * Updates camera orientation and lens configuration and re-derives transforms via FacePoseAdapter.
      */
-    fun onCameraConfigChanged(isFrontCamera: Boolean, rotationDegrees: Int)
+    fun onCameraConfigChanged(
+        isFrontCamera: Boolean,
+        rotationDegrees: Int,
+        cameraGeneration: Long = -1L
+    )
 
     /**
      * Executes Pass 1 (composition surface clear or camera background draw) followed by
@@ -202,6 +209,22 @@ abstract class BaseCompositionSurface(
 
     @Volatile
     override var isFrontCamera: Boolean = true
+        protected set
+
+    /**
+     * BUG-09: authoritative active-camera bind generation pushed by CameraController. Never derived
+     * from a FaceState (which may still describe the previous camera for a frame).
+     */
+    @Volatile
+    override var cameraGeneration: Long = -1L
+        protected set
+
+    /**
+     * BUG-09: after a lens switch/rebind, filter attachments are suppressed (camera background is
+     * still rendered) until a valid tracking FaceState from the new camera arrives.
+     */
+    @Volatile
+    var awaitingFreshCameraTracking: Boolean = false
         protected set
 
     @Volatile
@@ -402,9 +425,40 @@ abstract class BaseCompositionSurface(
         }
     }
 
-    override fun onCameraConfigChanged(isFrontCamera: Boolean, rotationDegrees: Int) {
+    override fun onCameraConfigChanged(
+        isFrontCamera: Boolean,
+        rotationDegrees: Int,
+        cameraGeneration: Long
+    ) {
+        val normalizedRotation = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
+        val frontChanged = this.isFrontCamera != isFrontCamera
+        val generationChanged = cameraGeneration >= 0L && cameraGeneration != this.cameraGeneration
         this.isFrontCamera = isFrontCamera
-        this.displayRotationDegrees = FacePoseAdapter.normalizeRotationDegrees(rotationDegrees)
+        this.displayRotationDegrees = normalizedRotation
+        if (cameraGeneration >= 0L) this.cameraGeneration = cameraGeneration
+        if (frontChanged || generationChanged) {
+            // BUG-09: per-camera reset — suppress stale filter attachments and clear rigid
+            // attachment damping history until the new camera's tracking state is valid.
+            awaitingFreshCameraTracking = true
+            sceneEvaluator.resetAttachmentDamping()
+            for (runtime in additionalFaceRuntimes) {
+                runtime.evaluator.resetAttachmentDamping()
+            }
+        }
+    }
+
+    /**
+     * BUG-09: true when a camera switch/rebind is awaiting valid new-camera tracking. A visible
+     * TRACKING state clears the gate; otherwise only the camera background is rendered.
+     */
+    protected fun shouldSuppressAttachmentsForCameraSwitch(faceState: FaceState): Boolean {
+        if (!awaitingFreshCameraTracking) return false
+        val validFresh = faceState.isVisible && faceState.fadeWeight >= 0.001f
+        if (validFresh) {
+            awaitingFreshCameraTracking = false
+            return false
+        }
+        return true
     }
 
     override fun renderFrame(
@@ -457,6 +511,18 @@ abstract class BaseCompositionSurface(
 
         // Pass 1: Surface-specific background handling (transparent clear vs single-scene camera pass)
         executePass1Background(effectiveFaceState)
+
+        // BUG-09: after a lens switch/rebind, render the new camera background normally but do not
+        // draw attachments from the previous camera until valid new-camera tracking arrives.
+        if (shouldSuppressAttachmentsForCameraSwitch(effectiveFaceState)) {
+            additionalFaceRuntimes.clear()
+            additionalFaceRuntimesEffect = null
+            renderGraph.resourceOwner.drainPendingDeletions()
+            renderGraph.textures.stepFrameUploads(maxUploadsPerFrame = 1)
+            onAfterRenderGraph(null, effectiveFaceState)
+            trace.end()
+            return
+        }
 
         // Scene evaluation & Passes 2–9 using identical CompiledEffect and FaceState
         if (effect != null && effectiveTier != null) {
@@ -620,6 +686,15 @@ abstract class BaseCompositionSurface(
         frameTierConfig = effectiveTier
 
         executePass1Background(primaryFaceState)
+
+        if (shouldSuppressAttachmentsForCameraSwitch(primaryFaceState)) {
+            additionalFaceRuntimes.clear()
+            additionalFaceRuntimesEffect = null
+            renderGraph.resourceOwner.drainPendingDeletions()
+            renderGraph.textures.stepFrameUploads(maxUploadsPerFrame = 1)
+            onAfterRenderGraph(null, primaryFaceState)
+            return
+        }
 
         if (effect == null || effectiveTier == null) {
             additionalFaceRuntimes.clear()
@@ -1107,8 +1182,12 @@ class SingleSceneCompositionSurface(
         }
     }
 
-    override fun onCameraConfigChanged(isFrontCamera: Boolean, rotationDegrees: Int) {
-        super.onCameraConfigChanged(isFrontCamera, rotationDegrees)
+    override fun onCameraConfigChanged(
+        isFrontCamera: Boolean,
+        rotationDegrees: Int,
+        cameraGeneration: Long
+    ) {
+        super.onCameraConfigChanged(isFrontCamera, rotationDegrees, cameraGeneration)
         cameraInputSurface?.let { input ->
             input.updateOptions(
                 input.options.copy(
@@ -1583,6 +1662,9 @@ class SingleSceneCompositionSurface(
         pass1ExecutionCount++
         val renderW = sceneRenderWidth()
         val renderH = sceneRenderHeight()
+        // BUG-09: background mirroring follows the authoritative active-camera configuration, not
+        // a FaceState that may still describe the previous camera.
+        val activeIsFrontCamera = isFrontCamera
         val inputSurface = cameraInputSurface
         if (inputSurface != null) {
             if (!inputSurface.isAttachedToGl && hasActiveGlContext()) {
@@ -1591,11 +1673,11 @@ class SingleSceneCompositionSurface(
             if (surfaceWidth > 0 && surfaceHeight > 0 &&
                 (inputSurface.options.viewportWidth != renderW ||
                     inputSurface.options.viewportHeight != renderH ||
-                    inputSurface.options.mirrorH != faceState.isFrontCamera)
+                    inputSurface.options.mirrorH != activeIsFrontCamera)
             ) {
                 inputSurface.updateOptions(
                     inputSurface.options.copy(
-                        mirrorH = faceState.isFrontCamera,
+                        mirrorH = activeIsFrontCamera,
                         viewportWidth = renderW,
                         viewportHeight = renderH
                     )
@@ -1626,7 +1708,7 @@ class SingleSceneCompositionSurface(
         val shouldMirrorInShader = if (inputSurface != null) {
             false
         } else {
-            faceState.isFrontCamera && !cameraFrameAlreadyMirrored
+            activeIsFrontCamera && !cameraFrameAlreadyMirrored
         }
         lastShaderMirrorXUniform = if (shouldMirrorInShader) 1 else 0
 

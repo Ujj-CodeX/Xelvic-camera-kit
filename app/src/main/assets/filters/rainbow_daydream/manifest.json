@@ -1,0 +1,947 @@
+{
+  "schema": "xfilter/3",
+  "id": "rainbow_daydream",
+  "name": "Rainbow Daydream",
+  "version": "1.0.0",
+  "description": "Original ivory oval sunglasses, twelve glossy rainbow hearts, soft warm dreamy camera treatment. One face, shared rigid eye anchor; no hair segmentation or custom shaders.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "features": [
+      "runtime@3",
+      "node.model@1",
+      "node.sprite@1",
+      "node.post@1",
+      "node.occluder@1",
+      "material.pbr@1",
+      "material.unlit@1",
+      "blend.opaque@1",
+      "blend.alpha@1",
+      "occluder.faceMesh@1",
+      "occluder.ellipsoid@1",
+      "anchor.rigidEyesCenter@1",
+      "pose.rigidAttachmentDamping@1",
+      "pixel.recolor@1",
+      "post.bilateral@1",
+      "post.blur@1",
+      "post.softFocus@1",
+      "post.colorGrade@1",
+      "behavior.map@1"
+    ],
+    "faces": 1
+  },
+  "assets": [
+    {
+      "id": "sunglasses",
+      "type": "model",
+      "path": "assets/sunglasses.glb",
+      "sha256": "1d132f24bacfe010f0cc2079ce5671480b0d3db6fde1dd5802f179d2b36225a0",
+      "bytes": 84836
+    },
+    {
+      "id": "heart_purple",
+      "type": "texture",
+      "path": "assets/heart_purple.png",
+      "sha256": "cdc39792bf6c511c95aedb537f6fe3e82a5c2e33edfd50f9cbb33ac7b07795fb",
+      "bytes": 79216
+    },
+    {
+      "id": "heart_red",
+      "type": "texture",
+      "path": "assets/heart_red.png",
+      "sha256": "70ef6b15d0cd3d9706fcb2710d71a1f6c2451d7af6effb515e94c319b552c4f6",
+      "bytes": 76622
+    },
+    {
+      "id": "heart_yellow",
+      "type": "texture",
+      "path": "assets/heart_yellow.png",
+      "sha256": "33fc0315125212da2522f211a549bbd973031ce7fde9dcd98ce29daf7dc935b0",
+      "bytes": 79504
+    },
+    {
+      "id": "heart_green",
+      "type": "texture",
+      "path": "assets/heart_green.png",
+      "sha256": "0e7b8c3693fbc0dfa72b5bd6028df62e36a06015ef8040820a7f7b5a59fd0f9a",
+      "bytes": 80618
+    },
+    {
+      "id": "heart_pink",
+      "type": "texture",
+      "path": "assets/heart_pink.png",
+      "sha256": "d4664b7f97ddd64f151da94d4c44fdde5ed3bfb555082746052615e55aae94c7",
+      "bytes": 77350
+    },
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "path": "preview.jpg",
+      "sha256": "ef61dd3fe1db95a94cda0e7bcebc7b9e973eb98e6d0e7cb378496088cb2198b9",
+      "bytes": 44607
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "lighting": {
+    "space": "camera",
+    "ambient": [
+      0.65,
+      0.65,
+      0.65
+    ],
+    "lights": [
+      {
+        "dirToLight": [
+          -0.25,
+          0.68,
+          0.69
+        ],
+        "color": [
+          1,
+          0.98,
+          0.96
+        ],
+        "intensity": 0.58
+      },
+      {
+        "dirToLight": [
+          0.3,
+          0.2,
+          0.93
+        ],
+        "color": [
+          0.96,
+          0.98,
+          1
+        ],
+        "intensity": 0.2
+      }
+    ]
+  },
+  "materials": {
+    "ivory_glasses": {
+      "template": "pbr@1",
+      "params": {
+        "color": [
+          1,
+          1,
+          1
+        ],
+        "metallic": 0,
+        "roughness": 0.4
+      },
+      "blend": "opaque",
+      "doubleSided": true,
+      "depthTest": true,
+      "depthWrite": true,
+      "cull": false
+    },
+    "candy_sprite": {
+      "template": "unlit@1",
+      "params": {
+        "color": [
+          1,
+          1,
+          1
+        ],
+        "opacity": 1
+      },
+      "blend": "alpha",
+      "doubleSided": true,
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false
+    }
+  },
+  "nodes": [
+    {
+      "id": "face_depth",
+      "type": "occluder",
+      "shape": "faceMesh",
+      "pushBackFW": 0.012,
+      "renderOrder": 0
+    },
+    {
+      "id": "head_depth",
+      "type": "occluder",
+      "shape": "ellipsoid",
+      "anchor": "rigid_eyes_center",
+      "transform": {
+        "position": [
+          0,
+          -0.12,
+          0
+        ],
+        "rotationFollow": "full"
+      },
+      "radiiFW": [
+        0.49,
+        0.7,
+        0.36
+      ],
+      "renderOrder": 1
+    },
+    {
+      "id": "warm_cheeks",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:cheeks",
+      "params": {
+        "color": "#E59A82",
+        "strength": 0.11,
+        "luminancePreserve": 0.97,
+        "featherPx": 6,
+        "intensity": 0.76
+      },
+      "renderOrder": 10,
+      "opacity": 1
+    },
+    {
+      "id": "skin_smooth",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": 0.49,
+        "radius": 3.0,
+        "edgePreserve": 0.88,
+        "detailPreserve": 0.62,
+        "intensity": 0.88
+      },
+      "renderOrder": 100,
+      "opacity": 1
+    },
+    {
+      "id": "dream_blur",
+      "type": "post",
+      "effect": "blur",
+      "params": {
+        "radius": 5.8,
+        "amount": 0.79,
+        "intensity": 0.92
+      },
+      "renderOrder": 110,
+      "opacity": 1
+    },
+    {
+      "id": "dream_glow",
+      "type": "post",
+      "effect": "softFocus",
+      "params": {
+        "amount": 0.3,
+        "radius": 6.5,
+        "threshold": 0.62,
+        "warmth": 0.07,
+        "intensity": 0.55
+      },
+      "renderOrder": 120,
+      "opacity": 1
+    },
+    {
+      "id": "warm_grade",
+      "type": "post",
+      "effect": "colorGrade",
+      "params": {
+        "warmth": 0.13,
+        "contrast": 0.91,
+        "saturation": 1.06,
+        "exposure": 0.055,
+        "brightness": 0.015,
+        "tint": 0.008,
+        "intensity": 0.86
+      },
+      "renderOrder": 130,
+      "opacity": 1
+    },
+    {
+      "id": "sunglasses_model",
+      "type": "model",
+      "anchor": "rigid_eyes_center",
+      "asset": "sunglasses",
+      "material": "ivory_glasses",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0.39
+        ],
+        "scale": 0.95,
+        "rotationFollow": "full"
+      },
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 20,
+      "opacity": 1
+    },
+    {
+      "id": "heart_purple_outer",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_purple",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          -0.44,
+          0.39,
+          0.32
+        ],
+        "rotation": -13,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.255,
+        "heightFW": 0.255
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 50,
+      "opacity": 1
+    },
+    {
+      "id": "heart_purple_upper",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_purple",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          -0.29,
+          0.58,
+          0.35
+        ],
+        "rotation": 9,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.17,
+        "heightFW": 0.17
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 51,
+      "opacity": 1
+    },
+    {
+      "id": "heart_pink_left",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_pink",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          -0.27,
+          0.405,
+          0.34
+        ],
+        "rotation": -10,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.09,
+        "heightFW": 0.09
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 52,
+      "opacity": 1
+    },
+    {
+      "id": "heart_red_small",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_red",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          -0.19,
+          0.49,
+          0.36
+        ],
+        "rotation": 14,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.078,
+        "heightFW": 0.078
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 53,
+      "opacity": 1
+    },
+    {
+      "id": "heart_red_main",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_red",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          -0.065,
+          0.57,
+          0.4
+        ],
+        "rotation": -8,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.23,
+        "heightFW": 0.23
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 54,
+      "opacity": 1
+    },
+    {
+      "id": "heart_yellow_top",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_yellow",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          0.08,
+          0.75,
+          0.36
+        ],
+        "rotation": 12,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.15,
+        "heightFW": 0.15
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 55,
+      "opacity": 1
+    },
+    {
+      "id": "heart_pink_center",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_pink",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          0.09,
+          0.49,
+          0.39
+        ],
+        "rotation": -8,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.092,
+        "heightFW": 0.092
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 56,
+      "opacity": 1
+    },
+    {
+      "id": "heart_pink_upper",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_pink",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          0.16,
+          0.57,
+          0.39
+        ],
+        "rotation": 10,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.07,
+        "heightFW": 0.07
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 57,
+      "opacity": 1
+    },
+    {
+      "id": "heart_green_upper",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_green",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          0.3,
+          0.56,
+          0.35
+        ],
+        "rotation": -18,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.13,
+        "heightFW": 0.13
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 58,
+      "opacity": 1
+    },
+    {
+      "id": "heart_pink_outer",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_pink",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          0.405,
+          0.55,
+          0.31
+        ],
+        "rotation": 15,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.067,
+        "heightFW": 0.067
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 59,
+      "opacity": 1
+    },
+    {
+      "id": "heart_yellow_lower",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_yellow",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          0.245,
+          0.37,
+          0.36
+        ],
+        "rotation": -22,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.155,
+        "heightFW": 0.155
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 60,
+      "opacity": 1
+    },
+    {
+      "id": "heart_green_lower",
+      "type": "sprite",
+      "anchor": "rigid_eyes_center",
+      "asset": "heart_green",
+      "material": "candy_sprite",
+      "transform": {
+        "position": [
+          0.4,
+          0.4,
+          0.31
+        ],
+        "rotation": 18,
+        "rotationFollow": "full",
+        "scale": 1
+      },
+      "size": {
+        "widthFW": 0.112,
+        "heightFW": 0.112
+      },
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "stretchMode": "fit",
+      "attachment": {
+        "mode": "rigidHeadPose",
+        "positionDampingMs": 45,
+        "rotationDampingMs": 45,
+        "minDampingMs": 8,
+        "adaptive": true
+      },
+      "renderOrder": 61,
+      "opacity": 1
+    }
+  ],
+  "passes": [
+    {
+      "id": "camera_frame",
+      "stage": "camera_frame",
+      "template": "camera.input@1",
+      "reads": [
+        "$camera"
+      ],
+      "writes": "$scene",
+      "scale": 1,
+      "blend": "none"
+    },
+    {
+      "id": "camera_pixel_passes",
+      "stage": "camera_pixel_passes",
+      "template": "camera.pixelPasses@1",
+      "reads": [
+        "$camera"
+      ],
+      "writes": "$scene",
+      "scale": 1,
+      "blend": "alpha"
+    },
+    {
+      "id": "post_nodes",
+      "stage": "post_nodes",
+      "template": "post.chain@1",
+      "reads": [
+        "$scene"
+      ],
+      "writes": "$scene",
+      "scale": 1,
+      "blend": "none"
+    },
+    {
+      "id": "clear_depth",
+      "stage": "clear_depth",
+      "template": "scene.clearDepth@1",
+      "reads": [],
+      "writes": "$scene",
+      "scale": 1,
+      "blend": "none"
+    },
+    {
+      "id": "occluders",
+      "stage": "occluders",
+      "template": "scene.occluders@1",
+      "reads": [
+        "$scene"
+      ],
+      "writes": "$scene",
+      "scale": 1,
+      "blend": "none"
+    },
+    {
+      "id": "opaque_nodes",
+      "stage": "opaque_nodes",
+      "template": "scene.opaque@1",
+      "reads": [
+        "$scene"
+      ],
+      "writes": "$scene",
+      "scale": 1,
+      "blend": "none"
+    },
+    {
+      "id": "transparent_nodes",
+      "stage": "transparent_nodes",
+      "template": "scene.transparent@1",
+      "reads": [
+        "$scene"
+      ],
+      "writes": "$scene",
+      "scale": 1,
+      "blend": "alpha"
+    },
+    {
+      "id": "final_output",
+      "stage": "final_output",
+      "template": "scene.present@1",
+      "reads": [
+        "$scene"
+      ],
+      "writes": "$output",
+      "scale": 1,
+      "blend": "none"
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "fade_with_face",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0,
+        1
+      ],
+      "outputRange": [
+        0,
+        1
+      ],
+      "writes": [
+        {
+          "path": "warm_cheeks.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_smooth.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "dream_blur.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "dream_glow.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "warm_grade.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "sunglasses_model.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_purple_outer.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_purple_upper.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_pink_left.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_red_small.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_red_main.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_yellow_top.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_pink_center.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_pink_upper.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_green_upper.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_pink_outer.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_yellow_lower.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "heart_green_lower.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "lifecycle": {
+    "faceLost": {
+      "holdMs": 180,
+      "fadeMs": 160,
+      "fadeCurve": "ease_out",
+      "afterFade": "hide"
+    },
+    "reacquire": {
+      "cancelFade": true,
+      "easeInMs": 90,
+      "preserveState": true,
+      "replayStartOn": "face_found"
+    }
+  },
+  "tiers": {
+    "A": {
+      "textureMaxSize": 256,
+      "passScaleOverrides": {
+        "skin_smooth": 0.5,
+        "dream_glow": 0.25
+      }
+    },
+    "B": {
+      "textureMaxSize": 256,
+      "passScaleOverrides": {
+        "skin_smooth": 0.5,
+        "dream_glow": 0.25
+      },
+      "paramOverrides": {
+        "post:skin_smooth.amount": 0.35,
+        "post:skin_smooth.radius": 2.0,
+        "post:dream_glow.amount": 0.2,
+        "post:dream_blur.radius": 4.2,
+        "post:dream_blur.amount": 0.72
+      }
+    },
+    "C": {
+      "textureMaxSize": 256,
+      "hideNodes": [
+        "skin_smooth",
+        "dream_glow",
+        "warm_cheeks"
+      ],
+      "paramOverrides": {
+        "post:dream_blur.radius": 3.1,
+        "post:dream_blur.amount": 0.68
+      }
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "timeSec": 0.5,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 24,
+    "maxBehaviors": 2,
+    "maxPackageBytes": 786432,
+    "maxTextureDim": 512,
+    "maxTriangles": 5000
+  }
+}

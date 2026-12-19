@@ -1,0 +1,26 @@
+Axis monotonicity: 42/42
+aspect=0.5625 roll=0 mirror=False: min det 0.207
+aspect=0.5625 roll=0 mirror=True: min det 0.207
+aspect=0.5625 roll=20 mirror=False: min det 0.207
+aspect=0.5625 roll=20 mirror=True: min det 0.207
+aspect=0.5625 roll=45 mirror=False: min det 0.207
+aspect=0.5625 roll=45 mirror=True: min det 0.207
+aspect=0.5625 roll=90 mirror=False: min det 0.207
+aspect=0.5625 roll=90 mirror=True: min det 0.207
+aspect=1 roll=0 mirror=False: min det 0.208
+aspect=1 roll=0 mirror=True: min det 0.208
+aspect=1 roll=20 mirror=False: min det 0.208
+aspect=1 roll=20 mirror=True: min det 0.208
+aspect=1 roll=45 mirror=False: min det 0.207
+aspect=1 roll=45 mirror=True: min det 0.207
+aspect=1 roll=90 mirror=False: min det 0.208
+aspect=1 roll=90 mirror=True: min det 0.208
+aspect=1.7778 roll=0 mirror=False: min det 0.210
+aspect=1.7778 roll=0 mirror=True: min det 0.210
+aspect=1.7778 roll=20 mirror=False: min det 0.211
+aspect=1.7778 roll=20 mirror=True: min det 0.209
+aspect=1.7778 roll=45 mirror=False: min det 0.208
+aspect=1.7778 roll=45 mirror=True: min det 0.210
+aspect=1.7778 roll=90 mirror=False: min det 0.214
+aspect=1.7778 roll=90 mirror=True: min det 0.214
+24/24 composed default geometry cases pass; no outside-oval displacement; zero-strength identity.

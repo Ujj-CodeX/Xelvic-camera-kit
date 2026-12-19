@@ -591,13 +591,13 @@ class ProjectionCorrectnessUnitTest {
     }
 
     /**
-     * 6. Per-frame `isFrontCamera` and `ProjectionParams` ownership across a camera lens switch:
-     * Verifies that a frame captured BEFORE a lens switch retains its own `isFrontCamera` and
-     * `ProjectionParams` all the way to `FaceState` even if `onCameraLensChanged` is called while
-     * that frame is still in flight, and that subsequent frames use the new lens and reset cached params.
+     * 6. BUG-09: bind-scoped generation across a camera lens switch:
+     * A frame captured BEFORE a lens switch is rejected when its inference result arrives after
+     * the switch (it must not repopulate FaceState with the old camera), and subsequent frames use
+     * the new lens and reset cached params.
      */
     @Test
-    fun cameraSwitch_inFlightFrameRetainsOldCameraParamsAndSubsequentFrameResets() {
+    fun cameraSwitch_inFlightOldGenerationResultIsRejectedAndSubsequentFrameResets() {
         val queuedFrames = ArrayList<AnalysisFrame>()
         var snapshotListener: ((FaceGeometrySnapshot) -> Unit)? = null
 
@@ -691,18 +691,23 @@ class ProjectionCorrectnessUnitTest {
                 0f, 0f, -0.5f, 1f
             ),
             blendshapes = emptyMap(),
-            projectionParams = inFlightFrontFrame.projectionParams
+            projectionParams = inFlightFrontFrame.projectionParams,
+            cameraGeneration = inFlightFrontFrame.cameraGeneration
         )
         snapshotListener?.invoke(snapshotFromFrame1)
 
         val stateFromFrame1 = pipeline.consumeLatestState()
-        assertTrue("Frame 1 state must retain isFrontCamera = true", stateFromFrame1.isFrontCamera)
-        assertEquals(
-            "Frame 1 state must retain front camera focal length 3.2mm",
+        assertFalse(
+            "An old-generation in-flight inference result must be rejected after a lens switch",
+            stateFromFrame1.isVisible
+        )
+        assertNotEquals(
+            "Rejected stale frame must not repopulate FaceState",
             3.2f,
             stateFromFrame1.projectionParams.focalLengthMm,
             1e-4f
         )
+        assertTrue("Stale result must be counted", session.staleResultDroppedCount >= 1L)
 
         // 4. Submit Frame #2 on REAR camera and verify it uses rear camera params
         val submitted2 = session.submitAnalysisFrame(
@@ -718,5 +723,36 @@ class ProjectionCorrectnessUnitTest {
         assertFalse(rearFrame.isFrontCamera)
         assertEquals(4.8f, rearFrame.projectionParams.focalLengthMm, 1e-4f)
         assertNotEquals(inFlightFrontFrame.projectionParams.fovYDeg, rearFrame.projectionParams.fovYDeg, 0.5f)
+        assertEquals("Rear frame must carry the current generation", session.currentTrackingGeneration, rearFrame.cameraGeneration)
+
+        // A rear-generation result is accepted and carries the rear camera parameters.
+        val rearSnapshot = FaceGeometrySnapshot.create(
+            timestampNs = rearFrame.timestampNs,
+            imageWidth = 1080,
+            imageHeight = 1920,
+            rotationDegrees = 0,
+            isFrontCamera = rearFrame.isFrontCamera,
+            isTracking = true,
+            landmarks = FloatArray(478 * 3) { 0.5f },
+            rawPoseMatrix = floatArrayOf(
+                1f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                0f, 0f, 1f, 0f,
+                0f, 0f, -0.5f, 1f
+            ),
+            blendshapes = emptyMap(),
+            projectionParams = rearFrame.projectionParams,
+            cameraGeneration = rearFrame.cameraGeneration
+        )
+        snapshotListener?.invoke(rearSnapshot)
+        val stateFromRear = pipeline.consumeLatestState()
+        assertTrue("Rear-generation result must be accepted", stateFromRear.isVisible)
+        assertFalse("Rear state must carry isFrontCamera = false", stateFromRear.isFrontCamera)
+        assertEquals(
+            "Rear state must carry the rear camera focal length",
+            4.8f,
+            stateFromRear.projectionParams.focalLengthMm,
+            1e-4f
+        )
     }
 }
