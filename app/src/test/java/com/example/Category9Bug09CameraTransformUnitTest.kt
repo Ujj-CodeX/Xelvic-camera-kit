@@ -241,6 +241,84 @@ class Category9Bug09CameraTransformUnitTest {
     }
 
     @Test
+    fun landscapeBufferPortraitViewportWithCameraTransformAndRotatedSurfaceTexture() {
+        // Realistic back/front camera: landscape sensor buffer (4000x3000), portrait viewport
+        // (1080x1920), CameraX rotationDegrees=90, hasCameraTransform=true (raw SurfaceTexture
+        // matrix already rotated), targetRotation=0. Oriented dims must swap to 3000x4000, giving
+        // FILL_CENTER scaleU = (1080/1920) / (3000/4000) = 0.75 applied exactly once.
+        val rawSt = rotationMatrixAboutCenter(90f)
+        for (front in listOf(false, true)) {
+            val options = CameraInputSurface.InputOptions(
+                cropCenter = true, mirrorH = front, mirrorV = false, pausable = false,
+                rotationDegrees = 90, sourceWidth = 4000, sourceHeight = 3000,
+                viewportWidth = 1080, viewportHeight = 1920,
+                hasCameraTransform = true, targetRotationDegrees = 0
+            )
+            val m = CameraInputSurface.computeSingleOwnerInputMatrix(options, rawSt)
+            val sx = if (front) -0.75f else 0.75f
+            for ((u, v) in listOf(0.1f to 0.3f, 0.5f to 0.5f, 0.9f to 0.7f, 0f to 0.5f, 1f to 0.5f)) {
+                // View -> upright content scale, then rawSt rotates 90 deg about center.
+                val scaledX = 0.5f + sx * (u - 0.5f)
+                val expectedX = 1f - v
+                val expectedY = scaledX
+                val p = apply2d(m, u, v)
+                assertEquals("front=$front X for ($u,$v)", expectedX, p[0], 1e-4f)
+                assertEquals("front=$front Y for ($u,$v)", expectedY, p[1], 1e-4f)
+            }
+            // Scale magnitude must equal 0.75 (single crop, not 0.75^2).
+            val left = apply2d(m, 0f, 0.5f)
+            val right = apply2d(m, 1f, 0.5f)
+            assertEquals("front=$front single FILL_CENTER scale", 0.75f, abs(right[1] - left[1]), 1e-4f)
+            // Front/rear parity: mirror once about the upright content centre.
+            val rear = CameraInputSurface.computeSingleOwnerInputMatrix(options.copy(mirrorH = false), rawSt)
+            val frontM = CameraInputSurface.computeSingleOwnerInputMatrix(options.copy(mirrorH = true), rawSt)
+            val rp = apply2d(rear, 0.1f, 0.3f)
+            val fp = apply2d(frontM, 0.1f, 0.3f)
+            assertEquals("mirror applies once X", rp[0], fp[0], 1e-4f)
+            assertEquals("mirror flips scaled axis", 1f - rp[1], fp[1], 1e-4f)
+        }
+    }
+
+    @Test
+    fun asymmetricCropRectComposesOnceWithLandscapeRotatedBufferAndCameraTransform() {
+        val rawSt = rotationMatrixAboutCenter(90f)
+        for (front in listOf(false, true)) {
+            val options = CameraInputSurface.InputOptions(
+                cropCenter = true, mirrorH = front, mirrorV = false, pausable = false,
+                rotationDegrees = 90, sourceWidth = 4000, sourceHeight = 3000,
+                viewportWidth = 1080, viewportHeight = 1920,
+                hasCameraTransform = true, targetRotationDegrees = 0,
+                cropLeft = 0.1f, cropTop = 0.2f, cropWidth = 0.5f, cropHeight = 0.4f
+            )
+            val m = CameraInputSurface.computeSingleOwnerInputMatrix(options, rawSt)
+            // Oriented dims: W=3000*0.4=1200, H=4000*0.5=2000 -> aspect 0.6 vs view 0.5625.
+            val sx = if (front) -0.9375f else 0.9375f
+            fun expected(u: Float, v: Float): FloatArray {
+                val contentX = 0.5f + sx * (u - 0.5f)
+                val bufferX = 0.1f + 0.5f * contentX
+                val bufferY = 0.2f + 0.4f * v
+                return floatArrayOf(1f - bufferY, bufferX) // rawSt 90 deg about center
+            }
+            val center = apply2d(m, 0.5f, 0.5f)
+            assertEquals("front=$front crop centre X", 0.6f, center[0], 1e-4f)
+            assertEquals("front=$front crop centre Y", 0.35f, center[1], 1e-4f)
+            var minBufferX = Float.MAX_VALUE
+            var maxBufferX = -Float.MAX_VALUE
+            for ((u, v) in listOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f, 0.25f to 0.75f)) {
+                val p = apply2d(m, u, v)
+                val e = expected(u, v)
+                assertEquals("front=$front X for ($u,$v)", e[0], p[0], 1e-4f)
+                assertEquals("front=$front Y for ($u,$v)", e[1], p[1], 1e-4f)
+                minBufferX = minOf(minBufferX, p[1])
+                maxBufferX = maxOf(maxBufferX, p[1])
+            }
+            // Buffer X spans cropWidth * scaleU once inside the crop rect (no double crop).
+            assertEquals("front=$front crop rect width once", 0.5f * 0.9375f, maxBufferX - minBufferX, 1e-4f)
+            assertTrue("front=$front inside crop rect", minBufferX >= 0.099f && maxBufferX <= 0.601f)
+        }
+    }
+
+    @Test
     fun asymmetricCropAndNonSquareViewportMapCenterAndStayInsideCrop() {
         val options = CameraInputSurface.InputOptions(
             cropCenter = true, mirrorH = true, mirrorV = false, pausable = false,
@@ -509,6 +587,15 @@ class Category9Bug09CameraTransformUnitTest {
             cameraGeneration = generation
         )
         return if (accepted && p.lastFrameCount > before) p.lastFrame else null
+    }
+
+    private fun rotationMatrixAboutCenter(degrees: Float): FloatArray {
+        val m = FloatArray(16)
+        GlMatrix.setIdentityM(m, 0)
+        GlMatrix.translateM(m, 0, 0.5f, 0.5f, 0f)
+        GlMatrix.rotateM(m, 0, degrees, 0f, 0f, 1f)
+        GlMatrix.translateM(m, 0, -0.5f, -0.5f, 0f)
+        return m
     }
 
     private fun scalerCropWithDefaults() = Rect(100, 100, 3100, 2300)

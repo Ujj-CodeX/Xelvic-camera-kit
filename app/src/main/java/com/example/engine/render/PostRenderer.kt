@@ -111,6 +111,21 @@ class PostRenderer {
             "intensity" to ParamSpec(defaultValue = 1.0f, minValue = 0.0f, maxValue = 1.0f)
         )
 
+        private val CARTOON_PARAM_SPECS = mapOf(
+            "cartoonStrength" to ParamSpec(defaultValue = 0.0f, minValue = 0.0f, maxValue = 1.0f),
+            "eyeScaleX" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "eyeScaleY" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "noseScaleX" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "noseScaleY" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "mouthScaleX" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "lipScaleY" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "cheekScale" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "lowerFaceScale" to ParamSpec(defaultValue = 1.0f, minValue = 0.45f, maxValue = 2.5f),
+            "upperLipVolume" to ParamSpec(defaultValue = 0.0f, minValue = 0.0f, maxValue = 1.0f),
+            "lowerLipVolume" to ParamSpec(defaultValue = 0.0f, minValue = 0.0f, maxValue = 1.0f),
+            "smileCornerLift" to ParamSpec(defaultValue = 0.0f, minValue = 0.0f, maxValue = 1.0f),
+        )
+
         val EFFECT_PARAM_SPECS: Map<String, Map<String, ParamSpec>> = mapOf(
             "colorGrade" to mapOf(
                 "warmth" to ParamSpec(defaultValue = 0.0f, minValue = -1.0f, maxValue = 1.0f),
@@ -233,7 +248,7 @@ class PostRenderer {
         }
 
         fun getCapabilities(): Set<String> {
-            return SUPPORTED_EFFECTS.flatMap { listOf("post.$it@1", "pass.$it@1") }.toSet() + "node.post@1"
+            return SUPPORTED_EFFECTS.flatMap { listOf("post.$it@1", "pass.$it@1") }.toSet() + setOf("node.post@1", "post.warp@2", "post.warp@3")
         }
 
         /**
@@ -266,12 +281,19 @@ class PostRenderer {
                 )
             }
             val effectName = normalizeEffectName(rawEffect)
-            val paramSpecs = EFFECT_PARAM_SPECS[effectName]
+            val baseSpecs = EFFECT_PARAM_SPECS[effectName]
                 ?: return PackageValidator.ValidationResult.fail(
                     "Post node '$nodeId' specifies unknown or unsupported effect '$rawEffect'"
                 )
 
             val paramsObj = nodeJson.optJSONObject("params")
+            val paramSpecs = if (effectName == "warp" && paramsObj?.has("cartoonStrength") == true) baseSpecs + CARTOON_PARAM_SPECS else baseSpecs
+            if (effectName == "warp" && paramsObj?.has("cartoonStrength") == true &&
+                (nodeJson.has("mask") || nodeJson.has("region"))) {
+                return PackageValidator.ValidationResult.fail(
+                    "Advanced warp uses its own geometric support; mask/region is unsupported"
+                )
+            }
             if (paramsObj != null) {
                 for (pKey in paramsObj.keys()) {
                     if (pKey in FORBIDDEN_SHADER_FIELDS) {
@@ -364,8 +386,9 @@ class PostRenderer {
             resolvedManifestParams: Map<String, Any>
         ): Map<String, Float> {
             val normEffect = normalizeEffectName(effectName)
-            val specs = EFFECT_PARAM_SPECS[normEffect]
+            val baseSpecs = EFFECT_PARAM_SPECS[normEffect]
                 ?: throw IllegalArgumentException("Post node '$nodeId' uses unsupported post effect '$effectName'")
+            val specs = if (normEffect == "warp" && paramsJson?.has("cartoonStrength") == true) baseSpecs + CARTOON_PARAM_SPECS else baseSpecs
 
             val out = HashMap<String, Float>(specs.size)
             for ((k, spec) in specs) {
@@ -1055,6 +1078,14 @@ class PostRenderer {
             uniform vec2 uNoseTip;
             uniform vec2 uChinTip;
             uniform vec4 uWarpWeights;
+            uniform vec4 uCartoonFrame;
+            uniform vec4 uCartoonAxes;
+            uniform vec4 uCartoonOval;
+            uniform vec4 uCartoonRegions[7];
+            uniform vec2 uCartoonScales[7];
+            uniform float uCartoonStrength;
+            uniform vec4 uCartoonMouthGeometry;
+            uniform vec4 uCartoonMouthProfile;
             out vec4 fragColor;
 
             float luma(vec3 c) {
@@ -1087,7 +1118,60 @@ class PostRenderer {
                 return mix(s0, s1, fb);
             }
 
+            float cartoonTaper(float t) {
+                float q = clamp(t, 0.0, 1.0);
+                return 1.0 - q*q*(3.0-2.0*q);
+            }
+            float cartoonAxis(float d, float radius, float scale) {
+                float t=abs(d)/radius;
+                if (t>=1.0) return d;
+                return d*(1.0+(1.0/scale-1.0)*cartoonTaper(t));
+            }
+            float cartoonMouthY(float dx, float dy, float ndx, vec2 radius, float sy, float w) {
+                if (uCartoonMouthGeometry.w<=0.0) return cartoonAxis(dy,radius.y,sy);
+                float ratio=abs(ndx)/uCartoonMouthGeometry.x;
+                float side=cartoonTaper(abs(dx)/radius.x);
+                float corner=(1.0-cartoonTaper(ratio/0.85))*cartoonTaper((ratio-1.0)/0.65);
+                float lift=0.28*radius.y*uCartoonMouthProfile.z*w*side*corner;
+                float y=cartoonAxis(dy+lift*cartoonTaper(abs(dy)/radius.y),radius.y,sy);
+                float center=cartoonTaper(ratio/1.25)*side*w;
+                float top=uCartoonMouthGeometry.y, bottom=uCartoonMouthGeometry.z;
+                if (y<top) {
+                    y=top+cartoonAxis(y-top,max(0.02,radius.y+top),1.0+uCartoonMouthProfile.x*center);
+                } else if (y>bottom) {
+                    y=bottom+cartoonAxis(y-bottom,max(0.02,radius.y-bottom),1.0+uCartoonMouthProfile.y*center);
+                }
+                return y;
+            }
+            vec2 cartoonSample(vec2 p) {
+                if (uCartoonStrength<=0.0) return p;
+                vec2 t=(p-uCartoonFrame.xy)*vec2(uCartoonFrame.z,1.0)/uCartoonFrame.w;
+                vec2 q=vec2(dot(t,uCartoonAxes.xy),dot(t,uCartoonAxes.zw));
+                float d=length((q-uCartoonOval.xy)/uCartoonOval.zw);
+                if (d>=1.0) return p;
+                float w=clamp(uCartoonStrength,0.0,1.0)*cartoonTaper((d-0.70)/0.30);
+                for (int i=0;i<7;i++) {
+                    vec4 r=uCartoonRegions[i];
+                    vec2 delta=q-r.xy;
+                    if (abs(delta.x)>=r.z || abs(delta.y)>=r.w) continue;
+                    float sx=1.0+(uCartoonScales[i].x-1.0)*w*cartoonTaper(abs(delta.y)/r.w);
+                    float ndx=cartoonAxis(delta.x,r.z,sx);
+                    float sy=1.0+(uCartoonScales[i].y-1.0)*w*cartoonTaper(abs(ndx)/r.z);
+                    float ndy=i==4 ? cartoonMouthY(delta.x,delta.y,ndx,r.zw,sy,w)
+                        : cartoonAxis(delta.y,r.w,sy);
+                    q=r.xy+vec2(ndx,ndy);
+                }
+                vec2 outUv=uCartoonFrame.xy+(q.x*uCartoonAxes.xy+q.y*uCartoonAxes.zw)
+                    *uCartoonFrame.w/vec2(uCartoonFrame.z,1.0);
+                return clamp(outUv,vec2(0.0),vec2(1.0));
+            }
             void main() {
+                if (uEffectType==11) {
+                    vec2 src=cartoonSample(vec2(vTexCoord.x,1.0-vTexCoord.y));
+                    vec4 sampled=texture(uSceneTex,vec2(src.x,1.0-src.y));
+                    fragColor=vec4(sampled.rgb,texture(uSceneTex,vTexCoord).a);
+                    return;
+                }
                 vec4 baseSample = texture(uSceneTex, vTexCoord);
                 vec3 orig = baseSample.rgb;
                 vec3 res = orig;
@@ -2386,7 +2470,7 @@ class PostRenderer {
             "blur" -> 1
             "skinSoften", "bilateral" -> 2
             "softFocus" -> 3
-            "warp" -> 4
+            "warp" -> if (CartoonWarp.strength(params) > 0f) 11 else 4
             "colorMatrix" -> 5
             "vignette" -> 6
             "lut" -> 7
@@ -2429,6 +2513,28 @@ class PostRenderer {
         }
         if (uLumaWeight >= 0) {
             GLES30.glUniform1f(uLumaWeight, params["lumaWeight"] ?: defaultLumaWeight)
+        }
+
+        if (effectTypeInt == 11) {
+            val tsNs = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
+            val landmarks = if (faceState.isVisible) {
+                regionMask?.smoother?.smooth(faceState.landmarks, tsNs, true) ?: faceState.landmarks
+            } else null
+            val w = cartoonGlScratch
+            val ready = landmarks != null && w.prepare(
+                viewportWidth.toFloat()/viewportHeight.coerceAtLeast(1), params
+            ) { id -> getLandmarkNormalizedView(faceState, id, landmarks) }
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uCartoonStrength"),
+                if (ready) CartoonWarp.strength(params)*baseIntensity*faceState.fadeWeight.coerceIn(0f,1f) else 0f)
+            if (ready) {
+                GLES30.glUniform4fv(GLES30.glGetUniformLocation(program, "uCartoonFrame"), 1, w.frame, 0)
+                GLES30.glUniform4fv(GLES30.glGetUniformLocation(program, "uCartoonAxes"), 1, w.axes, 0)
+                GLES30.glUniform4fv(GLES30.glGetUniformLocation(program, "uCartoonOval"), 1, w.oval, 0)
+                GLES30.glUniform4fv(GLES30.glGetUniformLocation(program, "uCartoonRegions[0]"), CartoonWarp.REGION_COUNT, w.regions, 0)
+                GLES30.glUniform2fv(GLES30.glGetUniformLocation(program, "uCartoonScales[0]"), CartoonWarp.REGION_COUNT, w.scales, 0)
+                GLES30.glUniform4fv(GLES30.glGetUniformLocation(program, "uCartoonMouthGeometry"), 1, w.mouthGeometry, 0)
+                GLES30.glUniform4fv(GLES30.glGetUniformLocation(program, "uCartoonMouthProfile"), 1, w.mouthProfile, 0)
+            }
         }
 
         if (effectTypeInt == 4 && faceState.isVisible) {
@@ -3105,6 +3211,8 @@ class PostRenderer {
     }
 
     private val warpAnchorScratch = WarpAnchorCache()
+    private val cartoonGlScratch = CartoonWarp()
+    private val cartoonCpuScratch = CartoonWarp()
 
     private fun applyWarp(
         pixels: IntArray,
@@ -3129,23 +3237,36 @@ class PostRenderer {
         val tsNs = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
         val smoothedLms = regionMaskPass?.smoother?.smooth(faceState.landmarks, tsNs, faceState.isVisible)
             ?: faceState.landmarks
+        val advanced = CartoonWarp.strength(params) > 0f
+        val cartoon = cartoonCpuScratch
+        if (advanced && (smoothedLms == null || !cartoon.prepare(aspect, params) { id ->
+                getLandmarkNormalizedView(faceState, id, smoothedLms)
+            })) return
+        val sample = FloatArray(2)
+        val cartoonW = CartoonWarp.strength(params)*intensity*faceState.fadeWeight.coerceIn(0f,1f)
+        val bounds = FloatArray(4)
+        if (advanced) cartoon.bounds(bounds)
         val anchors = populateWarpAnchors(faceState, smoothedLms, warpAnchorScratch)
         val faceCenterU = anchors.faceCenterU
         val faceCenterV = anchors.faceCenterV
         val faceHalfW = anchors.faceHalfW * 1.08f
         val faceHalfH = anchors.faceHalfH * 1.08f
 
-        val xStart = ((faceCenterU - faceHalfW) * width).toInt().coerceIn(0, maxX)
-        val xEnd = ((faceCenterU + faceHalfW) * width).toInt().coerceIn(0, maxX)
-        val yStart = ((faceCenterV - faceHalfH) * height).toInt().coerceIn(0, maxY)
-        val yEnd = ((faceCenterV + faceHalfH) * height).toInt().coerceIn(0, maxY)
+        val xStart = ((if (advanced) bounds[0] else faceCenterU-faceHalfW) * width).toInt().coerceIn(0,maxX)
+        val xEnd = ((if (advanced) bounds[2] else faceCenterU+faceHalfW) * width).toInt().coerceIn(0,maxX)
+        val yStart = ((if (advanced) bounds[1] else faceCenterV-faceHalfH) * height).toInt().coerceIn(0,maxY)
+        val yEnd = ((if (advanced) bounds[3] else faceCenterV+faceHalfH) * height).toInt().coerceIn(0,maxY)
 
         for (y in yStart..yEnd) {
             val v = (y + 0.5f) / height.toFloat()
             val row = y * width
             for (x in xStart..xEnd) {
                 val u = (x + 0.5f) / width.toFloat()
-                computeWarpForwardDisplacementUv(
+                if (advanced) {
+                    cartoon.sample(u,v,cartoonW,sample)
+                    deltaUv[0]=u-sample[0]
+                    deltaUv[1]=v-sample[1]
+                } else computeWarpForwardDisplacementUv(
                     u = u,
                     v = v,
                     faceState = faceState,

@@ -1,0 +1,139 @@
+{
+  "schema": "xfilter/3",
+  "id": "cartoon_puff_smiley_v2",
+  "name": "Cartoon Puff \u2014 Smiley V2",
+  "version": "2.0.0",
+  "description": "Original expressive cartoon face: large eyes, curved smile, full lips, soft rosy cheeks. Landmark-driven inverse sampling.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "faces": 1,
+    "features": [
+      "runtime@3",
+      "node.post@1",
+      "post.warp@1",
+      "post.bilateral@1",
+      "post.warp@2",
+      "post.warp@3",
+      "pixel.recolor@1",
+      "behavior.map@1"
+    ]
+  },
+  "assets": [
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "path": "preview.jpg",
+      "sha256": "26b453455a41e1e491d99da2f92f369b6e92bc4e23ceebe88c671dd7e3a19b5a",
+      "bytes": 40545
+    }
+  ],
+  "compatibility": {
+    "maxFaces": 1,
+    "faceIndex": 0,
+    "blendshapes": []
+  },
+  "nodes": [
+    {
+      "id": "rose_blush",
+      "type": "recolor",
+      "effect": "recolor",
+      "mask": "$mask:cheeks",
+      "params": {
+        "color": "#E99BA1",
+        "strength": 0.14,
+        "luminancePreserve": 0.97,
+        "featherPx": 7,
+        "intensity": 0.83
+      },
+      "opacity": 1.0,
+      "renderOrder": 5
+    },
+    {
+      "id": "soft_skin",
+      "type": "post",
+      "effect": "bilateral",
+      "mask": "$mask:skin",
+      "params": {
+        "amount": 0.38,
+        "radius": 2.0,
+        "edgePreserve": 0.94,
+        "detailPreserve": 0.78,
+        "intensity": 0.8
+      },
+      "opacity": 1.0,
+      "renderOrder": 10
+    },
+    {
+      "id": "cartoon_shape",
+      "type": "post",
+      "effect": "warp",
+      "params": {
+        "cartoonStrength": 1.0,
+        "eyeScaleX": 2.15,
+        "eyeScaleY": 2.4,
+        "noseScaleX": 0.66,
+        "noseScaleY": 0.74,
+        "mouthScaleX": 2.15,
+        "lipScaleY": 1.85,
+        "cheekScale": 1.35,
+        "lowerFaceScale": 0.88,
+        "upperLipVolume": 0.35,
+        "lowerLipVolume": 0.5,
+        "smileCornerLift": 0.65,
+        "intensity": 1.0
+      },
+      "opacity": 1.0,
+      "renderOrder": 20
+    }
+  ],
+  "tiers": {
+    "A": {},
+    "B": {
+      "passScaleOverrides": {
+        "soft_skin": 0.5
+      }
+    },
+    "C": {
+      "hideNodes": [
+        "soft_skin"
+      ]
+    }
+  },
+  "photo": {
+    "deterministic": true,
+    "clips": "settle",
+    "triggers": "disarmed",
+    "timeSec": 0.0,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 3,
+    "maxBehaviors": 1,
+    "maxPackageBytes": 65536
+  },
+  "behaviors": [
+    {
+      "id": "blush_fade",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0,
+        1
+      ],
+      "outputRange": [
+        0,
+        1
+      ],
+      "writes": [
+        {
+          "path": "rose_blush.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ]
+}

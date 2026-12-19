@@ -240,7 +240,12 @@ class PackagePreloader @JvmOverloads constructor(
             if (assetsArr != null) {
                 for (i in 0 until assetsArr.length()) {
                     val a = assetsArr.getJSONObject(i)
-                    val assetPath = a.getString("path")
+                    val assetPath = a.optString("path", "").ifEmpty { a.optString("uri", "") }
+                    if (assetPath.isBlank()) {
+                        val reason = "Missing asset path/uri in package '$packageId' (asset $i)"
+                        failureReasons[packageId] = reason
+                        return PreloadResult.Failure(packageId, reason)
+                    }
                     val assetFile = File(packageDir, assetPath)
                     val sha = a.optString("sha256", null)
                     val bytes = if (a.has("bytes")) a.getLong("bytes") else null

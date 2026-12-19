@@ -286,13 +286,18 @@ interface CameraInputSurface {
          * Because mirroring, cropping, and rotation are folded into `outMatrix16` here,
          * `SingleSceneCompositionSurface` sets `uMirrorX = 0` (single owner).
          */
-        @Suppress("UNUSED_PARAMETER")
+        private val loggedTransformConfigs =
+            java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
         fun computeSingleOwnerInputMatrix(
             options: InputOptions,
             rawSurfaceTransform16: FloatArray? = null,
             applyAdditionalRotation: Boolean = false,
             outMatrix16: FloatArray = FloatArray(16)
         ): FloatArray {
+            // TEMPORARY device A/B baseline: pre-BUG-09 implementation restored from commit
+            // 19d34e20b5f4343e97c4c42f83374bacad350cc4. Newer generation/lifecycle safeguards
+            // remain intact outside this function.
             val isIdentityRawSt = rawSurfaceTransform16 == null ||
                 rawSurfaceTransform16.size < 16 ||
                 (abs(rawSurfaceTransform16[0] - 1f) < 1e-4f &&
@@ -300,35 +305,28 @@ interface CameraInputSurface {
                     abs(rawSurfaceTransform16[1]) < 1e-4f &&
                     abs(rawSurfaceTransform16[4]) < 1e-4f)
 
-            // BUG-09: rotation comes from actual CameraX TransformationInfo metadata:
-            // - hasCameraTransform=true: the SurfaceTexture matrix already carries the sensor
-            //   transform, so only the display target rotation is applied here.
-            // - hasCameraTransform=false: rotationDegrees is the complete sensor+display rotation.
-            val effectiveRotation = if (options.hasCameraTransform) {
-                options.targetRotationDegrees
+            val hasRotation90Or270InRawSt = !isIdentityRawSt &&
+                rawSurfaceTransform16 != null &&
+                abs(rawSurfaceTransform16[1]) > abs(rawSurfaceTransform16[0])
+
+            val rotNorm = ((options.rotationDegrees % 360) + 360) % 360
+            val swapDims = hasRotation90Or270InRawSt ||
+                rotNorm == 90 ||
+                rotNorm == 270 ||
+                (!isIdentityRawSt && options.sourceWidth > options.sourceHeight && options.viewportWidth < options.viewportHeight)
+
+            val orientedSrcW = if (swapDims) {
+                options.sourceHeight.coerceAtLeast(1)
             } else {
-                options.rotationDegrees
+                options.sourceWidth.coerceAtLeast(1)
             }
-            val rotNorm = ((effectiveRotation % 360) + 360) % 360
-            val swapDims = rotNorm == 90 || rotNorm == 270
-
-            val cropLeft = options.cropLeft.coerceIn(0f, 1f)
-            val cropTop = options.cropTop.coerceIn(0f, 1f)
-            val cropWidth = options.cropWidth.coerceIn(0.01f, 1f - cropLeft)
-            val cropHeight = options.cropHeight.coerceIn(0.01f, 1f - cropTop)
-
-            val orientedSrcW = (if (swapDims) {
-                options.sourceHeight.coerceAtLeast(1) * (cropHeight)
+            val orientedSrcH = if (swapDims) {
+                options.sourceWidth.coerceAtLeast(1)
             } else {
-                options.sourceWidth.coerceAtLeast(1) * (cropWidth)
-            }).coerceAtLeast(1f)
-            val orientedSrcH = (if (swapDims) {
-                options.sourceWidth.coerceAtLeast(1) * (cropWidth)
-            } else {
-                options.sourceHeight.coerceAtLeast(1) * (cropHeight)
-            }).coerceAtLeast(1f)
+                options.sourceHeight.coerceAtLeast(1)
+            }
 
-            val srcAspect = orientedSrcW / orientedSrcH
+            val srcAspect = orientedSrcW.toFloat() / orientedSrcH.toFloat()
             val viewW = options.viewportWidth.coerceAtLeast(1)
             val viewH = options.viewportHeight.coerceAtLeast(1)
             val viewAspect = viewW.toFloat() / viewH.toFloat()
@@ -345,47 +343,79 @@ interface CameraInputSurface {
                 }
             }
 
-            // Mirroring is exactly the configured/metadata flag — never inferred from the
-            // SurfaceTexture determinant (that heuristic double-mirrored some HALs).
-            val signU = if (options.mirrorH) -1f else 1f
+            // A standard Android SurfaceTexture transform has a vertical buffer flip (det2x2 < 0 when unmirrored,
+            // det2x2 > 0 when HAL already applied horizontal mirror for the front camera).
+            val shouldMirrorU = if (!isIdentityRawSt && rawSurfaceTransform16 != null) {
+                val det2x2 = rawSurfaceTransform16[0] * rawSurfaceTransform16[5] -
+                    rawSurfaceTransform16[1] * rawSurfaceTransform16[4]
+                val alreadyMirroredHInRawSt = det2x2 > 0f
+                options.mirrorH != alreadyMirroredHInRawSt
+            } else {
+                options.mirrorH
+            }
+
+            val signU = if (shouldMirrorU) -1f else 1f
             val signV = if (options.mirrorV) -1f else 1f
 
-            // View → upright content: T(0.5) * R(rotation) * S(scale/mirror) * T(-0.5).
-            // The sign of the rotation accounts only for the texture-space Y flip of the
-            // SurfaceTexture matrix, not for guessed orientation.
-            val contentAdjust = FloatArray(16)
-            val cropAdjust = FloatArray(16)
+            // Build UV-center transform T(0.5, 0.5) * R(rot) * S(signU * scaleU, signV * scaleV) * T(-0.5, -0.5)
+            val uvAdjust = FloatArray(16)
             val scratch = FloatArray(16)
-            val scratch2 = FloatArray(16)
-            Matrix.setIdentityM(contentAdjust, 0)
-            Matrix.translateM(contentAdjust, 0, 0.5f, 0.5f, 0f)
-            if (rotNorm != 0) {
+            Matrix.setIdentityM(uvAdjust, 0)
+            Matrix.translateM(uvAdjust, 0, 0.5f, 0.5f, 0f)
+            val needsExtraRot = (applyAdditionalRotation && rotNorm != 0) ||
+                (!isIdentityRawSt && !hasRotation90Or270InRawSt && (rotNorm == 90 || rotNorm == 270))
+            if (needsExtraRot) {
                 val hasVerticalFlipInRawSt = !isIdentityRawSt &&
                     rawSurfaceTransform16 != null &&
                     rawSurfaceTransform16[5] < 0f
                 val angleDeg = if (hasVerticalFlipInRawSt) rotNorm.toFloat() else -rotNorm.toFloat()
-                Matrix.rotateM(contentAdjust, 0, angleDeg, 0f, 0f, 1f)
+                Matrix.rotateM(uvAdjust, 0, angleDeg, 0f, 0f, 1f)
             }
-            Matrix.scaleM(contentAdjust, 0, signU * scaleU, signV * scaleV, 1f)
-            Matrix.translateM(contentAdjust, 0, -0.5f, -0.5f, 0f)
-
-            // Upright content → buffer UV: map [0,1]^2 into the valid crop rect.
-            val fullCrop = cropLeft <= 1e-4f && cropTop <= 1e-4f &&
-                cropWidth >= 0.9999f && cropHeight >= 0.9999f
-            if (fullCrop) {
-                System.arraycopy(contentAdjust, 0, scratch, 0, 16)
-            } else {
-                Matrix.setIdentityM(cropAdjust, 0)
-                Matrix.translateM(cropAdjust, 0, cropLeft, cropTop, 0f)
-                Matrix.scaleM(cropAdjust, 0, cropWidth, cropHeight, 1f)
-                Matrix.multiplyMM(scratch, 0, cropAdjust, 0, contentAdjust, 0)
-            }
+            Matrix.scaleM(uvAdjust, 0, signU * scaleU, signV * scaleV, 1f)
+            Matrix.translateM(uvAdjust, 0, -0.5f, -0.5f, 0f)
 
             if (rawSurfaceTransform16 != null && rawSurfaceTransform16.size >= 16) {
-                Matrix.multiplyMM(scratch2, 0, rawSurfaceTransform16, 0, scratch, 0)
-                System.arraycopy(scratch2, 0, outMatrix16, 0, 16)
-            } else {
+                Matrix.multiplyMM(scratch, 0, rawSurfaceTransform16, 0, uvAdjust, 0)
                 System.arraycopy(scratch, 0, outMatrix16, 0, 16)
+            } else {
+                System.arraycopy(uvAdjust, 0, outMatrix16, 0, 16)
+            }
+
+            // BUG-09 one-time-per-configuration transform diagnostics.
+            val rawSummary = if (rawSurfaceTransform16 != null && rawSurfaceTransform16.size >= 16) {
+                rawSurfaceTransform16.copyOfRange(0, 16).joinToString(",") { "%.4f".format(it) }
+            } else {
+                "null"
+            }
+            val cropKey = "%.4f,%.4f,%.4f,%.4f".format(
+                options.cropLeft, options.cropTop, options.cropWidth, options.cropHeight
+            )
+            val configKey = "${options.sourceWidth}x${options.sourceHeight}" +
+                "|${options.viewportWidth}x${options.viewportHeight}" +
+                "|crop=$cropKey" +
+                "|rot=${options.rotationDegrees}|trot=${options.targetRotationDegrees}" +
+                "|hasCam=${options.hasCameraTransform}" +
+                "|mirror=${options.mirrorH},${options.mirrorV},cropCenter=${options.cropCenter}" +
+                "|raw=$rawSummary"
+            if (loggedTransformConfigs.add(configKey)) {
+                val det = if (rawSurfaceTransform16 != null && rawSurfaceTransform16.size >= 16) {
+                    rawSurfaceTransform16[0] * rawSurfaceTransform16[5] -
+                        rawSurfaceTransform16[1] * rawSurfaceTransform16[4]
+                } else {
+                    Float.NaN
+                }
+                val finalSummary = outMatrix16.copyOfRange(0, 16).joinToString(",") { "%.4f".format(it) }
+                android.util.Log.d(
+                    "XelvicBug09Xform",
+                    "BUG09_XFORM cfg: src=${options.sourceWidth}x${options.sourceHeight} " +
+                        "viewport=${options.viewportWidth}x${options.viewportHeight} " +
+                        "cropRect=($cropKey) rotationDegrees=${options.rotationDegrees} " +
+                        "targetRotationDegrees=${options.targetRotationDegrees} " +
+                        "hasCameraTransform=${options.hasCameraTransform} " +
+                        "mirrorH=${options.mirrorH} mirrorV=${options.mirrorV} " +
+                        "cropCenter=${options.cropCenter} rawSt=[$rawSummary] det=$det " +
+                        "finalUv=[$finalSummary]"
+                )
             }
             return outMatrix16
         }
