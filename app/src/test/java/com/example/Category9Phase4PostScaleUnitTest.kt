@@ -3,6 +3,7 @@ package com.example
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.Compiler
+import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.PostRenderer
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.signal.FaceState
@@ -63,7 +64,9 @@ class Category9Phase4PostScaleUnitTest {
     fun tierOverrideProducesARealHalfResPlanAndLeavesUnsupportedEffectsFullRes() {
         val effect = Compiler.compile(manifest(), File("."))
         effect.activeTier = "B"
-        val faceState = FaceState.EMPTY
+        // P4.6a: the coverage gate skips mask-driven beauty for an invisible face, so use a
+        // visible tracking face to exercise the scale plan.
+        val faceState = visibleFaceState()
         val evaluator = SceneEvaluator(maxNodes = 16)
         evaluator.evaluate(effect, faceState, effect.propertySlots)
 
@@ -93,6 +96,35 @@ class Category9Phase4PostScaleUnitTest {
         assertEquals(0.5f, plan.config.passScaleOverrides["skin_pass"])
         // The plan still exposes only the existing config shape; no budget/scale side channel.
         assertEquals(plan, gov.currentQualityPlan(effect))
+    }
+
+    private fun visibleFaceState(): FaceState {
+        val uvs = UvRegistry.CANONICAL_UVS
+        val landmarks = FloatArray(UvRegistry.TRACKER_LANDMARK_COUNT_WITH_IRIS * 3)
+        for (i in 0 until UvRegistry.VERTEX_COUNT) {
+            landmarks[i * 3] = 0.25f + uvs[i * 2] * 0.50f
+            landmarks[i * 3 + 1] = 0.20f + uvs[i * 2 + 1] * 0.60f
+            landmarks[i * 3 + 2] = -0.02f
+        }
+        val pose = FloatArray(16).apply { this[0] = 1f; this[5] = 1f; this[10] = 1f; this[15] = 1f; this[14] = -0.45f }
+        return FaceState.create(
+            timestampNs = 100_000_000L,
+            lifecycle = com.example.engine.signal.FaceLifecycle.State.TRACKING,
+            fadeWeight = 1.0f,
+            isVisible = true,
+            poseMatrix = pose,
+            translation = floatArrayOf(0f, 0f, -0.45f),
+            rotation = floatArrayOf(0f, 0f, 0f, 1f),
+            scale = floatArrayOf(1f, 1f, 1f),
+            yawDeg = 0f, pitchDeg = 0f, rollDeg = 0f,
+            faceWidth = 0.14f,
+            landmarks = landmarks,
+            blendshapes = emptyMap(),
+            acquisitionTimeNs = 100_000_000L,
+            imageToViewTransform = null,
+            imageWidth = 256, imageHeight = 256,
+            isFrontCamera = false
+        )
     }
 
     private fun manifest(): JSONObject {

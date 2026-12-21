@@ -1406,6 +1406,149 @@ class RegionMaskPass {
         }
     }
 
+    private val viewBoundsPtScratch = FloatArray(2)
+    private val viewBoundsScratch = Array(8) { FloatArray(4) }
+
+    /**
+     * P4.6a: conservative normalized-view bounds `[minX, minY, maxX, maxY]` for [expr] using the
+     * same 1-Euro smoothed landmarks and view mapping as the mask producer, WITHOUT the
+     * `[0.01, 0.99]` viewport clamp so an off-screen face is not projected onto the frame edge.
+     *
+     * Returns false when the bounds cannot be proven (no visible face/landmarks, or an
+     * expression kind whose extent is unbounded such as `Invert`, `TextureMask`, `LuminanceKey`
+     * or `IrisCircle`). Callers must treat false as unknown coverage and draw.
+     */
+    fun computeMaskViewBounds(expr: MaskExpr, faceState: FaceState, outBounds: FloatArray): Boolean {
+        if (!faceState.isVisible) return false
+        val raw = faceState.landmarks ?: return false
+        if (raw.size < UvRegistry.VERTEX_COUNT * 3) return false
+        val ts = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
+        val smoothed = smootherFor(faceState).smooth(raw, ts, true) ?: return false
+        return computeMaskExprViewBounds(expr, smoothed, faceState, outBounds, 0, 0f)
+    }
+
+    private fun computeMaskExprViewBounds(
+        expr: MaskExpr,
+        landmarks: FloatArray,
+        faceState: FaceState,
+        outBounds: FloatArray,
+        depth: Int,
+        extraFeather: Float
+    ): Boolean {
+        if (depth >= viewBoundsScratch.size) return false
+        return when (expr) {
+            is MaskExpr.LandmarkLoop -> {
+                val loop = FaceRegions.getRegionLoop(expr.regionName) ?: return false
+                if (loop.isEmpty()) return false
+                val isFaceOval = isFaceOvalLoop(loop)
+                var cranialDx = 0f
+                var cranialDy = 0f
+                if (isFaceOval && landmarks.size >= 153 * 3) {
+                    FacePoseAdapter.mapLandmarkToViewWithPoseDelta(
+                        u = landmarks[10 * 3],
+                        v = landmarks[10 * 3 + 1],
+                        z = landmarks[10 * 3 + 2],
+                        faceState = faceState,
+                        viewWidth = 1.0f,
+                        viewHeight = 1.0f,
+                        outPt = viewBoundsPtScratch
+                    )
+                    val fX = viewBoundsPtScratch[0]
+                    val fY = viewBoundsPtScratch[1]
+                    FacePoseAdapter.mapLandmarkToViewWithPoseDelta(
+                        u = landmarks[152 * 3],
+                        v = landmarks[152 * 3 + 1],
+                        z = landmarks[152 * 3 + 2],
+                        faceState = faceState,
+                        viewWidth = 1.0f,
+                        viewHeight = 1.0f,
+                        outPt = viewBoundsPtScratch
+                    )
+                    cranialDx = fX - viewBoundsPtScratch[0]
+                    cranialDy = fY - viewBoundsPtScratch[1]
+                }
+                var minX = Float.POSITIVE_INFINITY
+                var minY = Float.POSITIVE_INFINITY
+                var maxX = Float.NEGATIVE_INFINITY
+                var maxY = Float.NEGATIVE_INFINITY
+                for (lmIdx in loop) {
+                    val base = lmIdx * 3
+                    if (base + 2 >= landmarks.size) return false
+                    FacePoseAdapter.mapLandmarkToViewWithPoseDelta(
+                        u = landmarks[base],
+                        v = landmarks[base + 1],
+                        z = landmarks[base + 2],
+                        faceState = faceState,
+                        viewWidth = 1.0f,
+                        viewHeight = 1.0f,
+                        outPt = viewBoundsPtScratch
+                    )
+                    val cranialW = if (isFaceOval) cranialForeheadWeightForLandmark(lmIdx) else 0f
+                    val x = viewBoundsPtScratch[0] + cranialDx * cranialW
+                    val y = viewBoundsPtScratch[1] + cranialDy * cranialW
+                    if (!x.isFinite() || !y.isFinite()) return false
+                    if (x < minX) minX = x
+                    if (y < minY) minY = y
+                    if (x > maxX) maxX = x
+                    if (y > maxY) maxY = y
+                }
+                val fNorm = expr.featherNorm + extraFeather
+                val baseF = max(fNorm, 0.015f)
+                val feather = if (isFaceOval) (baseF * 4.5f).coerceAtMost(0.18f) else baseF
+                outBounds[0] = minX - feather
+                outBounds[1] = minY - feather
+                outBounds[2] = maxX + feather
+                outBounds[3] = maxY + feather
+                true
+            }
+            is MaskExpr.Subtract -> computeMaskExprViewBounds(
+                expr.a, landmarks, faceState, outBounds, depth + 1, extraFeather
+            )
+            is MaskExpr.Feather -> computeMaskExprViewBounds(
+                expr.input,
+                landmarks,
+                faceState,
+                outBounds,
+                depth + 1,
+                extraFeather + max(expr.radiusNorm, 0f)
+            )
+            is MaskExpr.Union -> {
+                val tmp = viewBoundsScratch[depth]
+                if (!computeMaskExprViewBounds(expr.a, landmarks, faceState, outBounds, depth + 1, extraFeather)) {
+                    return false
+                }
+                if (!computeMaskExprViewBounds(expr.b, landmarks, faceState, tmp, depth + 1, extraFeather)) {
+                    return false
+                }
+                if (tmp[0] < outBounds[0]) outBounds[0] = tmp[0]
+                if (tmp[1] < outBounds[1]) outBounds[1] = tmp[1]
+                if (tmp[2] > outBounds[2]) outBounds[2] = tmp[2]
+                if (tmp[3] > outBounds[3]) outBounds[3] = tmp[3]
+                true
+            }
+            is MaskExpr.Intersect -> {
+                val tmp = viewBoundsScratch[depth]
+                val okA = computeMaskExprViewBounds(expr.a, landmarks, faceState, outBounds, depth + 1, extraFeather)
+                val okB = computeMaskExprViewBounds(expr.b, landmarks, faceState, tmp, depth + 1, extraFeather)
+                if (okA && okB) {
+                    if (tmp[0] > outBounds[0]) outBounds[0] = tmp[0]
+                    if (tmp[1] > outBounds[1]) outBounds[1] = tmp[1]
+                    if (tmp[2] < outBounds[2]) outBounds[2] = tmp[2]
+                    if (tmp[3] < outBounds[3]) outBounds[3] = tmp[3]
+                    outBounds[2] >= outBounds[0] && outBounds[3] >= outBounds[1]
+                } else if (okA) {
+                    true
+                } else if (okB) {
+                    System.arraycopy(tmp, 0, outBounds, 0, 4)
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+    }
+
     /**
      * Evaluates a composable [MaskExpr] tree across a half-resolution (`max(1, viewportWidth / 2)` ×
      * `max(1, viewportHeight / 2)`) single-channel `R8` byte buffer (`0..255` unsigned), scaled by [maskWeight].

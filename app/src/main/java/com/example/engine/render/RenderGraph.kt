@@ -51,6 +51,8 @@ class RenderGraph {
     val rtPool = RtPool()
     /** P4.2: records/executes transient framebuffer invalidation for the current render frame. */
     val transientInvalidator = GlFramebufferInvalidator(resourceOwner)
+    /** P4.6b: opt-in, one-frame-late `GL_ANY_SAMPLES_PASSED` occlusion gate (disabled by default). */
+    val beautyOcclusionGate = BeautyOcclusionGate(resourceOwner)
     val materials = MaterialRegistry()
     val textures = TextureCache(resourceOwner = resourceOwner)
     val sprites = SpriteRenderer()
@@ -461,6 +463,7 @@ class RenderGraph {
         taa.init(resourceOwner)
         oit.onContextLost()
         oit.init(resourceOwner)
+        beautyOcclusionGate.onContextLost()
         warmShaders()
 
         // 3. Re-upload cached textures from disk / staged entries
@@ -584,6 +587,7 @@ class RenderGraph {
         loadedGlbGenerations.clear()
         taa.onContextLost()
         oit.onContextLost()
+        beautyOcclusionGate.onContextLost()
         areGlResourcesAllocated = false
         allocatedContextGeneration = -1
     }
@@ -604,6 +608,7 @@ class RenderGraph {
         post.release(resourceOwner)
         taa.release(resourceOwner)
         oit.release(resourceOwner)
+        beautyOcclusionGate.release(resourceOwner)
         for (m in loadedGlbModels.values) m.release(resourceOwner)
         loadedGlbModels.clear()
         loadedGlbGenerations.clear()
@@ -665,6 +670,7 @@ class RenderGraph {
         diagnoseNodeCapacity(effect, evaluator)
         resourceOwner.bindGlThread()
         transientInvalidator.beginFrame()
+        beautyOcclusionGate.beginFrame()
         activeSceneResolveFboId = sceneFboId
         activeSceneMsaaFboId = sceneMsaaFboId
         activeSceneMsaaSamples = sceneMsaaSamples
@@ -1301,6 +1307,22 @@ class RenderGraph {
                         )
                     }
                     lastRenderedOpaqueCount = opaqueCount + opaqueMaskCount + additionalOpaqueCount
+                    // P4.6b: opt-in, one-frame-late occlusion query over the conservative face
+                    // region against the scene depth after opaque rendering. Canonical graph only;
+                    // the result is read next frame and never waited on.
+                    if (beautyOcclusionGate.enabled && !passGraph.isCustomManifestGraph &&
+                        (sceneMsaaFboId != 0 || sceneDepthTexId != 0 ||
+                            effect.renderResources.renderTargets[CompiledRenderResources.SCENE_TARGET]?.depthBuffer != DepthBufferMode.FORCE_OFF)
+                    ) {
+                        val queryTargetFbo = if (sceneMsaaFboId != 0) sceneMsaaFboId else sceneFboId
+                        beautyOcclusionGate.issueQuery(
+                            faceState = projectionFaceState,
+                            regionMask = regionMask,
+                            viewProjectionMatrix = viewProjectionMatrix,
+                            viewportAspect = aspect,
+                            targetFboId = queryTargetFbo
+                        )
+                    }
                 }
                 PassStageKind.TRANSPARENT_NODES -> {
                     passOrderScratch.add(RenderPass.TRANSPARENT_NODES)
@@ -1413,7 +1435,8 @@ class RenderGraph {
                         textures = textures,
                         frameContext = frameContext,
                         postScales = resolvePostScales(effect, postIndices, postCount, effectiveTier),
-                        invalidator = transientInvalidator
+                        invalidator = transientInvalidator,
+                        occlusionGate = beautyOcclusionGate
                     )
                     lastRenderedPostCount = post.lastExecutedPasses.size
                     for (p in post.lastExecutedPasses) {

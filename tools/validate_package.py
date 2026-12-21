@@ -341,7 +341,98 @@ def validate_budgets(manifest, package_dir):
                     f"above the engine cap of 2048 — it is silently downsampled at upload"
                 )
 
+        # P4.7 parity: explicit role-based face-mask size guidance, mirroring PackageBudgets.
+        warnings.extend(face_mask_size_warnings(manifest, package_dir))
+
     return errors, warnings
+
+
+# P4.7: face-mask role -> (role name, guidance for the mask texture's longest side, px).
+FACE_MASK_ROLE_LIMITS = (
+    ("eyeColor", "eye color", 64),
+    ("lips", "lips", 250),
+    ("lashes_eyeshadow", "lashes/eyeshadow", 300),
+    ("blush_face_paint", "blush/face paint", 450),
+)
+
+
+def _infer_face_mask_role(node):
+    """Explicit role only: node type `eyeColor` or an explicit region/mask naming a face region."""
+    if not isinstance(node, dict):
+        return None
+    if str(node.get("type", "")).strip().lower() == "eyecolor":
+        return "eye color", 64
+    raw = str(node.get("region") or node.get("mask") or node.get("faceMeshRegion") or "").strip()
+    if not raw:
+        return None
+    mask_id = raw[len("$mask:"):] if raw.startswith("$mask:") else raw
+    mask_id = mask_id.strip().lower().replace("-", "_")
+    if mask_id in ("lips", "lips_outer"):
+        return "lips", 250
+    if mask_id in ("lashes", "eyelashes", "eyeshadow", "eye_shadow"):
+        return "lashes/eyeshadow", 300
+    if mask_id in ("skin", "cheeks", "cheek", "blush", "face_oval", "face_paint", "facepaint"):
+        return "blush/face paint", 450
+    return None
+
+
+def _material_mask_asset_id(materials, material_id):
+    mat = materials.get(material_id) if isinstance(materials, dict) else None
+    if not isinstance(mat, dict):
+        return None
+    params = mat.get("params") if isinstance(mat.get("params"), dict) else {}
+    for raw in (params.get("mask"), params.get("maskTexture"), mat.get("maskTexture")):
+        if isinstance(raw, str):
+            value = raw.strip()
+            if value and not value.startswith("$"):
+                return value
+    return None
+
+
+def face_mask_size_warnings(manifest, package_dir):
+    """WARN-first face-mask size guidance; unknown roles/masks emit nothing."""
+    warnings = []
+    nodes = manifest.get("nodes")
+    if not isinstance(nodes, list):
+        return warnings
+    materials = manifest.get("materials") if isinstance(manifest.get("materials"), dict) else {}
+    assets = {}
+    for a in manifest.get("assets", []) or []:
+        if isinstance(a, dict) and a.get("id"):
+            assets[a["id"]] = a.get("path") or a.get("uri") or ""
+    seen = set()
+    for node in nodes:
+        role = _infer_face_mask_role(node)
+        if role is None:
+            continue
+        role_name, limit = role
+        material_id = str(node.get("material", "") or "").strip()
+        if not material_id:
+            continue
+        mask_asset_id = _material_mask_asset_id(materials, material_id)
+        if not mask_asset_id:
+            continue
+        rel = assets.get(mask_asset_id)
+        if not rel:
+            continue
+        full = os.path.join(package_dir, rel)
+        if not os.path.isfile(full):
+            continue
+        dims = read_image_dimensions(full)
+        if not dims:
+            continue
+        longest = max(dims)
+        if longest <= limit:
+            continue
+        key = (os.path.basename(full), role_name)
+        if key in seen:
+            continue
+        seen.add(key)
+        warnings.append(
+            f"budget.faceMaskSize: '{os.path.basename(full)}' is {dims[0]}x{dims[1]} "
+            f"(longest edge {longest}), above the {role_name} guidance of {limit}px"
+        )
+    return warnings
 
 
 def sha256_file(filepath):

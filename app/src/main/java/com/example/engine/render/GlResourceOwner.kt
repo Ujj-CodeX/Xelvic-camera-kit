@@ -28,6 +28,7 @@ class GlResourceOwner {
     private val pendingVaoDeletions = ConcurrentLinkedQueue<Int>()
     private val pendingProgramDeletions = ConcurrentLinkedQueue<Int>()
     private val pendingFramebufferDeletions = ConcurrentLinkedQueue<Int>()
+    private val pendingQueryDeletions = ConcurrentLinkedQueue<Int>()
 
     private val trackedTextures = HashSet<Int>()
     private val trackedBuffers = HashSet<Int>()
@@ -35,6 +36,7 @@ class GlResourceOwner {
     private val trackedPrograms = HashSet<Int>()
     private val trackedFramebuffers = HashSet<Int>()
     private val trackedRenderbuffers = HashSet<Int>()
+    private val trackedQueries = HashSet<Int>()
 
     @Volatile
     var crossThreadViolationCount: Int = 0
@@ -143,6 +145,18 @@ class GlResourceOwner {
         if (id != 0) synchronized(trackedRenderbuffers) { trackedRenderbuffers.add(id) }
     }
 
+    fun trackQuery(id: Int) {
+        if (id != 0) synchronized(trackedQueries) { trackedQueries.add(id) }
+    }
+
+    fun untrackQuery(id: Int) {
+        if (id != 0) synchronized(trackedQueries) { trackedQueries.remove(id) }
+    }
+
+    fun isQueryTracked(id: Int): Boolean = synchronized(trackedQueries) { trackedQueries.contains(id) }
+
+    fun getTrackedQueryCount(): Int = synchronized(trackedQueries) { trackedQueries.size }
+
     fun untrackRenderbuffer(id: Int) {
         if (id != 0) synchronized(trackedRenderbuffers) { trackedRenderbuffers.remove(id) }
     }
@@ -183,6 +197,12 @@ class GlResourceOwner {
         if (id != 0) pendingFramebufferDeletions.add(id)
     }
 
+    fun queueDeleteQuery(id: Int) {
+        if (id != 0) pendingQueryDeletions.add(id)
+    }
+
+    fun getPendingQueryDeletionCount(): Int = pendingQueryDeletions.size
+
     /**
      * Called on the GL thread when the EGL/OpenGL context was lost and recreated.
      * Old GL resource names belong to the destroyed context and must be discarded
@@ -195,12 +215,14 @@ class GlResourceOwner {
         pendingVaoDeletions.clear()
         pendingProgramDeletions.clear()
         pendingFramebufferDeletions.clear()
+        pendingQueryDeletions.clear()
         synchronized(trackedTextures) { trackedTextures.clear() }
         synchronized(trackedBuffers) { trackedBuffers.clear() }
         synchronized(trackedVaos) { trackedVaos.clear() }
         synchronized(trackedPrograms) { trackedPrograms.clear() }
         synchronized(trackedFramebuffers) { trackedFramebuffers.clear() }
         synchronized(trackedRenderbuffers) { trackedRenderbuffers.clear() }
+        synchronized(trackedQueries) { trackedQueries.clear() }
         contextGeneration++
         Log.i(TAG, "Cleared stale GL resource handles after EGL context loss (generation=$contextGeneration)")
     }
@@ -265,6 +287,16 @@ class GlResourceOwner {
             drainedCount++
         }
 
+        while (true) {
+            val queryId = pendingQueryDeletions.poll() ?: break
+            if (glActive) {
+                tempArr[0] = queryId
+                GLES30.glDeleteQueries(1, tempArr, 0)
+            }
+            synchronized(trackedQueries) { trackedQueries.remove(queryId) }
+            drainedCount++
+        }
+
         return drainedCount
     }
 
@@ -324,6 +356,15 @@ class GlResourceOwner {
                 }
             }
             trackedRenderbuffers.clear()
+        }
+        synchronized(trackedQueries) {
+            if (glActive) {
+                for (q in trackedQueries) {
+                    tempArr[0] = q
+                    GLES30.glDeleteQueries(1, tempArr, 0)
+                }
+            }
+            trackedQueries.clear()
         }
         synchronized(trackedFramebuffers) { trackedFramebuffers.clear() }
         contextGeneration++

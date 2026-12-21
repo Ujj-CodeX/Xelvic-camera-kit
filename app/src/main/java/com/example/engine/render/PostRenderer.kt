@@ -1479,6 +1479,18 @@ class PostRenderer {
     var lastPostScaleFallback: String? = null
         private set
 
+    /**
+     * P4.6a: number of mask-driven beauty post passes skipped this frame because the beauty
+     * region was provably empty or fully off-screen. Each entry in
+     * [lastBeautyCoverageSkipReasons] is `"<nodeId>:<reason>"`.
+     */
+    var lastSkippedBeautyCoveragePasses: Int = 0
+        private set
+    private val beautyCoverageSkipReasons = ArrayList<String>(4)
+    val lastBeautyCoverageSkipReasons: List<String>
+        get() = beautyCoverageSkipReasons
+    private val coverageBoundsScratch = FloatArray(4)
+
     var lastBoundLutTexId: Int = 0
         private set
 
@@ -1701,7 +1713,12 @@ class PostRenderer {
          */
         postScales: FloatArray = FloatArray(0),
         /** P4.2: receives the post ping-pong/temp invalidations after their last read. */
-        invalidator: GlFramebufferInvalidator? = null
+        invalidator: GlFramebufferInvalidator? = null,
+        /**
+         * P4.6b: opt-in one-frame-late occlusion gate. Null or disabled means no occlusion skip;
+         * only mask-driven beauty passes are candidates and unknown/stale coverage always draws.
+         */
+        occlusionGate: BeautyOcclusionGate? = null
     ): Int {
         executedPassesScratch.clear()
         postPassPlans.clear()
@@ -1710,6 +1727,8 @@ class PostRenderer {
         lastUsedQuarterResTarget = false
         lastScaledPassCount = 0
         lastPostScaleFallback = null
+        lastSkippedBeautyCoveragePasses = 0
+        beautyCoverageSkipReasons.clear()
         lastBoundLutTexId = 0
         if (postCount <= 0 || viewportWidth <= 0 || viewportHeight <= 0) return 0
 
@@ -1758,6 +1777,45 @@ class PostRenderer {
             val baseIntensity = (params["intensity"] ?: 1.0f).coerceIn(0f, 1f) * nodeOpacity
             if (baseIntensity <= 0.001f) continue
 
+            val wantsSkinMask = node.faceMeshRegion != null || effectName == "bilateral" || effectName == "skinSoften"
+            val maskIdStr = (node.faceMeshRegion ?: "skin").removePrefix("\$mask:").trim().lowercase().replace('-', '_')
+            // P4.6a: conservative empty/fully-off-screen skip for mask-driven beauty passes. Only
+            // applies when the mask machinery is available; missing machinery or an existing mask
+            // target with unknown contents is unknown coverage and always draws.
+            val isMaskDrivenBeauty = effectName == "skinSoften" || effectName == "bilateral" ||
+                (effectName == "softFocus" && node.faceMeshRegion != null)
+            if (isMaskDrivenBeauty && regionMask != null && rtPool != null) {
+                val maskExpr = effect.maskDefs[maskIdStr]
+                    ?: RegionMaskPass.BUILTIN_MASKS[maskIdStr]
+                    ?: RegionMaskPass.BUILTIN_SKIN_MASK
+                val maskWeight = effect.propertySlots.getDynamicParam("mask:$maskIdStr.weight", 1.0f)
+                val existingMaskTarget = rtPool.getNamedTarget("\$mask:$maskIdStr")
+                val skipReason = BeautyCoverageGate.skipReason(
+                    expr = maskExpr,
+                    faceState = faceState,
+                    regionMask = regionMask,
+                    maskWeight = maskWeight,
+                    maskTargetPresent = existingMaskTarget != null,
+                    boundsScratch = coverageBoundsScratch
+                )
+                if (skipReason != null) {
+                    lastSkippedBeautyCoveragePasses++
+                    beautyCoverageSkipReasons.add("${node.id}:$skipReason")
+                    continue
+                }
+                // P4.6b: opt-in occlusion skip. Never overrides an existing (supplied) mask target,
+                // whose contents are unknown; only a fresh, signature-matched zero-sample query skips.
+                if (occlusionGate != null && existingMaskTarget == null) {
+                    val occludedReason = occlusionGate.shouldSkipBeauty(faceState, regionMask)
+                    if (occludedReason != null) {
+                        occlusionGate.noteSkipped()
+                        lastSkippedBeautyCoveragePasses++
+                        beautyCoverageSkipReasons.add("${node.id}:$occludedReason")
+                        continue
+                    }
+                }
+            }
+
             // P4.1: resolve the scale and select a genuinely usable reduced-resolution target.
             // The plan is recorded even headless; the GL branch below only uses it when a full-res
             // source texture and the ping-pong chain are available.
@@ -1798,9 +1856,7 @@ class PostRenderer {
             }
 
             var skinMaskTarget: RtPool.PooledRenderTarget? = null
-            val wantsSkinMask = node.faceMeshRegion != null || effectName == "bilateral" || effectName == "skinSoften"
             if (wantsSkinMask && regionMask != null && rtPool != null) {
-                val maskIdStr = (node.faceMeshRegion ?: "skin").removePrefix("\$mask:").trim().lowercase().replace('-', '_')
                 // BUG-05: an already-supplied mask target must still gate the effect when the
                 // face state is not visible (face fade-out and pre-populated mask callers).
                 // evaluateMaskToRtPool itself skips re-evaluation while !faceState.isVisible.
@@ -2642,6 +2698,10 @@ class PostRenderer {
         if (width <= 0 || height <= 0) return 0
 
         val activeTierOverride = effect.tierOverrides[effect.activeTier]
+        // P4.6a: mirror the GPU coverage gate for the CPU photo path. Defaults match the GPU gate
+        // (skin weight 1.0, no supplied skin-mask weights).
+        lastSkippedBeautyCoveragePasses = 0
+        beautyCoverageSkipReasons.clear()
         val postNodes = ArrayList<Pair<Int, CompiledNode>>()
         val includedNodeIds = HashSet<String>()
         for (i in effect.nodes.indices) {
@@ -2800,6 +2860,38 @@ class PostRenderer {
             val params = resolveDynamicPostParams(node, effect)
             val intensity = ((params["intensity"] ?: 1.0f) * nodeOpacity).coerceIn(0f, 1f)
             if (intensity <= 0.001f) continue
+
+            // P4.6a: skip provably empty / fully off-screen mask-driven beauty passes on CPU too.
+            // A supplied skinMaskWeights array has unknown contents and always draws.
+            if (effectName == "skinSoften" || effectName == "bilateral" ||
+                (effectName == "softFocus" && node.faceMeshRegion != null)
+            ) {
+                val maskId = (node.faceMeshRegion ?: "skin").removePrefix("\$mask:").trim().lowercase().replace('-', '_')
+                val maskWeight = if (skinMaskWeights != null) 1f else effect.propertySlots.getDynamicParam("mask:$maskId.weight", 1.0f)
+                val maskPresent = evaluatedMasksCache.containsKey(maskId) ||
+                    (skinMaskWeights != null && (maskId == "skin" || node.faceMeshRegion == null))
+                val skipReason = if (maskWeight <= 0f) {
+                    BeautyCoverageGate.REASON_MASK_WEIGHT_ZERO
+                } else if (faceState == null || !faceState.isVisible) {
+                    if (maskPresent) null else BeautyCoverageGate.REASON_FACE_NOT_VISIBLE
+                } else if (faceState.landmarks == null || faceState.landmarks!!.size < UvRegistry.VERTEX_COUNT * 3) {
+                    BeautyCoverageGate.REASON_MASK_EMPTY
+                } else {
+                    val rPass = regionMaskPass ?: RegionMaskPass()
+                    val expr = effect.maskDefs[maskId]
+                        ?: RegionMaskPass.BUILTIN_MASKS[maskId]
+                        ?: RegionMaskPass.BUILTIN_SKIN_MASK
+                    val bounds = coverageBoundsScratch
+                    if (rPass.computeMaskViewBounds(expr, faceState, bounds) &&
+                        (bounds[2] < 0f || bounds[0] > 1f || bounds[3] < 0f || bounds[1] > 1f)
+                    ) BeautyCoverageGate.REASON_OFFSCREEN else null
+                }
+                if (skipReason != null) {
+                    lastSkippedBeautyCoveragePasses++
+                    beautyCoverageSkipReasons.add("${node.id}:$skipReason")
+                    continue
+                }
+            }
 
             val nodeMask = if (effectName == "skinSoften" || effectName == "bilateral") {
                 resolveNodeMask(node, defaultSkin = true)

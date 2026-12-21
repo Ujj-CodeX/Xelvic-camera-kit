@@ -359,8 +359,90 @@ object PackageBudgets {
         }
 
         warnings += tierTriangleWarnings(manifestJson, assetPathById, trianglesByPath)
+        warnings += faceMaskSizeWarnings(manifestJson, packageDir, assetPathById)
 
         return PackageValidator.ValidationResult.success(warnings)
+    }
+
+    /** P4.7: face-mask role → guidance for the mask texture's longest side, in pixels. */
+    enum class FaceMaskRole(val roleName: String, val maxLongestSide: Int) {
+        EYE_COLOR("eye color", 64),
+        LIPS("lips", 250),
+        LASHES_EYESHADOW("lashes/eyeshadow", 300),
+        BLUSH_FACE_PAINT("blush/face paint", 450)
+    }
+
+    /**
+     * P4.7: explicit, role-based face-mask size guidance (WARN-first).
+     *
+     * A role is inferred only from an explicit node declaration (`type: "eyeColor"`, or a node
+     * `region`/`mask` naming a known face-mask region) **and** a material mask asset
+     * (`params.mask` / `maskTexture` naming a declared asset). Unknown roles or materials without
+     * a mask asset emit no rule; no keyword guessing on arbitrary texture names. Warnings never
+     * reject a package.
+     */
+    private fun faceMaskSizeWarnings(
+        manifestJson: JSONObject,
+        packageDir: File,
+        assetPathById: Map<String, String>
+    ): List<String> {
+        if (!packageDir.isDirectory) return emptyList()
+        val nodes = manifestJson.optJSONArray("nodes") ?: return emptyList()
+        val materials = manifestJson.optJSONObject("materials")
+        val out = ArrayList<String>()
+        val seen = HashSet<String>()
+        for (i in 0 until nodes.length()) {
+            val node = nodes.optJSONObject(i) ?: continue
+            val role = inferFaceMaskRole(node) ?: continue
+            val materialId = node.optString("material", "").trim()
+            if (materialId.isEmpty()) continue
+            val maskAssetId = materialMaskAssetId(materials, materialId) ?: continue
+            val path = assetPathById[maskAssetId] ?: continue
+            val file = File(packageDir, path)
+            if (!file.isFile) continue
+            val dims = ImageDimensions.read(file) ?: continue
+            val longest = maxOf(dims.first, dims.second)
+            if (longest <= role.maxLongestSide) continue
+            if (!seen.add("${file.name}|${role.name}")) continue
+            out += "${CODE_PREFIX}faceMaskSize: '${file.name}' is ${dims.first}x${dims.second} " +
+                "(longest edge $longest), above the ${role.roleName} guidance of " +
+                "${role.maxLongestSide}px"
+        }
+        return out
+    }
+
+    internal fun inferFaceMaskRole(node: JSONObject): FaceMaskRole? {
+        if (node.optString("type", "").trim().equals("eyeColor", ignoreCase = true)) {
+            return FaceMaskRole.EYE_COLOR
+        }
+        val raw = node.optString(
+            "region",
+            node.optString("mask", node.optString("faceMeshRegion", ""))
+        ).trim()
+        if (raw.isEmpty()) return null
+        val id = raw.removePrefix("\$mask:").trim().lowercase().replace('-', '_')
+        return when (id) {
+            "lips", "lips_outer" -> FaceMaskRole.LIPS
+            "lashes", "eyelashes", "eyeshadow", "eye_shadow" -> FaceMaskRole.LASHES_EYESHADOW
+            "skin", "cheeks", "cheek", "blush", "face_oval", "face_paint", "facepaint" ->
+                FaceMaskRole.BLUSH_FACE_PAINT
+            else -> null
+        }
+    }
+
+    private fun materialMaskAssetId(materials: JSONObject?, materialId: String): String? {
+        val mat = materials?.optJSONObject(materialId) ?: return null
+        val params = mat.optJSONObject("params")
+        val candidates = listOf(
+            params?.optString("mask", ""),
+            params?.optString("maskTexture", ""),
+            mat.optString("maskTexture", "")
+        )
+        for (raw in candidates) {
+            val id = raw?.trim().orEmpty()
+            if (id.isNotEmpty() && !id.startsWith("$")) return id
+        }
+        return null
     }
 
     /**

@@ -120,6 +120,7 @@ The single 125.29 ms frame — with `Xelvic#pass:opaque_nodes` at 107.52 ms — 
 
 **Consequences.** `cpuFrameMs p95 = 19.02–25.99 ms` across the capture is not a CPU cost and cannot be compared against a 16.7 ms CPU budget. Both device criteria that use it as the comparator — D2 ("GPU timing never stalls a frame": `cpuFrameMs` p95 on vs off within 2 %) and D11 ("trace overhead < 1 %": same comparator) — are measured on a contaminated quantity and cannot be concluded from this run.
 
+
 ---
 
 ### 3.3 C3 — `MEMORY_RECLAIM` is emitted with an evidence string that contradicts it — **high**

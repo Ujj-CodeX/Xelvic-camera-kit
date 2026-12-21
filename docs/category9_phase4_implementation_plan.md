@@ -3,7 +3,7 @@
 
 - **Date:** 2026-12-17
 - **Authoritative scope:** `category9_snap7_performance_audit.md` §9 **Phase 4** and §7 **S3-3**, reconciled with the Phase 0–3 closure records, the current tree, and `bug_01_04_investigation.md`.
-- **Status:** **P4.1–P4.5 implemented (2026-12-17).** P4.6–P4.8 remain planned/not started. Current baseline: **730 tests, 0 failures**, **17/17** manifest-bearing packages validate, tool suite **22/22**, debug build green, hardcoding check passed. BUG-01 and BUG-03 corrective implementations are in the tree but **device-unverified**. BUG-04 and all outstanding hardware gates are preserved.
+- **Status:** **P4.1–P4.8 headless verification executed (2026-12-21).** P4.6b remains **opt-in and disabled by default** until device validation. P4.8 headless gates recorded in §14.10; **all device/hardware gates remain outstanding**. BUG-01 and BUG-03 corrective implementations are in the tree but **device-unverified**. BUG-04 and all outstanding hardware gates are preserved.
 - **Priority:** **BUG-02** — actual half/quarter-resolution beauty processing and canonical post-node tier-scale integration — is P4.1.
 - **Preserved contracts:** Category 8 R0–R7 formats/pass order/MSAA/TAA/OIT, the 128 MB RT contract, the R0 compiled-render baseline, D4 single-plan publication, D5 spring rebase, D6 planes, D7 warm-up, Phase 0 telemetry ownership, Phase 3 resource-release and owner-target safeguards, BUG-01 GL-thread/context-generation rules, and the BUG-03 package calibration (`0.39 FW`). No BUG-04 anchor/smoothing work is in scope.
 
@@ -465,3 +465,67 @@ P4.0 baseline/planner
 **Safeguards for later work:** ASTC visual parity is **tolerance-based and device-gated** (`R6-astc`), not byte-identical; tier limits and colour-space/alpha semantics are unchanged (ASTC is uploaded RGBA LDR, same texture formats as the PNG sibling); GPU memory accounting uses decoded RGBA bytes for cache pressure; GL-thread ownership and context-generation safety follow the existing TextureCache paths.
 
 **Verification:** full JVM suite **730/0** (86 classes), tool suite **22/22**, `assembleDebug` successful, **17/17** packages validate, hardcoding check PASSED. Device R6-astc parity and ASTC hardware capability are not verified here.
+
+### 14.7 P4.6a delivery record (2026-12-21)
+
+**Scope: P4.6a only (CPU frustum + empty-coverage gate). P4.6b (one-frame-late `GL_ANY_SAMPLES_PASSED` occlusion query) is deferred; no device validation performed.**
+
+| Area | Change |
+|---|---|
+| Coverage gate | New `engine/render/BeautyCoverageGate.kt` (`skipReason`): skips a mask-driven beauty pass (`skinSoften`, `bilateral`, mask-scoped `softFocus`) only when provably empty — mask weight ≤ 0 (`maskWeightZero`), face not visible with no mask target (`faceNotVisible`), visible face with missing/insufficient landmarks (`maskEmpty`), or conservative mask bounds entirely outside the viewport (`offscreen`) |
+| Bounds | `RegionMaskPass.computeMaskViewBounds` computes conservative normalized-view bounds from 1-Euro smoothed landmarks with the same view mapping as the mask producer, without the `[0.01, 0.99]` clamp so an off-screen face is not pulled onto the frame edge. Unbounded expressions (`Invert`, `TextureMask`, `LuminanceKey`, `IrisCircle`, unknown ops) return `false` = unknown coverage |
+| Safety | Unknown coverage always draws: no `regionMask`/`rtPool`, an existing `$mask:*` target (BUG-05 pre-populated mask / face fade-out), or an unbounded mask. Skipped passes are omitted from `lastPostPassPlans`, `lastExecutedPasses`, `lastRenderedPostCount`; the frame is untouched |
+| Telemetry | `lastSkippedBeautyCoveragePasses`, `lastBeautyCoverageSkipReasons` (`"<nodeId>:<reason>"`) |
+| CPU photo path | `applyPostNodesToBitmap` mirrors the same gate (supplied `skinMaskWeights` / evaluated mask = unknown → draws) |
+| Tests | `Category9Phase4BeautyCoverageUnitTest` (7): invisible face skip + unchanged frame; visible face draws; fully off-screen face skips; unbounded mask / pre-populated mask / no mask machinery always draw; mask-scoped vs unmasked `softFocus`; zero mask weight; CPU-path parity. `Category9Phase4PostScaleUnitTest` updated to use a visible tracking face (an invisible face is now correctly skipped) |
+
+**Verification:** focused JVM tests `Category9Phase4BeautyCoverageUnitTest` (7), `Category9Phase4PostScaleUnitTest` (4), `Category9Bug05ScaledPostViewportUnitTest` (4), `ChunkPrimitives2Cf1BeautyUnitTest` (11) — **26/26 pass**. No full-suite rerun, no package/tool-suite run, no device run (deferred by request). Golden output for visible faces is unchanged by construction (the gate only skips provably empty regions). Device overdraw/UI-cost check and P4.6b remain outstanding.
+
+### 14.8 P4.6b delivery record (2026-12-21)
+
+**Scope: P4.6b only (one-frame-late `GL_ANY_SAMPLES_PASSED` occlusion gate). Opt-in, disabled by default (`BeautyOcclusionGate.enabled = false`) until device validation confirms the query cost and no one-frame pop.**
+
+| Area | Change |
+|---|---|
+| Gate | New `engine/render/BeautyOcclusionGate.kt`: `OcclusionQueryBackend` (GLES3 `GlOcclusionQueryBackend` using `GL_ANY_SAMPLES_PASSED`), `OcclusionQueryDrawer` (GLES3 `GlOcclusionQueryDrawer`), and the pure state machine. `beginFrame` polls the previous query only when `GL_QUERY_RESULT_AVAILABLE`; never blocks. `issueQuery` after opaque rendering draws a depth-only, colour-masked, `GL_LEQUAL`, `glDepthMask(false)` query mesh of the conservative face region (468 face-mesh vertices expanded ×1.35 about the centroid and moved ×0.95 toward the camera so the queried region is a superset of the beauty mask). GL state is restored in `finally` |
+| Skip rule | `shouldSkipBeauty` returns `occluded` only when the previous frame's query proved zero samples, the result is from the immediately preceding frame, the context generation matches, and the current face-oval view bounds match the queried frame (centre ±0.02, size ±10%). Visible, partial, unknown, not-ready, negative, moved-face, unsupported (no query names), no-GL, custom-graph, or context-changed coverage always draws |
+| Integration | `PostRenderer.renderPass(occlusionGate = ...)` applies the gate only to mask-driven beauty (`skinSoften`, `bilateral`, mask-scoped `softFocus`) and never overrides an existing `$mask:*` target (BUG-05 unknown contents). `RenderGraph` owns `beautyOcclusionGate`, calls `beginFrame`, issues the query after `OPAQUE_NODES` for the canonical graph with a depth target, and passes the gate to the canonical post call. Skipped passes are omitted from plans/executed lists and counted in `lastSkippedBeautyCoveragePasses` / `lastBeautyCoverageSkipReasons` (`"<nodeId>:occluded"`) |
+| Ownership/context loss | Query names are tracked by `GlResourceOwner` (`trackQuery`/`untrackQuery`/`queueDeleteQuery`, drained on the GL thread, cleared by `onContextLost`/`releaseAll`). The gate's program/VAO/VBO/IBO are tracked the same way. On a generation change, `beginFrame`/`onContextLost` drop the dead-context query name **without** issuing `glDeleteQueries`; `markSurfaceLost`/`release`/`onContextRecreated` call `onContextLost`/`release` |
+| Disabled-by-default | `enabled = false`; with it false, no query is issued, no GL resources are created, and P4.6a behaviour is byte-identical |
+| Tests | `Category9Phase4BeautyOcclusionUnitTest` (6): disabled-by-default; zero-sample skip only on the next frame with a matching signature (and only for one frame); visible samples never skip; not-ready/unknown/negative/moved-face/unsupported/failed-drawer/no-GL all draw; context loss drops the pending query without GL delete and invalidates the result; `GlResourceOwner` query tracking and context-loss clearing |
+
+**Verification:** focused JVM tests `Category9Phase4BeautyOcclusionUnitTest` (6), `Category9Phase4BeautyCoverageUnitTest` (7), `Category9Phase4PostScaleUnitTest` (4), `Category9Bug05ScaledPostViewportUnitTest` (4), `Category9Phase4PrecisionLintUnitTest` (3), `Category9Phase4InvalidationUnitTest` (3), `Category9Phase3Bug01LifecycleUnitTest` (4), `ChunkPrimitives2Cf1BeautyUnitTest` (11) — **42/42 pass**. No full-suite rerun, no device run. Device validation (query cost vs. saving, no one-frame pop in a scripted yaw/pitch sweep) and enabling the flag remain outstanding.
+
+### 14.9 P4.7 delivery record (2026-12-21)
+
+**Scope: P4.7 only (texture and face-mask size validator rules). WARN-first; no package rejection; the 720×1280 2D output bound is N/A (Xelvic capture follows the encoder/stream, not a Snapchat Lens output).**
+
+| Area | Change |
+|---|---|
+| Dimension reuse | `PackageBudgets.validateContent` already checks `.png/.jpg/.jpeg/.astc/.webp` via `ImageDimensions.read` (PNG/JPEG/raw ASTC/WebP VP8/VP8L/VP8X); P4.7 reuses it for face-mask assets and adds no new reader |
+| Face-mask roles | `PackageBudgets.FaceMaskRole`: eye color 64 px, lips 250 px, lashes/eyeshadow 300 px, blush/face paint 450 px (longest side). `inferFaceMaskRole` is explicit only: node `type: "eyeColor"`, or node `region`/`mask`/`faceMeshRegion` naming a known face region (`lips`, `lashes`/`eyeshadow`, `skin`/`cheeks`/`blush`/`face_oval`); material mask asset must be `params.mask`/`params.maskTexture`/`maskTexture` naming a declared asset. Unknown roles or no mask asset emit no rule; no keyword guessing |
+| Diagnostics | `budget.faceMaskSize: '<file>' is WxH (longest edge N), above the <role> guidance of Mpx` appended to `validateContent` warnings only — never a rejection |
+| Mirror | `tools/validate_package.py`: `_infer_face_mask_role`, `_material_mask_asset_id`, `face_mask_size_warnings`, wired into `validate_budgets`; emits the same warning strings as `Warning:` lines |
+| Compatibility | The 17-package bundled corpus produces no `faceMaskSize` warnings and keeps identical validation status (only `ref_face_paint` declares a material mask, 128×128, within guidance); Phase 2 WARN/ERROR semantics unchanged |
+| Tests | `Category9Phase4FaceMaskGuidanceUnitTest` (4): explicit role inference, oversized lips mask warns without rejection / at-limit and unknown silent, ASTC+WebP mask dimensions, bundled corpus unchanged; `tools/test_face_mask_guidance.py` (3) mirrors |
+
+**Verification:** focused JVM tests `Category9Phase4FaceMaskGuidanceUnitTest` (4), `Category9Phase4MipmapAstcUnitTest` (8), `Category9Phase4PassUsageUnitTest` (3), `Category9Phase2BudgetEnforcementUnitTest` (26) — **41/41 pass**; Python `tools/test_face_mask_guidance.py` (3) and `tools/test_pass_usage.py` (2) pass. No full-suite rerun, no device run (no device gate applies to this validation-only change).
+
+### 14.10 P4.8 headless verification record (2026-12-21)
+
+**Scope: §10.1 headless gates only. No device run; no hardware claim.**
+
+| Gate | Command / scope | Result |
+|---|---|---|
+| Full JVM suite | `:app:testDebugUnitTest --offline` | **792 tests, 4 failures** — all 4 in `Category9Bug09CameraTransformUnitTest` (pre-existing: `CameraInputSurface.computeSingleOwnerInputMatrix` carries a dated 2026-12-19 "TEMPORARY device A/B baseline" revert, untouched by Phase 4; `docs/bug_09_camera_transform_resolution.md` records 8/8 before that revert). **No Phase 4 regression**: all P4.1–P4.7 tests and all other classes pass |
+| Category 8 regression gates | `:app:testDebugUnitTest --tests "com.example.Category8*"` | **20 classes, 109 tests, 0 failures** (R0 contract lock, R1–R7, golden gates, hardening) |
+| Python tool suite | `tools/test_analyze_soak.py` (3), `test_astc_validation.py` (4), `test_capture_device_evidence.py` (13), `test_face_mask_guidance.py` (3), `test_pass_usage.py` (2) | **5/5 files, 25/25 tests OK** |
+| Bundled packages | `tools/validate_package.py` over every manifest-bearing folder | **23/23 validate** (corpus has grown from 17 to 23; all pass) |
+| `assembleDebug` | `:app:assembleDebug --offline` | **BUILD SUCCESSFUL** (`app/build/outputs/apk/debug/app-debug.apk`) |
+| Hardcoding check | `tools/check_hardcoding.py` | **PASSED** — zero filter-specific identifiers in engine sources |
+
+**P4.6b state:** `BeautyOcclusionGate.enabled = false` by default, unchanged; no query issued and no GL resources created unless explicitly enabled.
+
+**Confirmed regressions introduced by Phase 4:** none. No code was changed in this pass. The 4 `Category9Bug09CameraTransformUnitTest` failures are the pre-existing temporary BUG-09 A/B baseline in `CameraInputSurface.kt` (dated 2026-12-19, before Phase 4), not a Phase 4 regression; left untouched per scope.
+
+**Outstanding hardware gates (unchanged, §10.2):** BUG-02 Tier B A/B (`no_makeup_beauty`, 0.5/0.25 vs 1.0, 30 s, `gpuFrameMs`/frame p95 + visual review); P4.2 RenderDoc/AGI transient load/store check; P4.5/R6-astc ASTC-vs-PNG tolerance parity; P4.6a device overdraw/UI cost check; P4.6b device validation (query cost vs. saving, no one-frame pop in a scripted yaw/pitch sweep) before enabling; BUG-01/BUG-03 device repro/calibration; BUG-04 opt-in rigid attachment (not Phase 4). **No device acceptance is claimed.**
