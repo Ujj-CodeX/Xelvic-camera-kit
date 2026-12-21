@@ -38,6 +38,10 @@ jobs:
         python tools/validate_package.py app/src/main/assets/filters/ref_sticker_2d
         python tools/validate_package.py app/src/main/assets/filters/ref_face_paint
 
+    - name: Run Authoring Hygiene Check on All Shipped Packages
+      run: |
+        python tools/package_hygiene.py app/src/main/assets/filters
+
     - name: Run CI Hardcoding Enforcement Check
       run: |
         python tools/check_hardcoding.py

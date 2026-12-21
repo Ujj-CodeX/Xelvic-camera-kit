@@ -271,6 +271,7 @@ object PackageBudgets {
         // Per-tier reporting below needs triangles keyed by file and a node's asset → its path.
         val trianglesByPath = HashMap<String, Long>()
         val assetPathById = HashMap<String, String>()
+        val imageAssets = ArrayList<Pair<String, File>>()
         val assets = manifestJson.optJSONArray("assets")
         if (assets != null && packageDir.isDirectory) {
             val counted = HashSet<String>()
@@ -295,6 +296,7 @@ object PackageBudgets {
                 when (file.extension.lowercase()) {
                     "png", "jpg", "jpeg", "astc", "webp" -> {
                         if (!firstSighting) continue
+                        imageAssets += path.replace('\\', '/') to file
                         val dims = ImageDimensions.read(file) ?: continue
                         val longest = maxOf(dims.first, dims.second)
                         val declaredDim = budgets.maxTextureDim
@@ -326,6 +328,18 @@ object PackageBudgets {
                         if (firstSighting) {
                             triangles += census.triangles
                             skinnedTriangles += census.skinnedTriangles
+                            for ((clip, duration) in census.animationDurationsSec) {
+                                if (duration > GlbCensus.MAX_ANIMATION_SECONDS) {
+                                    val seconds = String.format(
+                                        java.util.Locale.US, "%.2f", duration
+                                    )
+                                    warnings += "${CODE_PREFIX}animationLength: '${file.name}' clip " +
+                                        "'$clip' is ${seconds}s, above the 18s guidance"
+                                }
+                            }
+                            for (issue in census.attributeFormatIssues) {
+                                warnings += "${CODE_PREFIX}vertexFormat: '${file.name}' $issue"
+                            }
                         }
                     }
                 }
@@ -360,8 +374,102 @@ object PackageBudgets {
 
         warnings += tierTriangleWarnings(manifestJson, assetPathById, trianglesByPath)
         warnings += faceMaskSizeWarnings(manifestJson, packageDir, assetPathById)
+        warnings += duplicateTextureWarnings(imageAssets)
+        warnings += orphanFileWarnings(manifestJson, packageDir)
 
         return PackageValidator.ValidationResult.success(warnings)
+    }
+
+    /**
+     * Category 9 Phase 6 (P18, engine half): declared image assets with identical bytes are
+     * duplicate content, not two textures. WARN-first; a package still loads.
+     */
+    private fun duplicateTextureWarnings(imageAssets: List<Pair<String, File>>): List<String> {
+        if (imageAssets.size < 2) return emptyList()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val firstByHash = HashMap<String, String>()
+        val out = ArrayList<String>()
+        for ((path, file) in imageAssets) {
+            if (!file.isFile) continue
+            val hash = try {
+                digest.reset()
+                file.inputStream().use { input ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            } catch (_: Exception) {
+                continue
+            }
+            val first = firstByHash[hash]
+            if (first == null) {
+                firstByHash[hash] = path
+            } else {
+                out += "${CODE_PREFIX}textureDuplicate: '$path' has identical bytes to '$first'"
+            }
+        }
+        return out
+    }
+
+    /**
+     * Category 9 Phase 6 (P33, engine half): regular files under the package root that no manifest
+     * string references (source scripts, reference images, README, validation reports) are reported
+     * with their byte contribution to the directory-total budget. An ASTC asset's sibling
+     * PNG/JPG/WebP fallback is a known runtime asset and is not an orphan.
+     */
+    private fun orphanFileWarnings(manifestJson: JSONObject, packageDir: File): List<String> {
+        if (!packageDir.isDirectory) return emptyList()
+        val referenced = HashSet<String>()
+        collectManifestPaths(manifestJson, referenced)
+        referenced.add("manifest.json")
+        val known = HashSet(referenced)
+        for (ref in referenced) {
+            if (!ref.endsWith(".astc", ignoreCase = true)) continue
+            val base = ref.substringBeforeLast('.')
+            for (ext in listOf("png", "jpg", "jpeg", "webp")) known.add("$base.$ext")
+        }
+        val files = packageDir.walkTopDown()
+            .filter { it.isFile }
+            .map { it to it.relativeTo(packageDir).path.replace('\\', '/') }
+            .sortedBy { it.second }
+        val out = ArrayList<String>()
+        val seenCanonical = HashSet<String>()
+        for ((file, rel) in files) {
+            val canonical = try {
+                file.canonicalPath
+            } catch (_: Exception) {
+                file.absolutePath
+            }
+            if (!seenCanonical.add(canonical)) continue
+            if (rel in known) continue
+            out += "${CODE_PREFIX}orphanFile: '$rel' is not referenced by the manifest " +
+                "(${file.length()} bytes)"
+        }
+        return out
+    }
+
+    private fun collectManifestPaths(value: Any?, out: MutableSet<String>) {
+        when (value) {
+            is JSONObject -> {
+                for (key in value.keys()) collectManifestPaths(value.opt(key), out)
+            }
+            is JSONArray -> {
+                for (i in 0 until value.length()) collectManifestPaths(value.opt(i), out)
+            }
+            is String -> normalizeRelativePath(value)?.let { out.add(it) }
+        }
+    }
+
+    private fun normalizeRelativePath(raw: String): String? {
+        var s = raw.trim().replace('\\', '/')
+        if (s.isEmpty() || s.contains('\n') || s.startsWith("#")) return null
+        while (s.startsWith("./")) s = s.substring(2)
+        s = s.trimStart('/')
+        return s.ifEmpty { null }
     }
 
     /** P4.7: face-mask role → guidance for the mask texture's longest side, in pixels. */

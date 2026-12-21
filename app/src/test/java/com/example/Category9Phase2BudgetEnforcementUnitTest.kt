@@ -586,9 +586,12 @@ class Category9Phase2BudgetEnforcementUnitTest {
             val manifest = JSONObject(File(dir, "manifest.json").readText())
             val result = PackageBudgets.validateContent(manifest, dir)
             assertTrue("${dir.name} must pass the budget check: ${result.errorReason}", result.isValid)
+            val nonHygieneWarnings = result.warnings.filterNot {
+                it.startsWith("budget.orphanFile:")
+            }
             assertTrue(
-                "${dir.name} must produce no budget warnings: ${result.warnings}",
-                result.warnings.isEmpty()
+                "${dir.name} must produce no budget warnings: $nonHygieneWarnings",
+                nonHygieneWarnings.isEmpty()
             )
         }
     }
@@ -681,7 +684,14 @@ class Category9Phase2BudgetEnforcementUnitTest {
     ): File {
         val json = JSONObject().apply {
             put("asset", JSONObject().put("version", "2.0"))
-            put("accessors", JSONArray().put(JSONObject().put("count", triangles * 3)))
+            put(
+                "accessors",
+                JSONArray().put(
+                    JSONObject().put("count", triangles * 3)
+                        .put("componentType", 5126)
+                        .put("type", "VEC3")
+                )
+            )
             val attributes = JSONObject().put("POSITION", 0)
             if (skinned) attributes.put("JOINTS_0", 0)
             val primitive = JSONObject().apply {

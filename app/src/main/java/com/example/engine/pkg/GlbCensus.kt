@@ -45,12 +45,23 @@ object GlbCensus {
          */
         val unsupportedRequiredExtensions: List<String>,
         /** False when the container or its JSON chunk could not be read at all. */
-        val readable: Boolean
+        val readable: Boolean,
+        /** Category 9 Phase 6 (P28): `(clipName, durationSeconds)` for every declared animation. */
+        val animationDurationsSec: List<Pair<String, Float>> = emptyList(),
+        /**
+         * Category 9 Phase 6 (P31): primitive attribute declarations outside the glTF 2.0 core
+         * attribute format table. Valid core formats (including FLOAT POSITION/NORMAL/TANGENT and
+         * FLOAT TEXCOORD/COLOR/WEIGHTS) produce nothing here.
+         */
+        val attributeFormatIssues: List<String> = emptyList()
     ) {
         companion object {
             val UNREADABLE = Census(0L, 0L, emptyList(), readable = false)
         }
     }
+
+    /** Category 9 Phase 6 (P28): authoring guidance for GLB animation clip length. */
+    const val MAX_ANIMATION_SECONDS = 18.0f
 
     /**
      * Reads the census for [file].
@@ -100,6 +111,7 @@ object GlbCensus {
         val accessors = gltf.optJSONArray("accessors")
         var triangles = 0L
         var skinned = 0L
+        val formatIssues = ArrayList<String>()
         val meshes = gltf.optJSONArray("meshes")
         if (meshes != null) {
             for (mi in 0 until meshes.length()) {
@@ -108,13 +120,101 @@ object GlbCensus {
                     val primitive = primitives.optJSONObject(pi) ?: continue
                     val count = primitiveTriangleCount(primitive, accessors)
                     triangles += count
-                    if (primitive.optJSONObject("attributes")?.has("JOINTS_0") == true) {
+                    val attributes = primitive.optJSONObject("attributes")
+                    if (attributes?.has("JOINTS_0") == true) {
                         skinned += count
+                    }
+                    if (attributes != null && accessors != null) {
+                        for (key in attributes.keys()) {
+                            val accessorIdx = attributes.optInt(key, -1)
+                            if (accessorIdx < 0 || accessorIdx >= accessors.length()) continue
+                            val accessor = accessors.optJSONObject(accessorIdx) ?: continue
+                            val issue = attributeFormatIssue(key, accessor) ?: continue
+                            formatIssues += "primitive $mi/$pi attribute '$key' $issue"
+                        }
                     }
                 }
             }
         }
-        return Census(triangles, skinned, unsupported, readable = true)
+        val animationDurations = ArrayList<Pair<String, Float>>()
+        val animations = gltf.optJSONArray("animations")
+        if (animations != null) {
+            for (ai in 0 until animations.length()) {
+                val anim = animations.optJSONObject(ai) ?: continue
+                val name = anim.optString("name", "anim_$ai")
+                val samplers = anim.optJSONArray("samplers") ?: continue
+                var maxDuration = -1.0
+                for (si in 0 until samplers.length()) {
+                    val inputIdx = samplers.optJSONObject(si)?.optInt("input", -1) ?: -1
+                    if (inputIdx < 0 || accessors == null || inputIdx >= accessors.length()) continue
+                    val max = accessors.optJSONObject(inputIdx)?.opt("max") ?: continue
+                    val duration = when (max) {
+                        is Number -> max.toDouble()
+                        is JSONArray -> if (max.length() > 0) max.optDouble(0, -1.0) else -1.0
+                        else -> -1.0
+                    }
+                    if (duration > maxDuration) maxDuration = duration
+                }
+                if (maxDuration >= 0.0) animationDurations += name to maxDuration.toFloat()
+            }
+        }
+        return Census(
+            triangles,
+            skinned,
+            unsupported,
+            readable = true,
+            animationDurationsSec = animationDurations,
+            attributeFormatIssues = formatIssues
+        )
+    }
+
+    /**
+     * P31: returns a reason when [accessor] is outside the glTF 2.0 core attribute format table,
+     * or `null` for every valid format. POSITION/NORMAL/TANGENT are FLOAT by spec; TEXCOORD/COLOR/
+     * WEIGHTS may be FLOAT or normalised integer tuples, so valid FLOAT declarations are not
+     * flagged. The check is advisory: the structural validator owns hard rejection.
+     */
+    private fun attributeFormatIssue(attribute: String, accessor: JSONObject): String? {
+        val ct = accessor.optInt("componentType", -1)
+        val type = accessor.optString("type", "")
+        val normalized = accessor.optBoolean("normalized", false)
+        val expected: String? = when {
+            attribute == "POSITION" ->
+                if (ct == 5126 && type == "VEC3" && !normalized) null else
+                    "FLOAT VEC3 and normalized=false"
+            attribute == "NORMAL" ->
+                if (ct == 5126 && type == "VEC3" && !normalized) null else
+                    "FLOAT VEC3 and normalized=false"
+            attribute == "TANGENT" ->
+                if (ct == 5126 && type == "VEC4" && !normalized) null else
+                    "FLOAT VEC4 and normalized=false"
+            attribute.startsWith("TEXCOORD_") -> when {
+                type != "VEC2" -> "VEC2 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+                ct == 5126 && !normalized -> null
+                (ct == 5121 || ct == 5123) && normalized -> null
+                else -> "VEC2 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+            }
+            attribute.startsWith("COLOR_") -> when {
+                type != "VEC3" && type != "VEC4" ->
+                    "VEC3/VEC4 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+                ct == 5126 && !normalized -> null
+                (ct == 5121 || ct == 5123) && normalized -> null
+                else -> "VEC3/VEC4 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+            }
+            attribute.startsWith("JOINTS_") ->
+                if (type == "VEC4" && (ct == 5121 || ct == 5123) && !normalized) null else
+                    "VEC4 UNSIGNED_BYTE/UNSIGNED_SHORT and normalized=false"
+            attribute.startsWith("WEIGHTS_") -> when {
+                type != "VEC4" ->
+                    "VEC4 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+                ct == 5126 && !normalized -> null
+                (ct == 5121 || ct == 5123) && normalized -> null
+                else -> "VEC4 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+            }
+            else -> null
+        }
+        if (expected == null) return null
+        return "uses componentType $ct $type normalized=$normalized; expected $expected"
     }
 
     /**

@@ -10,6 +10,7 @@ import os
 import json
 import hashlib
 import struct
+import zlib
 
 try:
     import jsonschema
@@ -344,6 +345,12 @@ def validate_budgets(manifest, package_dir):
         # P4.7 parity: explicit role-based face-mask size guidance, mirroring PackageBudgets.
         warnings.extend(face_mask_size_warnings(manifest, package_dir))
 
+        # Category 9 Phase 6 (P6.0): WARN-first authoring hygiene, mirroring PackageBudgets.
+        warnings.extend(glb_authoring_warnings(manifest, package_dir))
+        warnings.extend(duplicate_texture_warnings(manifest, package_dir))
+        warnings.extend(orphan_file_warnings(manifest, package_dir))
+        warnings.extend(texture_empty_space_warnings(manifest, package_dir))
+
     return errors, warnings
 
 
@@ -431,6 +438,417 @@ def face_mask_size_warnings(manifest, package_dir):
         warnings.append(
             f"budget.faceMaskSize: '{os.path.basename(full)}' is {dims[0]}x{dims[1]} "
             f"(longest edge {longest}), above the {role_name} guidance of {limit}px"
+        )
+    return warnings
+
+
+# ---------------------------------------------------------------------------------------------------
+# Category 9 Phase 6 (P6.0): WARN-first authoring hygiene.
+# - P28 animation length, P31 glTF attribute format, P18 duplicate/empty textures,
+#   orphan/source files. All rules are advisory and never reject a package.
+# ---------------------------------------------------------------------------------------------------
+
+GLB_MAX_ANIMATION_SECONDS = 18.0
+TEXTURE_EMPTY_SPACE_GUIDANCE = 0.5
+ALPHA_BLEND_MODES = {"alpha", "premultiplied", "premultiplied_alpha", "alpha_premultiplied",
+                     "additive", "screen", "translucent", "blend"}
+
+
+def read_glb_json(path):
+    """Returns the JSON chunk of a GLB, or None when the container is unreadable."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if len(data) < 20:
+        return None
+    magic, version, total = struct.unpack_from("<III", data, 0)
+    if magic != 0x46546C67 or version != 2 or total != len(data):
+        return None
+    chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
+    if chunk_type != 0x4E4F534A or chunk_len <= 0 or 20 + chunk_len > len(data):
+        return None
+    try:
+        return json.loads(data[20:20 + chunk_len].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def _attribute_format_reason(attribute, accessor):
+    """Mirror of GlbCensus.attributeFormatIssue: None for every valid core glTF format."""
+    ct = accessor.get("componentType", -1)
+    if not isinstance(ct, int) or isinstance(ct, bool):
+        ct = -1
+    atype = str(accessor.get("type", ""))
+    normalized = bool(accessor.get("normalized", False))
+    expected = None
+
+    def reason(text):
+        return (f"uses componentType {ct} {atype} normalized={str(normalized).lower()}; "
+                f"expected {text}")
+
+    if attribute == "POSITION":
+        if not (ct == 5126 and atype == "VEC3" and not normalized):
+            expected = "FLOAT VEC3 and normalized=false"
+    elif attribute == "NORMAL":
+        if not (ct == 5126 and atype == "VEC3" and not normalized):
+            expected = "FLOAT VEC3 and normalized=false"
+    elif attribute == "TANGENT":
+        if not (ct == 5126 and atype == "VEC4" and not normalized):
+            expected = "FLOAT VEC4 and normalized=false"
+    elif attribute.startswith("TEXCOORD_"):
+        if not (atype == "VEC2" and ((ct == 5126 and not normalized) or
+                                     (ct in (5121, 5123) and normalized))):
+            expected = "VEC2 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+    elif attribute.startswith("COLOR_"):
+        if not (atype in ("VEC3", "VEC4") and ((ct == 5126 and not normalized) or
+                                               (ct in (5121, 5123) and normalized))):
+            expected = "VEC3/VEC4 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+    elif attribute.startswith("JOINTS_"):
+        if not (atype == "VEC4" and ct in (5121, 5123) and not normalized):
+            expected = "VEC4 UNSIGNED_BYTE/UNSIGNED_SHORT and normalized=false"
+    elif attribute.startswith("WEIGHTS_"):
+        if not (atype == "VEC4" and ((ct == 5126 and not normalized) or
+                                     (ct in (5121, 5123) and normalized))):
+            expected = "VEC4 (FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT)"
+    if expected is None:
+        return None
+    return reason(expected)
+
+
+def glb_authoring_warnings(manifest, package_dir):
+    """P28 animation length and P31 attribute-format warnings for declared GLB assets."""
+    warnings = []
+    seen = set()
+    for a in manifest.get("assets", []) or []:
+        if not isinstance(a, dict):
+            continue
+        rel = a.get("path") or a.get("uri")
+        if not rel or not str(rel).lower().endswith(".glb"):
+            continue
+        full = os.path.join(package_dir, rel)
+        if not os.path.isfile(full):
+            continue
+        real = os.path.realpath(full)
+        if real in seen:
+            continue
+        seen.add(real)
+        gltf = read_glb_json(full)
+        if not isinstance(gltf, dict):
+            continue
+        name = os.path.basename(full)
+        accessors = gltf.get("accessors") or []
+        for mi, mesh in enumerate(gltf.get("meshes") or []):
+            if not isinstance(mesh, dict):
+                continue
+            for pi, primitive in enumerate(mesh.get("primitives") or []):
+                if not isinstance(primitive, dict):
+                    continue
+                attrs = primitive.get("attributes") or {}
+                if not isinstance(attrs, dict):
+                    continue
+                for key, idx in attrs.items():
+                    if (not isinstance(idx, int) or idx < 0 or idx >= len(accessors)
+                            or not isinstance(accessors[idx], dict)):
+                        continue
+                    reason = _attribute_format_reason(str(key), accessors[idx])
+                    if reason:
+                        warnings.append(
+                            f"budget.vertexFormat: '{name}' primitive {mi}/{pi} "
+                            f"attribute '{key}' {reason}"
+                        )
+        for ai, anim in enumerate(gltf.get("animations") or []):
+            if not isinstance(anim, dict):
+                continue
+            clip = anim.get("name") or f"anim_{ai}"
+            best = -1.0
+            for sampler in anim.get("samplers") or []:
+                if not isinstance(sampler, dict):
+                    continue
+                idx = sampler.get("input")
+                if (not isinstance(idx, int) or idx < 0 or idx >= len(accessors)
+                        or not isinstance(accessors[idx], dict)):
+                    continue
+                mx = accessors[idx].get("max")
+                if isinstance(mx, bool):
+                    continue
+                if isinstance(mx, (int, float)):
+                    duration = float(mx)
+                elif isinstance(mx, list) and mx and isinstance(mx[0], (int, float)):
+                    duration = float(mx[0])
+                else:
+                    continue
+                if duration > best:
+                    best = duration
+            if best > GLB_MAX_ANIMATION_SECONDS:
+                warnings.append(
+                    f"budget.animationLength: '{name}' clip '{clip}' is {best:.2f}s, "
+                    f"above the 18s guidance"
+                )
+    return warnings
+
+
+def duplicate_texture_warnings(manifest, package_dir):
+    """P18 uniqueness: declared image assets with identical bytes within one package."""
+    image_exts = (".png", ".jpg", ".jpeg", ".astc", ".webp")
+    first_by_hash = {}
+    warnings = []
+    seen = set()
+    for a in manifest.get("assets", []) or []:
+        if not isinstance(a, dict):
+            continue
+        rel = a.get("path") or a.get("uri")
+        if not rel:
+            continue
+        full = os.path.join(package_dir, rel)
+        if not os.path.isfile(full) or os.path.splitext(full)[1].lower() not in image_exts:
+            continue
+        real = os.path.realpath(full)
+        if real in seen:
+            continue
+        seen.add(real)
+        digest = sha256_file(full)
+        rel_norm = str(rel).replace("\\", "/")
+        if digest in first_by_hash:
+            warnings.append(
+                f"budget.textureDuplicate: '{rel_norm}' has identical bytes to "
+                f"'{first_by_hash[digest]}'"
+            )
+        else:
+            first_by_hash[digest] = rel_norm
+    return warnings
+
+
+def _collect_manifest_strings(value, out):
+    if isinstance(value, dict):
+        for v in value.values():
+            _collect_manifest_strings(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _collect_manifest_strings(v, out)
+    elif isinstance(value, str):
+        s = value.strip().replace("\\", "/")
+        if not s or "\n" in s or s.startswith("#"):
+            return
+        while s.startswith("./"):
+            s = s[2:]
+        s = s.lstrip("/")
+        if s:
+            out.add(s)
+
+
+def orphan_file_warnings(manifest, package_dir):
+    """P33 hygiene: regular files no manifest string references (source/authoring artefacts)."""
+    referenced = set()
+    _collect_manifest_strings(manifest, referenced)
+    referenced.add("manifest.json")
+    known = set(referenced)
+    for ref in referenced:
+        if ref.lower().endswith(".astc"):
+            base = ref[:ref.rfind(".")]
+            for ext in ("png", "jpg", "jpeg", "webp"):
+                known.add(f"{base}.{ext}")
+    files = []
+    for root, _dirs, names in os.walk(package_dir):
+        for name in names:
+            full = os.path.join(root, name)
+            if not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, package_dir).replace("\\", "/")
+            files.append((rel, full))
+    files.sort(key=lambda item: item[0])
+    warnings = []
+    seen = set()
+    for rel, full in files:
+        real = os.path.realpath(full)
+        if real in seen:
+            continue
+        seen.add(real)
+        if rel in known:
+            continue
+        warnings.append(
+            f"budget.orphanFile: '{rel}' is not referenced by the manifest "
+            f"({os.path.getsize(full)} bytes)"
+        )
+    return warnings
+
+
+def _alpha_intentional_asset_ids(manifest):
+    """Asset ids whose transparency is content (alpha blend, face texture, mask, sprite)."""
+    assets_by_id = {
+        a.get("id"): a for a in (manifest.get("assets", []) or [])
+        if isinstance(a, dict) and a.get("id")
+    }
+    intentional = set()
+    for asset_id, a in assets_by_id.items():
+        if str(a.get("type", "")).strip().lower() == "mask":
+            intentional.add(asset_id)
+
+    def mark_refs(value):
+        if isinstance(value, str):
+            if value in assets_by_id:
+                intentional.add(value)
+        elif isinstance(value, dict):
+            for v in value.values():
+                mark_refs(v)
+        elif isinstance(value, list):
+            for v in value:
+                mark_refs(v)
+
+    materials = manifest.get("materials") if isinstance(manifest.get("materials"), dict) else {}
+    alpha_material_ids = set()
+    for material_id, mat in materials.items():
+        if not isinstance(mat, dict):
+            continue
+        template = str(mat.get("template", "")).lower()
+        params = mat.get("params") if isinstance(mat.get("params"), dict) else {}
+        blend = str(mat.get("blend", "")).strip().lower()
+        if (blend in ALPHA_BLEND_MODES or template.startswith("facetexture")
+                or "mask" in params or "maskTexture" in mat):
+            alpha_material_ids.add(material_id)
+            mark_refs(params)
+            mark_refs(mat.get("maskTexture"))
+    for node in manifest.get("nodes", []) or []:
+        if not isinstance(node, dict):
+            continue
+        if node.get("material") in alpha_material_ids:
+            if node.get("asset") in assets_by_id:
+                intentional.add(node["asset"])
+        if (str(node.get("type", "")).lower() in ("sprite", "overlay", "facemesh")
+                and node.get("asset") in assets_by_id):
+            intentional.add(node["asset"])
+    return intentional
+
+
+def _png_alpha_stats(path):
+    """Returns (empty_fraction, has_semi_transparent) for an 8-bit non-interlaced RGBA PNG."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    idat = bytearray()
+    width = height = bit_depth = color_type = interlace = None
+    while pos + 8 <= len(data):
+        length, ctype = struct.unpack_from(">I4s", data, pos)
+        pos += 8
+        chunk = data[pos:pos + length]
+        pos += length + 4
+        if ctype == b"IHDR" and len(chunk) >= 13:
+            width, height, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(
+                ">IIBBBBB", chunk[:13])
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+    if (bit_depth != 8 or color_type != 6 or interlace != 0 or not width or not height):
+        return None
+    try:
+        raw = zlib.decompress(bytes(idat))
+    except zlib.error:
+        return None
+    bpp = 4
+    stride = width * bpp
+    if len(raw) < height * (stride + 1):
+        return None
+    prev = bytearray(stride)
+    idx = 0
+    min_x, min_y, max_x, max_y = width, height, -1, -1
+    has_semi = False
+    for y in range(height):
+        ftype = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx:idx + stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pred) & 0xFF
+        elif ftype != 0:
+            return None
+        for x in range(width):
+            alpha = row[x * bpp + 3]
+            if alpha:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+                if alpha < 255:
+                    has_semi = True
+        prev = row
+    if max_x < 0:
+        return (1.0, has_semi)
+    bbox = (max_x - min_x + 1) * (max_y - min_y + 1)
+    return (1.0 - (bbox / float(width * height)), has_semi)
+
+
+def texture_empty_space_warnings(manifest, package_dir):
+    """P18 empty-space WARN for declared PNG textures (>50% transparent padding).
+
+    Intentional transparency is preserved: alpha-blended/mask/faceTexture/sprite assets, any
+    image with semi-transparent pixels, and ASTC sibling fallback images are never flagged.
+    """
+    intentional = _alpha_intentional_asset_ids(manifest)
+    fallbacks = set()
+    for a in manifest.get("assets", []) or []:
+        if not isinstance(a, dict):
+            continue
+        rel = str(a.get("path") or a.get("uri") or "").replace("\\", "/")
+        if rel.lower().endswith(".astc"):
+            base = rel[:rel.rfind(".")]
+            for ext in ("png", "jpg", "jpeg", "webp"):
+                fallbacks.add(f"{base}.{ext}")
+    warnings = []
+    seen = set()
+    for a in manifest.get("assets", []) or []:
+        if not isinstance(a, dict):
+            continue
+        asset_id = a.get("id")
+        rel = str(a.get("path") or a.get("uri") or "").replace("\\", "/")
+        if not rel.lower().endswith(".png"):
+            continue
+        if asset_id in intentional or rel in fallbacks:
+            continue
+        full = os.path.join(package_dir, rel.replace("/", os.sep))
+        if not os.path.isfile(full):
+            continue
+        real = os.path.realpath(full)
+        if real in seen:
+            continue
+        seen.add(real)
+        stats = _png_alpha_stats(full)
+        if stats is None:
+            continue
+        empty_fraction, has_semi = stats
+        if has_semi or empty_fraction <= TEXTURE_EMPTY_SPACE_GUIDANCE:
+            continue
+        pct = int(round(empty_fraction * 100))
+        warnings.append(
+            f"budget.textureEmpty: '{os.path.basename(full)}' is {pct}% empty transparent space, "
+            f"above the 50% guidance"
         )
     return warnings
 
