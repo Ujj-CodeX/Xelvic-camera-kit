@@ -1,0 +1,139 @@
+{
+  "schema": "xelvic.category9.gates/1",
+  "gates": [
+    {
+      "id": "C9-LAT",
+      "group": "LATENCY",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "coldstart",
+      "ci_tests": ["com.example.Category9Phase0InstrumentationUnitTest"],
+      "prerequisites": [],
+      "thresholds": {"lat_ms_max": 650}
+    },
+    {
+      "id": "C9-FRAME-P95",
+      "group": "FRAME_BUDGET",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "steady",
+      "ci_tests": [
+        "com.example.GovernorAndLightingE1UnitTest",
+        "com.example.LatencyProbeUnitTest",
+        "com.example.FrameIntervalEstimatorUnitTest"
+      ],
+      "prerequisites": [],
+      "thresholds": {
+        "p95_ms_max_mid": 33.0,
+        "p95_ms_max_flagship": 16.6,
+        "entry_min_fps_min": 15.0,
+        "target_fps": 30.0
+      }
+    },
+    {
+      "id": "C9-RAM",
+      "group": "MEMORY",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "steady",
+      "ci_tests": ["com.example.Category9Phase0InstrumentationUnitTest"],
+      "prerequisites": [],
+      "thresholds": {"resident_ram_mb_max": 150}
+    },
+    {
+      "id": "C9-RT-BYTES",
+      "group": "MEMORY",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "steady",
+      "ci_tests": [
+        "com.example.RtMemoryBudgetUnitTest",
+        "com.example.Category9Phase3OwnerTargetsUnitTest",
+        "com.example.GovernorPhase1ClosureUnitTest"
+      ],
+      "prerequisites": [],
+      "thresholds": {"rt_bytes_max_mb": 128}
+    },
+    {
+      "id": "C9-THERMAL-KNEE",
+      "group": "THERMAL",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "soak",
+      "ci_tests": ["com.example.Category9Phase3ThermalPolicyUnitTest"],
+      "prerequisites": [],
+      "thresholds": {"p99_delta_max_vsync": 1}
+    },
+    {
+      "id": "C9-NO-OSCILLATION",
+      "group": "STABILITY",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "steady",
+      "ci_tests": [
+        "com.example.GovernorAndLightingE1UnitTest",
+        "com.example.GovernorWarmupAndFloorUnitTest"
+      ],
+      "prerequisites": [],
+      "thresholds": {"dwell_ms": 3000, "stability_window_ms": 60000}
+    },
+    {
+      "id": "C9-AA-SHED",
+      "group": "ADAPTATION",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "recovery",
+      "ci_tests": [
+        "com.example.GovernorLivePathAaUnitTest",
+        "com.example.GovernorPhase1ClosureUnitTest"
+      ],
+      "prerequisites": ["category8-device-verification"],
+      "thresholds": {"msaa_samples_after_shed": 1}
+    },
+    {
+      "id": "C9-ANALYSIS-SHED",
+      "group": "ADAPTATION",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "recovery",
+      "ci_tests": ["com.example.GovernorPhase1ClosureUnitTest"],
+      "prerequisites": [],
+      "thresholds": {
+        "analysis_sizes_px": [320, 256, 224],
+        "default_floor_px": 320,
+        "default_floor_deferred": true
+      }
+    },
+    {
+      "id": "C9-SOAK",
+      "group": "STABILITY",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "soak",
+      "ci_tests": ["tools/test_analyze_soak.py"],
+      "prerequisites": [],
+      "thresholds": {
+        "soak_p99_ratio_max": 1.10,
+        "segments_s": [0, 120, 300, 480, 600]
+      }
+    },
+    {
+      "id": "C9-RECLAIM",
+      "group": "MEMORY",
+      "automation": "CI_AND_DEVICE",
+      "source_scenario": "soak",
+      "ci_tests": ["tools/test_analyze_soak.py"],
+      "prerequisites": [],
+      "thresholds": {"monotonic_reclaim_is_fail": true}
+    },
+    {
+      "id": "C9-PENDING-BUFFER",
+      "group": "STABILITY",
+      "automation": "BLOCKED",
+      "source_scenario": "steady",
+      "ci_tests": ["com.example.Category9Phase0InstrumentationUnitTest"],
+      "prerequisites": ["buffer-queue-depth-signal"],
+      "thresholds": {"max_oscillation": 0}
+    },
+    {
+      "id": "C9-INSTR-OVERHEAD",
+      "group": "PREREQUISITE",
+      "automation": "BLOCKED",
+      "source_scenario": "steady",
+      "ci_tests": ["com.example.Category9Phase0InstrumentationUnitTest"],
+      "prerequisites": ["instrumentation-off-build"],
+      "thresholds": {"cpu_p95_overhead_pct_max": 2.0, "golden_hash_identical": true}
+    }
+  ]
+}

@@ -37,9 +37,15 @@ No single capture satisfies every acceptance gate. Each scenario produces its ow
 Usage
 -----
     adb devices                                    # exactly one device, or use --serial
-    python tools/capture_device_evidence.py --scenario steady
-    python tools/capture_device_evidence.py --scenario coldstart --duration 45
-    python tools/capture_device_evidence.py --scenario recovery --duration 90
+    python tools/capture_device_evidence.py --scenario steady --device-class mid
+    python tools/capture_device_evidence.py --scenario coldstart --duration 45 --device-class entry
+    python tools/capture_device_evidence.py --scenario recovery --duration 90 --device-class mid
+
+`--device-class` is required for a scoreable run; without it the capture still runs but meta.json
+and any bundle built from it are explicitly UNSCORED. `--input-script <file>` optionally replays
+timed `keyevent`/`tap`/`swipe` lines during the capture window; the camera scene remains unscripted
+and meta records `scene_control: "limited"`. The multi-scenario runner is
+`tools/run_phase5_matrix.py`.
 
 Exit status is non-zero on any failure. Only `adb` is needed; no third-party Python packages.
 """
@@ -48,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -55,6 +62,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -85,6 +93,29 @@ DEFAULT_DURATION = {"steady": 30, "coldstart": 45, "recovery": 90, "soak": 630}
 SOAK_SEGMENTS_S = (0, 120, 300, 480, 600)
 SOAK_TRACE_S = 30
 SOAK_WARMUP_S = 60
+
+# Phase 5 P5.0 evidence contract. A meta.json predating these keys is legacy evidence and is
+# reported UNSCORED, never silently upgraded to a scoreable run.
+DEVICE_CLASSES = ("entry", "mid", "flagship")
+META_SCHEMA = "xelvic.category9.meta/2"
+BUNDLE_SCHEMA = "xelvic.category9.bundle/1"
+FINGERPRINT_PREFIX_LEN = 16
+REQUIRED_CONDITION_FIELDS = (
+    "brightness",
+    "auto_brightness_mode",
+    "refresh_min_hz",
+    "refresh_max_hz",
+    "airplane_mode",
+    "battery_level",
+    "battery_charging",
+    "thermal_start",
+    "start_mode",
+)
+# Documented fixed conditions (category9_device_validation_procedure.md §2.1). Recorded as
+# violations, never silently corrected.
+PRECONDITION_BRIGHTNESS = 128
+PRECONDITION_MIN_BATTERY = 50
+_INPUT_TOKEN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 
 
 def die(message: str) -> "NoReturn":  # type: ignore[valid-type]
@@ -324,6 +355,511 @@ class Logcat:
         return text
 
 
+def _parse_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _settings_value(adb: list[str], namespace: str, key: str) -> str | None:
+    """Read a settings value; an unset (`null`) or failed read is None, never a fake value."""
+    output = run_optional(adb + ["shell", "settings", "get", namespace, key])
+    if output is None:
+        return None
+    value = output.strip()
+    if not value or value.lower() == "null":
+        return None
+    return value
+
+
+def parse_battery(text: str | None) -> dict:
+    """Extract just the level/charging contract from `dumpsys battery`; missing stays None."""
+    if not text:
+        return {"level": None, "charging": None}
+    level_match = re.search(r"(?m)^\s*level:\s*(\d+)", text)
+    status_match = re.search(r"(?m)^\s*status:\s*(\d+)", text)
+    powered_values = [
+        m.group(1).lower()
+        for m in re.finditer(r"(?m)^\s*(?:AC|USB|Wireless) powered:\s*(true|false)", text, re.I)
+    ]
+    level = int(level_match.group(1)) if level_match else None
+    charging: bool | None
+    if powered_values and "true" in powered_values:
+        charging = True
+    elif status_match:
+        # BatteryManager: 2 = CHARGING, 5 = FULL.
+        charging = int(status_match.group(1)) in (2, 5)
+    elif powered_values:
+        charging = False
+    else:
+        charging = None
+    return {"level": level, "charging": charging}
+
+
+def parse_thermal_start(text: str | None) -> int | None:
+    """Parse the `Thermal Status: <code>` line; absent/unreadable is None."""
+    if not text:
+        return None
+    match = re.search(r"(?m)^\s*Thermal Status:\s*(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def parse_mem_total_kb(text: str | None) -> int | None:
+    if not text:
+        return None
+    match = re.search(r"(?m)^MemTotal:\s*(\d+)\s*kB", text)
+    return int(match.group(1)) if match else None
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _apk_identity(apk: Path) -> dict:
+    if not apk.is_file():
+        return {"exists": False, "size": None, "mtime": None, "sha256": None}
+    return {
+        "exists": True,
+        "size": apk.stat().st_size,
+        "mtime": _dt.datetime.fromtimestamp(apk.stat().st_mtime).isoformat(),
+        "sha256": _sha256_file(apk),
+    }
+
+
+def _git_head(repo_root: Path = REPO_ROOT) -> str | None:
+    """Record the build commit when the capture is taken from a git checkout; never invent one."""
+    if not (repo_root / ".git").exists():
+        return None
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return None
+    commit = completed.stdout.strip()
+    return commit if re.fullmatch(r"[0-9a-fA-F]{7,64}", commit) else None
+
+
+def evaluate_preconditions(conditions: object) -> dict:
+    """Record whether the documented fixed conditions are pinned; never alter the device state."""
+    block = conditions if isinstance(conditions, dict) else {}
+    violations: list[str] = []
+    if block.get("brightness") != PRECONDITION_BRIGHTNESS:
+        violations.append(
+            f"brightness={block.get('brightness')} (expected {PRECONDITION_BRIGHTNESS})"
+        )
+    if block.get("auto_brightness_mode") != 0:
+        violations.append(
+            f"auto_brightness_mode={block.get('auto_brightness_mode')} (expected 0/off)"
+        )
+    min_hz = block.get("refresh_min_hz")
+    max_hz = block.get("refresh_max_hz")
+    if not isinstance(min_hz, (int, float)) or not isinstance(max_hz, (int, float)) \
+            or min_hz <= 0 or min_hz != max_hz:
+        violations.append(
+            f"refresh rate is not pinned (min_refresh_hz={min_hz}, refresh_max_hz={max_hz})"
+        )
+    if block.get("airplane_mode") != 1:
+        violations.append(f"airplane_mode={block.get('airplane_mode')} (expected 1/on)")
+    level = block.get("battery_level")
+    if not isinstance(level, int) or level < PRECONDITION_MIN_BATTERY:
+        violations.append(
+            f"battery_level={level} (expected >= {PRECONDITION_MIN_BATTERY})"
+        )
+    if block.get("start_mode") not in ("cold", "warm"):
+        violations.append("start_mode is missing or not cold/warm")
+    return {
+        "satisfied": not violations,
+        "violations": violations,
+        "expectations": {
+            "brightness": PRECONDITION_BRIGHTNESS,
+            "auto_brightness_mode": 0,
+            "refresh_pinned": True,
+            "airplane_mode": 1,
+            "min_battery_level": PRECONDITION_MIN_BATTERY,
+        },
+    }
+
+
+def parse_input_script(text: str) -> list[tuple[int, list[str]]]:
+    """Parse a timed input script: `<delay_ms> <keyevent|tap|swipe> ...` per line.
+
+    Blank lines and `#` comments are ignored. Tokens are validated and passed as argv to
+    `adb shell input ...`, never interpreted by a host shell.
+    """
+    actions: list[tuple[int, list[str]]] = []
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            raise ValueError(f"line {line_no}: expected '<delay_ms> <action> ...'")
+        try:
+            delay_ms = int(parts[0])
+        except ValueError:
+            raise ValueError(f"line {line_no}: delay_ms must be an integer") from None
+        if delay_ms < 0:
+            raise ValueError(f"line {line_no}: delay_ms must be non-negative")
+        action = parts[1].lower()
+        if action == "keyevent":
+            if len(parts) != 3 or not _INPUT_TOKEN.fullmatch(parts[2]):
+                raise ValueError(f"line {line_no}: expected 'keyevent <KEYCODE>'")
+            shell_args = ["input", "keyevent", parts[2]]
+        elif action == "tap":
+            if len(parts) != 4:
+                raise ValueError(f"line {line_no}: expected 'tap <x> <y>'")
+            try:
+                x, y = int(parts[2]), int(parts[3])
+            except ValueError:
+                raise ValueError(f"line {line_no}: tap coordinates must be integers") from None
+            if x < 0 or y < 0:
+                raise ValueError(f"line {line_no}: tap coordinates must be non-negative")
+            shell_args = ["input", "tap", str(x), str(y)]
+        elif action == "swipe":
+            if len(parts) not in (6, 7):
+                raise ValueError(
+                    f"line {line_no}: expected 'swipe <x1> <y1> <x2> <y2> [duration_ms]'"
+                )
+            try:
+                values = [int(token) for token in parts[2:]]
+            except ValueError:
+                raise ValueError(f"line {line_no}: swipe values must be integers") from None
+            if len(values) == 5 and values[4] <= 0:
+                raise ValueError(f"line {line_no}: swipe duration must be positive")
+            if any(v < 0 for v in values[:4]):
+                raise ValueError(f"line {line_no}: swipe coordinates must be non-negative")
+            shell_args = ["input", "swipe"] + [str(v) for v in values]
+        else:
+            raise ValueError(
+                f"line {line_no}: unknown action '{parts[1]}' (expected keyevent, tap or swipe)"
+            )
+        actions.append((delay_ms, shell_args))
+    if not actions:
+        raise ValueError("input script has no actions")
+    return actions
+
+
+def load_input_script(path: Path) -> list[tuple[int, list[str]]]:
+    return parse_input_script(Path(path).read_text(encoding="utf-8"))
+
+
+class InputScript:
+    """Replay a timed input script during a capture window in a daemon thread."""
+
+    def __init__(self, adb: list[str], actions: list[tuple[int, list[str]]],
+                 command_runner=None, sleeper=time.sleep):
+        self.adb = adb
+        self.actions = list(actions)
+        self.command_runner = command_runner or (lambda command: run_optional(command))
+        self.sleeper = sleeper
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._result = {"executed": 0, "failed": 0}
+        self._lock = threading.Lock()
+
+    def replay(self, should_stop=None, sleeper=None) -> dict:
+        delay_fn = sleeper or self.sleeper
+        executed = 0
+        failed = 0
+        for delay_ms, shell_args in self.actions:
+            if should_stop is not None and should_stop():
+                break
+            if delay_ms > 0:
+                if delay_fn(delay_ms / 1000.0):
+                    break
+            if should_stop is not None and should_stop():
+                break
+            if self.command_runner(self.adb + ["shell"] + shell_args) is None:
+                failed += 1
+            else:
+                executed += 1
+        return {"executed": executed, "failed": failed}
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run, name="xelvic-input-script", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        if self.sleeper is time.sleep:
+            result = self.replay(should_stop=self._stop_event.is_set, sleeper=self._stop_event.wait)
+        else:
+            result = self.replay(should_stop=self._stop_event.is_set)
+        with self._lock:
+            self._result = result
+
+    def stop(self) -> dict:
+        if self._thread is None:
+            return dict(self._result)
+        self._stop_event.set()
+        self._thread.join(timeout=5.0)
+        self._thread = None
+        with self._lock:
+            return dict(self._result)
+
+
+def validate_meta(meta: object) -> list[str]:
+    """Return scoreability issues for one run's meta.json; empty means scoreable.
+
+    Legacy meta (pre-P5.0) is explicitly UNSCORED rather than being quietly treated as complete.
+    A missing value is reported, never defaulted to a passing value.
+    """
+    if not isinstance(meta, dict):
+        return ["legacy evidence: meta.json is not a JSON object"]
+    if meta.get("schema") != META_SCHEMA:
+        missing = [key for key in ("schema", "device_class", "conditions", "build") if key not in meta]
+        return [f"legacy evidence: missing P5.0 contract fields ({', '.join(missing) or 'schema'})"]
+
+    reasons: list[str] = []
+    for key in ("package", "scenario", "started"):
+        if not isinstance(meta.get(key), str) or not meta.get(key, "").strip():
+            reasons.append(f"{key} is missing")
+    if not isinstance(meta.get("duration_s"), int) or meta.get("duration_s", 0) <= 0:
+        reasons.append("duration_s is missing or invalid")
+    if meta.get("device_class") not in DEVICE_CLASSES:
+        reasons.append("device_class is missing or not one of entry/mid/flagship")
+
+    device = meta.get("device")
+    if not isinstance(device, dict):
+        reasons.append("device block is missing")
+    else:
+        for key in ("model", "fingerprint", "sdk"):
+            if not isinstance(device.get(key), str) or not device.get(key, "").strip():
+                reasons.append(f"device.{key} is missing")
+        if not any(
+            isinstance(device.get(key), str) and device.get(key, "").strip()
+            for key in ("soc", "hardware_chipname", "board_platform")
+        ):
+            reasons.append("device SoC identity is missing (soc/hardware_chipname/board_platform all null)")
+        ram = device.get("ram_total_kb")
+        if not isinstance(ram, int) or ram <= 0:
+            reasons.append("device.ram_total_kb is missing or invalid")
+        cores = device.get("cpu_cores")
+        if not isinstance(cores, int) or cores <= 0:
+            reasons.append("device.cpu_cores is missing or invalid")
+
+    conditions = meta.get("conditions")
+    if not isinstance(conditions, dict):
+        reasons.append("conditions block is missing")
+    else:
+        for key in REQUIRED_CONDITION_FIELDS:
+            if key not in conditions:
+                reasons.append(f"conditions.{key} is missing")
+            elif conditions[key] is None:
+                reasons.append(f"conditions.{key} is null")
+        if conditions.get("start_mode") not in (None, "cold", "warm"):
+            reasons.append("conditions.start_mode is not cold/warm")
+
+    build = meta.get("build")
+    if not isinstance(build, dict):
+        reasons.append("build block is missing")
+    else:
+        if not isinstance(build.get("apk_sha256"), str) or not build.get("apk_sha256", "").strip():
+            reasons.append("build.apk_sha256 is missing (APK was not built or hashed)")
+        if not isinstance(build.get("apk_mtime"), str) or not build.get("apk_mtime", "").strip():
+            reasons.append("build.apk_mtime is missing")
+        if "git_commit" not in build:
+            reasons.append("build.git_commit field is missing (may be null outside a checkout)")
+    apk = meta.get("apk")
+    if isinstance(apk, dict) and apk.get("exists") is False:
+        reasons.append("apk.exists is false")
+    return reasons
+
+
+def device_key_from_meta(meta: dict) -> dict:
+    device = meta.get("device") if isinstance(meta.get("device"), dict) else {}
+    fingerprint = device.get("fingerprint")
+    return {
+        "device_class": meta.get("device_class"),
+        "model": device.get("model"),
+        "fingerprint_prefix": (
+            fingerprint[:FINGERPRINT_PREFIX_LEN]
+            if isinstance(fingerprint, str) and fingerprint else None
+        ),
+    }
+
+
+def _bundle_build_identity(meta: dict) -> dict:
+    build = meta.get("build") if isinstance(meta.get("build"), dict) else {}
+    return {
+        "apk_sha256": build.get("apk_sha256"),
+        "apk_mtime": build.get("apk_mtime"),
+        "git_commit": build.get("git_commit"),
+    }
+
+
+def _summarise_conditions(condition_blocks: list[dict]) -> dict:
+    summary: dict = {}
+    for key in REQUIRED_CONDITION_FIELDS:
+        values: list = []
+        for block in condition_blocks:
+            value = block.get(key) if isinstance(block, dict) else None
+            if value not in values:
+                values.append(value)
+        if not values:
+            summary[key] = None
+        elif len(values) == 1:
+            summary[key] = values[0]
+        else:
+            summary[key] = values
+    return summary
+
+
+def validate_bundle(bundle: object) -> list[str]:
+    """Return scoreability issues for a bundle.json; empty means the bundle is scoreable."""
+    if not isinstance(bundle, dict):
+        return ["bundle is not a JSON object"]
+    if bundle.get("schema") != BUNDLE_SCHEMA:
+        return [f"bundle schema is not {BUNDLE_SCHEMA}"]
+    reasons: list[str] = []
+    runs = bundle.get("runs")
+    if not isinstance(runs, list) or not runs:
+        reasons.append("bundle has no runs")
+    else:
+        for index, run in enumerate(runs):
+            if not isinstance(run, dict):
+                reasons.append(f"run[{index}] is not an object")
+                continue
+            if not run.get("scoreable", False):
+                reasons.append(f"run[{index}] is unscored")
+            if not run.get("scenario"):
+                reasons.append(f"run[{index}] has no scenario")
+            if not run.get("dir"):
+                reasons.append(f"run[{index}] has no directory")
+    device_key = bundle.get("device_key")
+    if not isinstance(device_key, dict):
+        reasons.append("device_key is missing")
+    else:
+        if device_key.get("device_class") not in DEVICE_CLASSES:
+            reasons.append("device_key.device_class is missing or invalid")
+        if not device_key.get("model"):
+            reasons.append("device_key.model is missing")
+        if not device_key.get("fingerprint_prefix"):
+            reasons.append("device_key.fingerprint_prefix is missing")
+    build = bundle.get("build")
+    if not isinstance(build, dict) or not build.get("apk_sha256"):
+        reasons.append("build.apk_sha256 is missing")
+    if not isinstance(bundle.get("conditions_summary"), dict):
+        reasons.append("conditions_summary is missing")
+    if not isinstance(bundle.get("limitations"), list):
+        reasons.append("limitations list is missing")
+    return reasons
+
+
+def write_bundle(
+    bundle_dir: Path,
+    run_dirs: list[Path],
+    limitations: list[str] | None = None,
+    extra_unscored_reasons: list[str] | None = None,
+    extra: dict | None = None,
+) -> dict:
+    """Write bundle.json for an ordered set of scenario directories.
+
+    The bundle records the device key, build identity, per-run scoreability, a conditions summary
+    and explicit limitations. It never copies or edits the scenario directories, and a legacy or
+    incomplete run makes the bundle UNSCORED instead of silently passing.
+    """
+    bundle_dir = Path(bundle_dir)
+    runs: list[dict] = []
+    reasons: list[str] = []
+    device_key: dict | None = None
+    build_identity: dict | None = None
+    condition_blocks: list[dict] = []
+
+    for run_dir in run_dirs:
+        run_path = Path(run_dir)
+        try:
+            relative = run_path.resolve().relative_to(bundle_dir.resolve()).as_posix()
+        except ValueError:
+            relative = os.path.relpath(run_path, bundle_dir).replace(os.sep, "/")
+        meta_path = run_path / "meta.json"
+        if not meta_path.is_file():
+            run_reasons = ["meta.json is missing"]
+            runs.append({
+                "scenario": None, "dir": relative, "scoreable": False, "unscored_reasons": run_reasons,
+            })
+            reasons.append(f"run {relative}: meta.json is missing")
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            run_reasons = [f"meta.json is unreadable: {exc}"]
+            runs.append({
+                "scenario": None, "dir": relative, "scoreable": False, "unscored_reasons": run_reasons,
+            })
+            reasons.append(f"run {relative}: meta.json is unreadable")
+            continue
+
+        run_reasons = validate_meta(meta)
+        scenario = meta.get("scenario") if isinstance(meta, dict) else None
+        runs.append({
+            "scenario": scenario,
+            "dir": relative,
+            "scoreable": not run_reasons,
+            "unscored_reasons": run_reasons,
+        })
+        if run_reasons:
+            reasons.extend(f"run {relative}: {reason}" for reason in run_reasons)
+            continue
+
+        key = device_key_from_meta(meta)
+        build = _bundle_build_identity(meta)
+        if device_key is None:
+            device_key = key
+            build_identity = build
+        elif key != device_key:
+            reasons.append(f"run {relative}: device key differs from the first run")
+        elif build != build_identity:
+            reasons.append(f"run {relative}: build identity differs from the first run")
+        condition_blocks.append(meta.get("conditions", {}))
+
+    if extra_unscored_reasons:
+        reasons.extend(extra_unscored_reasons)
+    bundle = {
+        "schema": BUNDLE_SCHEMA,
+        "created": _dt.datetime.now().isoformat(timespec="seconds"),
+        "device_key": device_key,
+        "build": build_identity,
+        "runs": runs,
+        "conditions_summary": _summarise_conditions(condition_blocks),
+        "limitations": list(limitations or []),
+        "scoreable": True,
+        "unscored_reasons": [],
+    }
+    if extra:
+        bundle.update(extra)
+    issue_reasons = validate_bundle(bundle)
+    bundle["scoreable"] = not issue_reasons and not reasons
+    bundle["unscored_reasons"] = list(dict.fromkeys(reasons + issue_reasons))
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    (bundle_dir / "bundle.json").write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+    status = "scoreable" if bundle["scoreable"] else "UNSCORED"
+    print(f"  wrote bundle.json ({status})")
+    for reason in bundle["unscored_reasons"]:
+        print(f"    unscored: {reason}")
+    return bundle
+
+
 def write_meta(
     adb: list[str],
     out_dir: Path,
@@ -332,37 +868,92 @@ def write_meta(
     duration_s: int,
     warmup_s: int,
     segments_s: tuple[int, ...] = (),
-) -> None:
-    """Machine-readable run identity; the prior ad-hoc sets could not say which build produced them."""
+    device_class: str | None = None,
+    input_script: dict | None = None,
+) -> dict:
+    """Machine-readable run identity; the prior ad-hoc sets could not say which build produced them.
+
+    P5.0 adds the evidence contract: device class, hardware identity, pinned condition snapshot and
+    build identity. P5.1 adds recorded preconditions and optional scripted-input metadata. Missing
+    platform values are written as null and listed in `unscored_reasons`; they are never replaced
+    with a default that could look like a passing measurement.
+    """
     def prop(name: str) -> str | None:
         value = run_optional(adb + ["shell", "getprop", name])
-        return value.strip() if value is not None else None
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    out_dir = Path(out_dir)
 
     apk = REPO_ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+    apk_info = _apk_identity(apk)
+    battery_text = (run_optional(adb + ["shell", "dumpsys", "battery"]) or "").strip() or None
+    battery = parse_battery(battery_text)
+    thermal_text = run_optional(adb + ["shell", "dumpsys", "thermalservice"])
+    thermal_start = parse_thermal_start(thermal_text)
+    conditions = {
+        "brightness": _parse_int(_settings_value(adb, "system", "screen_brightness")),
+        "auto_brightness_mode": _parse_int(_settings_value(adb, "system", "screen_brightness_mode")),
+        "refresh_min_hz": _parse_float(_settings_value(adb, "system", "min_refresh_rate")),
+        "refresh_max_hz": _parse_float(_settings_value(adb, "system", "peak_refresh_rate")),
+        "airplane_mode": _parse_int(_settings_value(adb, "global", "airplane_mode_on")),
+        "battery_level": battery["level"],
+        "battery_charging": battery["charging"],
+        "thermal_start": thermal_start,
+        "start_mode": "cold" if scenario == "coldstart" else "warm",
+    }
+    device = {
+        "model": prop("ro.product.model"),
+        "fingerprint": prop("ro.build.fingerprint"),
+        "sdk": prop("ro.build.version.sdk"),
+        "wm_size": (run_optional(adb + ["shell", "wm", "size"]) or "").strip() or None,
+        "battery": battery_text,
+        "soc": prop("ro.soc.model"),
+        "hardware_chipname": prop("ro.hardware.chipname"),
+        "board_platform": prop("ro.board.platform"),
+        "ram_total_kb": parse_mem_total_kb(run_optional(adb + ["shell", "cat", "/proc/meminfo"])),
+        "cpu_cores": _parse_int(run_optional(adb + ["shell", "nproc"])),
+    }
+    build = {
+        "apk_sha256": apk_info["sha256"],
+        "apk_mtime": apk_info["mtime"],
+        "git_commit": _git_head(),
+    }
     meta = {
+        "schema": META_SCHEMA,
         "package": package,
         "scenario": scenario,
         "started": _dt.datetime.now().isoformat(timespec="seconds"),
         "duration_s": duration_s,
         "warmup_s": warmup_s,
         "segments_s": list(segments_s),
-        "device": {
-            "model": prop("ro.product.model"),
-            "fingerprint": prop("ro.build.fingerprint"),
-            "sdk": prop("ro.build.version.sdk"),
-            "wm_size": (run_optional(adb + ["shell", "wm", "size"]) or "").strip() or None,
-            "battery": (run_optional(adb + ["shell", "dumpsys", "battery"]) or "").strip() or None,
-        },
+        "device_class": device_class,
+        "device": device,
+        "conditions": conditions,
+        "preconditions": evaluate_preconditions(conditions),
+        "scene_control": "limited",
+        "input_script": input_script,
+        "build": build,
         "apk": {
             "path": str(apk),
-            "exists": apk.is_file(),
-            "size": apk.stat().st_size if apk.is_file() else None,
-            "mtime": _dt.datetime.fromtimestamp(apk.stat().st_mtime).isoformat() if apk.is_file() else None,
+            "exists": apk_info["exists"],
+            "size": apk_info["size"],
+            "mtime": apk_info["mtime"],
+            "sha256": apk_info["sha256"],
         },
+        "scoreable": True,
+        "unscored_reasons": [],
     }
+    reasons = validate_meta(meta)
+    meta["scoreable"] = not reasons
+    meta["unscored_reasons"] = reasons
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print("  wrote meta.json")
-
+    print(f"  wrote meta.json ({'scoreable' if meta['scoreable'] else 'UNSCORED'})")
+    for reason in reasons:
+        print(f"    unscored: {reason}")
+    return meta
 
 def snapshot(adb: list[str], out_dir: Path, tag: str, package: str) -> None:
     """Everything that is a point-in-time reading rather than a stream."""
@@ -446,6 +1037,15 @@ def wait_for_logcat_marker(text_path: Path, marker: str, timeout_s: float, what:
     return False
 
 
+def stop_input_script(script: InputScript | None, out_dir: Path, summary: dict | None) -> None:
+    if script is None:
+        return
+    result = script.stop()
+    payload = {**(summary or {}), "result": result}
+    (out_dir / "input_script.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"  input script: {result['executed']} executed, {result['failed']} failed")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scenario", choices=SCENARIOS, default="steady")
@@ -460,6 +1060,15 @@ def main() -> int:
     parser.add_argument("--serial", help="adb device serial, when more than one device is attached")
     parser.add_argument("--out", help="output directory (default: device_evidence/<timestamp>-<scenario>)")
     parser.add_argument("--label", default="", help="free-text tag, e.g. 'instrumentation-off'")
+    parser.add_argument(
+        "--device-class",
+        choices=DEVICE_CLASSES,
+        help="device class for scoreability (entry|mid|flagship); omitted => UNSCORED",
+    )
+    parser.add_argument(
+        "--input-script",
+        help="optional timed keyevent/tap/swipe script replayed during the capture window",
+    )
     args = parser.parse_args()
 
     scenario = args.scenario
@@ -470,6 +1079,17 @@ def main() -> int:
         parser.error("recovery requires at least 90 seconds")
     if scenario == "soak" and duration_s < 600:
         parser.error("soak requires at least 600 seconds of post-warm-up window")
+
+    input_actions: list[tuple[int, list[str]]] | None = None
+    input_meta: dict | None = None
+    if args.input_script:
+        if scenario == "recovery":
+            parser.error("--input-script is not supported with recovery (it drives HOME/relaunch itself)")
+        try:
+            input_actions = load_input_script(Path(args.input_script))
+        except (OSError, ValueError) as exc:
+            parser.error(f"--input-script: {exc}")
+        input_meta = {"path": str(Path(args.input_script)), "actions": len(input_actions)}
 
     adb_bin = find_adb()
     package = resolve_package(args.package)
@@ -492,6 +1112,8 @@ def main() -> int:
         duration_s = duration_s,
         warmup_s = args.warmup if scenario == "soak" else 0,
         segments_s = SOAK_SEGMENTS_S if scenario == "soak" else (),
+        device_class=args.device_class,
+        input_script=input_meta,
     )
 
     # Point-in-time readings that do not depend on the scenario.
@@ -499,6 +1121,7 @@ def main() -> int:
     surfaceflinger_latency(adb, out_dir, package)
 
     logcat = Logcat(adb, out_dir / "logcat.txt")
+    input_script = InputScript(adb, input_actions) if input_actions else None
 
     with logcat:
         if scenario == "coldstart":
@@ -513,7 +1136,10 @@ def main() -> int:
             print("  launching app (cold)")
             run(adb + ["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"],
                 capture=False)
+            if input_script is not None:
+                input_script.start()
             stop_trace(adb, out_dir, deadline)
+            stop_input_script(input_script, out_dir, input_meta)
             snapshot(adb, out_dir, "after", package)
             text = logcat.stop()
 
@@ -562,6 +1188,8 @@ def main() -> int:
             warmup_s = args.warmup
             print(f"  settling for {warmup_s}s before t=0")
             time.sleep(max(0, warmup_s))
+            if input_script is not None:
+                input_script.start()
 
             start = time.monotonic()
             marks = []
@@ -581,6 +1209,7 @@ def main() -> int:
                     "trace": trace_name,
                     "wall": _dt.datetime.now().isoformat(timespec="seconds"),
                 })
+            stop_input_script(input_script, out_dir, input_meta)
             (out_dir / "segments.json").write_text(json.dumps(marks, indent=2), encoding="utf-8")
             print("  wrote segments.json")
             snapshot(adb, out_dir, "after", package)
@@ -591,9 +1220,12 @@ def main() -> int:
             logcat.start()
             snapshot(adb, out_dir, "before", package)
             deadline = start_trace(adb, duration_s)
+            if input_script is not None:
+                input_script.start()
             time.sleep(duration_s // 2)
             snapshot(adb, out_dir, "mid", package)
             stop_trace(adb, out_dir, deadline)
+            stop_input_script(input_script, out_dir, input_meta)
             snapshot(adb, out_dir, "after", package)
             text = logcat.stop()
 

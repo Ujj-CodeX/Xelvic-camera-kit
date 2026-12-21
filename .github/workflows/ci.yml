@@ -42,6 +42,22 @@ jobs:
       run: |
         python tools/check_hardcoding.py
 
+    - name: Run Python Tool Tests
+      run: |
+        python -m unittest discover -s tools -p "test_*.py" -v
+
+    - name: Run Category 9 Scorecard Fixture Regression Checks
+      run: |
+        python -m unittest tools.test_category9_scorecard -v
+
+    - name: Validate Category 9 Gate Registry
+      run: |
+        python -m unittest tools.test_category9_gate_registry -v
+
+    # Full JVM suite: runs Category9DeviceGoldenGateUnitTest and every existing test.
+    # The known Category9Bug09CameraTransformUnitTest failures (BUG-09 temporary A/B
+    # baseline) are intentionally retained and visible; do not filter, exclude, or mark
+    # this step continue-on-error.
     - name: Run Unit Tests with Gradle
       run: |
         gradle :app:testDebugUnitTest
