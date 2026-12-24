@@ -61,6 +61,18 @@ class RenderGraph {
     val recolor = RecolorPass()
     val occluder = OccluderPass()
     val glbLoader = GlbLoader()
+
+    /**
+     * Category 10 W2 (P-W2.0): capacity used for package GLB loads. A shared effect can render on
+     * up to [MultiFaceSupport.MAX_SUPPORTED_FACES] faces, so the morph workload guard is divided
+     * by that configured face count. The negotiated high-capacity expansion remains gated off
+     * until hardware verification ([AnimationCapacity.HIGH_CAPACITY_VERIFIED]).
+     */
+    private fun refreshGlbLoaderCapacity() {
+        glbLoader.capacity = AnimationCapacity.negotiate(
+            faceInstances = MultiFaceSupport.MAX_SUPPORTED_FACES
+        )
+    }
     val modelRenderer = ModelRenderer()
     val post = PostRenderer()
     val taa = TaaRenderer()
@@ -68,6 +80,39 @@ class RenderGraph {
 
     private val loadedGlbModels = HashMap<String, GlbLoader.GlbModel>()
     private val loadedGlbGenerations = HashMap<String, Int>()
+
+    /**
+     * Category 10 W2 (P-W2.5): per-face/per-node animation pose state. Keyed by
+     * `packageId|faceIndex|compiledNodeIndex`; owned here so two faces (or two nodes sharing one
+     * cached GLB) never overwrite each other's evaluated TRS/matrices, and the TAA velocity pass
+     * reads the same per-face state as the colour pass.
+     */
+    private val poseStates = HashMap<String, GlbPoseState>()
+    private var poseStatesPackageId: String? = null
+
+    private fun poseStateFor(
+        effect: CompiledEffect,
+        faceIndex: Int,
+        nodeIndex: Int,
+        model: GlbLoader.GlbModel
+    ): GlbPoseState {
+        if (poseStatesPackageId != effect.packageId) {
+            poseStates.clear()
+            poseStatesPackageId = effect.packageId
+        }
+        val key = "${effect.packageId}|$faceIndex|$nodeIndex"
+        val nodeCount = model.nodes.size
+        val existing = poseStates[key]
+        if (existing != null && existing.nodeCount == nodeCount) return existing
+        val created = GlbPoseState(nodeCount)
+        poseStates[key] = created
+        return created
+    }
+
+    private fun clearPoseStates() {
+        poseStates.clear()
+        poseStatesPackageId = null
+    }
     private val viewProjectionMatrix = FloatArray(16)
     private val nodeMvp = FloatArray(16)
     private val scratchNodeMat = FloatArray(16)
@@ -221,6 +266,17 @@ class RenderGraph {
 
     private var activeLogDepthEnabled: Boolean = false
     private var activeLogDepthFarScale: Float = 0f
+
+    /**
+     * Category 10 W4 (P-W4.0): independent camera-source texture for facial transfer. Never the
+     * active scene render target (live: camera copy; photo: separate base-photo copy).
+     */
+    private var activeCameraColorTextureId: Int = 0
+    private var activeCameraColorTextureIsExternalOes: Boolean = false
+
+    /** Category 10 W4 (P-W4.0): true when the transfer source would alias the active scene target. */
+    var lastFacialTransferSourceRejected: Boolean = false
+        private set
 
     // R5: rigid-only TAA state and telemetry.
     private val taaPreviousViewProjection = FloatArray(16)
@@ -393,11 +449,13 @@ class RenderGraph {
         resourceOwner.trackProgram(materials.programLambert)
         resourceOwner.trackProgram(materials.programPbr)
         resourceOwner.trackProgram(materials.programFaceTexture)
+        resourceOwner.trackProgram(materials.programFaceTextureTransfer)
         resourceOwner.trackProgram(materials.programOccluder)
         resourceOwner.trackProgram(materials.programUnlitLog)
         resourceOwner.trackProgram(materials.programLambertLog)
         resourceOwner.trackProgram(materials.programPbrLog)
         resourceOwner.trackProgram(materials.programFaceTextureLog)
+        resourceOwner.trackProgram(materials.programFaceTextureTransferLog)
         resourceOwner.trackProgram(materials.programOccluderLog)
         // R7: the peel variants are owned by the registry too, so they must be tracked for release.
         resourceOwner.trackProgram(materials.programUnlitOit)
@@ -436,6 +494,7 @@ class RenderGraph {
         val newGen = resourceOwner.contextGeneration
         loadedGlbModels.clear()
         loadedGlbGenerations.clear()
+        clearPoseStates()
 
         // 2. Re-compile and link shader programs and static renderer buffers on the new context
         materials.init()
@@ -443,11 +502,13 @@ class RenderGraph {
         resourceOwner.trackProgram(materials.programLambert)
         resourceOwner.trackProgram(materials.programPbr)
         resourceOwner.trackProgram(materials.programFaceTexture)
+        resourceOwner.trackProgram(materials.programFaceTextureTransfer)
         resourceOwner.trackProgram(materials.programOccluder)
         resourceOwner.trackProgram(materials.programUnlitLog)
         resourceOwner.trackProgram(materials.programLambertLog)
         resourceOwner.trackProgram(materials.programPbrLog)
         resourceOwner.trackProgram(materials.programFaceTextureLog)
+        resourceOwner.trackProgram(materials.programFaceTextureTransferLog)
         resourceOwner.trackProgram(materials.programOccluderLog)
         // R7: the peel variants are owned by the registry too, so they must be tracked for release.
         resourceOwner.trackProgram(materials.programUnlitOit)
@@ -530,11 +591,13 @@ class RenderGraph {
         if (materials.programLambert != 0) GLES30.glUseProgram(materials.programLambert)
         if (materials.programPbr != 0) GLES30.glUseProgram(materials.programPbr)
         if (materials.programFaceTexture != 0) GLES30.glUseProgram(materials.programFaceTexture)
+        if (materials.programFaceTextureTransfer != 0) GLES30.glUseProgram(materials.programFaceTextureTransfer)
         if (materials.programOccluder != 0) GLES30.glUseProgram(materials.programOccluder)
         if (materials.programUnlitLog != 0) GLES30.glUseProgram(materials.programUnlitLog)
         if (materials.programLambertLog != 0) GLES30.glUseProgram(materials.programLambertLog)
         if (materials.programPbrLog != 0) GLES30.glUseProgram(materials.programPbrLog)
         if (materials.programFaceTextureLog != 0) GLES30.glUseProgram(materials.programFaceTextureLog)
+        if (materials.programFaceTextureTransferLog != 0) GLES30.glUseProgram(materials.programFaceTextureTransferLog)
         if (materials.programOccluderLog != 0) GLES30.glUseProgram(materials.programOccluderLog)
         recolor.warmShaders()
         post.warmShaders()
@@ -550,6 +613,7 @@ class RenderGraph {
         val currentGen = resourceOwner.contextGeneration
         if (loadedGlbModels.containsKey(assetId) && loadedGlbGenerations[assetId] == currentGen) return
         if (file.exists()) {
+            refreshGlbLoaderCapacity()
             val loaded = glbLoader.load(file)
             if (loaded != null) {
                 trackGlbModelResources(loaded)
@@ -585,6 +649,7 @@ class RenderGraph {
         rtPool.discardAllReferences()
         loadedGlbModels.clear()
         loadedGlbGenerations.clear()
+        clearPoseStates()
         taa.onContextLost()
         oit.onContextLost()
         beautyOcclusionGate.onContextLost()
@@ -612,6 +677,7 @@ class RenderGraph {
         for (m in loadedGlbModels.values) m.release(resourceOwner)
         loadedGlbModels.clear()
         loadedGlbGenerations.clear()
+        clearPoseStates()
         resourceOwner.releaseAll()
         areGlResourcesAllocated = false
         allocatedContextGeneration = -1
@@ -684,6 +750,13 @@ class RenderGraph {
         activeLogDepthFarScale = 0f
         lastLogDepthEnabled = false
         lastLogDepthFarScale = 0f
+        // Category 10 W4 (P-W4.0): transfer samples an independent camera-source texture; if the
+        // supplied id aliases the scene colour attachment, fail closed to 0 (authored texture).
+        activeCameraColorTextureIsExternalOes = cameraColorTextureIsExternalOes
+        val aliasesSceneTarget = cameraColorTextureId != 0 &&
+            (cameraColorTextureId == sceneColorTexId)
+        lastFacialTransferSourceRejected = aliasesSceneTarget
+        activeCameraColorTextureId = if (aliasesSceneTarget) 0 else cameraColorTextureId
         lastSceneProjectionType = CameraType.PERSPECTIVE
         lastTaaActive = false
         lastTaaJitterX = 0f
@@ -1736,7 +1809,8 @@ class RenderGraph {
                 previousViewProjection = previousViewProjection,
                 taa = taa,
                 activeTier = effect.activeTier,
-                allMaterials = effect.materials
+                allMaterials = effect.materials,
+                poseState = poseStateFor(effect, 0, i, model)
             )
             System.arraycopy(taaCurrentRoot, 0, taaPreviousWorldMatrices, worldOffset, 16)
             taaPreviousWorldValid[i] = true
@@ -1766,6 +1840,7 @@ class RenderGraph {
             loadedGlbGenerations.remove(assetId)
         }
         return loadedGlbModels.getOrPut(assetId) {
+            refreshGlbLoaderCapacity()
             val loaded = glbLoader.load(File(localPath))
                 ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
             trackGlbModelResources(loaded)
@@ -2583,7 +2658,8 @@ class RenderGraph {
                     oitPass = activeOitPass,
                     oitPrevDepthTexId = activeOitPrevDepthTexId,
                     oitInvViewportX = activeOitInvW,
-                    oitInvViewportY = activeOitInvH
+                    oitInvViewportY = activeOitInvH,
+                    cameraTextureId = activeCameraColorTextureId
                 )
             }
             "overlay" -> {
@@ -2613,7 +2689,54 @@ class RenderGraph {
             }
             "faceMesh" -> {
                 val aspect = viewportWidth.toFloat() / viewportHeight.toFloat().coerceAtLeast(1f)
-                val faceProgram = if (activeLogDepthEnabled && materials.programFaceTextureLog != 0) {
+                // Category 10 W4 (P-W4.1): facial transfer uses the faceTransfer@1 variant and a
+                // feathered landmark mask of the complete declared region. Falls back to the
+                // authored texture when the independent camera source is unavailable.
+                val transfer = mat?.facialTransfer
+                val transferActive = transfer != null &&
+                    activeCameraColorTextureId != 0 &&
+                    transfer.strength > 0f
+                var transferMaskId = 0
+                var transferStrength = 0f
+                var transferFeather = 0.15f
+                if (transferActive && transfer != null) {
+                    val regionMaskId = when (transfer.source) {
+                        "left_eye" -> "left_eye"
+                        "right_eye" -> "right_eye"
+                        else -> "mouth_region"
+                    }
+                    val baseExpr = effect.maskDefs[regionMaskId]
+                        ?: RegionMaskPass.BUILTIN_MASKS[regionMaskId]
+                        ?: RegionMaskPass.MaskExpr.LandmarkLoop(regionMaskId, 0.008f)
+                    val maskExpr = RegionMaskPass.MaskExpr.Feather(baseExpr, transfer.feather)
+                    val transferRt = regionMask.evaluateMaskToRtPool(
+                        maskId = "transfer_$regionMaskId",
+                        expr = maskExpr,
+                        faceState = faceState,
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight,
+                        rtPool = rtPool,
+                        propertySlots = effect.propertySlots,
+                        scaleFactor = RtPool.RtScale.HALF.factor,
+                        resourceOwner = resourceOwner
+                    )
+                    if (transferRt.texId != 0) {
+                        transferMaskId = transferRt.texId
+                        transferStrength = transfer.strength
+                        transferFeather = transfer.feather
+                    }
+                }
+                val faceProgram = if (transferMaskId != 0) {
+                    if (activeLogDepthEnabled && materials.programFaceTextureTransferLog != 0) {
+                        materials.programFaceTextureTransferLog
+                    } else if (materials.programFaceTextureTransfer != 0) {
+                        materials.programFaceTextureTransfer
+                    } else if (activeLogDepthEnabled && materials.programFaceTextureLog != 0) {
+                        materials.programFaceTextureLog
+                    } else {
+                        materials.programFaceTexture
+                    }
+                } else if (activeLogDepthEnabled && materials.programFaceTextureLog != 0) {
                     materials.programFaceTextureLog
                 } else {
                     materials.programFaceTexture
@@ -2650,7 +2773,8 @@ class RenderGraph {
                             loadedGlbGenerations.remove(extAsset.id)
                         }
                         val extModel = loadedGlbModels.getOrPut(extAsset.id) {
-                            val loaded = glbLoader.load(File(extAsset.localPath))
+                            refreshGlbLoaderCapacity()
+                        val loaded = glbLoader.load(File(extAsset.localPath))
                                 ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
                             trackGlbModelResources(loaded)
                             loadedGlbGenerations[extAsset.id] = currentGen
@@ -2688,7 +2812,11 @@ class RenderGraph {
                         expressionMultiplier = node.faceMeshExpressionMultiplier,
                         viewportAspect = aspect,
                         logDepthEnabled = activeLogDepthEnabled,
-                        logDepthFarScale = activeLogDepthFarScale
+                        logDepthFarScale = activeLogDepthFarScale,
+                        cameraTextureId = activeCameraColorTextureId,
+                        transferMaskId = transferMaskId,
+                        transferStrength = transferStrength,
+                        transferFeather = transferFeather
                     )
                 } else {
                     faceMesh.render(
@@ -2707,7 +2835,11 @@ class RenderGraph {
                         cull = mat?.cull ?: false,
                         partsMask = node.faceMeshPartsMask,
                         logDepthEnabled = activeLogDepthEnabled,
-                        logDepthFarScale = activeLogDepthFarScale
+                        logDepthFarScale = activeLogDepthFarScale,
+                        cameraTextureId = activeCameraColorTextureId,
+                        transferMaskId = transferMaskId,
+                        transferStrength = transferStrength,
+                        transferFeather = transferFeather
                     )
                 }
             }
@@ -2752,6 +2884,7 @@ class RenderGraph {
                         loadedGlbGenerations.remove(asset.id)
                     }
                     val glbModel = loadedGlbModels.getOrPut(asset.id) {
+                        refreshGlbLoaderCapacity()
                         val loaded = glbLoader.load(File(asset.localPath)) ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
                         trackGlbModelResources(loaded)
                         loadedGlbGenerations[asset.id] = currentGen
@@ -2769,6 +2902,7 @@ class RenderGraph {
                     val emMapAsset = mat?.emissiveMapAssetId?.let { effect.assets[it] }
                     val emMapTexId = emMapAsset?.let { textures.getOrLoad(it.localPath, tierTexMaxSize) } ?: 0
 
+                    val poseState = poseStateFor(effect, faceState.faceIndex, i, glbModel)
                     modelRenderer.render(
                         model = glbModel,
                         node = node,
@@ -2794,7 +2928,9 @@ class RenderGraph {
                         oitPass = activeOitPass,
                         oitPrevDepthTexId = activeOitPrevDepthTexId,
                         oitInvViewportX = activeOitInvW,
-                        oitInvViewportY = activeOitInvH
+                        oitInvViewportY = activeOitInvH,
+                        poseState = poseState,
+                        cameraTextureId = activeCameraColorTextureId
                     )
                 }
             }

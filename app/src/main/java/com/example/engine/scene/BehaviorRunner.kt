@@ -55,7 +55,12 @@ class BehaviorRunner(
         val holdLast: Boolean,
         var isPlaying: Boolean = false,
         var currentTimeSec: Float = 0f,
-        var durationSec: Float = 1.0f
+        var durationSec: Float = 1.0f,
+        /**
+         * Category 10 W2 (P-W2.4): blend weight `0..1` for multi-clip accumulation. Default 1.0
+         * keeps single-clip output identical to the historical last-writer behaviour.
+         */
+        val weight: Float = 1f
     ) {
         fun reset() {
             isPlaying = false
@@ -152,7 +157,8 @@ class BehaviorRunner(
                 startOn = c.startOn,
                 speed = c.speed,
                 holdLast = c.holdLast,
-                durationSec = c.durationSec
+                durationSec = c.durationSec,
+                weight = c.weight
             )
         }
         val copiedMaps = maps.map { m ->

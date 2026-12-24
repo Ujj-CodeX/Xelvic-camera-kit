@@ -1,11 +1,11 @@
 # Xelvic Category 9 — Phase 6 Delivery Record
 
 - **Date:** 2026-12-21
-- **Scope:** `category9_phase6_implementation_plan.md` §2 **P6.0 only** (authoring-hygiene tooling and
-  all-package validation). P6.1 deterministic replay and optional workstreams O6.1–O6.4 were **not**
-  implemented.
-- **Status:** WARN-first rules delivered and focused headless checks green. No device run, no full JVM
-  suite, no runtime/render behaviour change, and no `xfilter/3` schema key added.
+- **Scope:** `category9_phase6_implementation_plan.md` §2 **P6.0** and §3 **P6.1** (authoring-hygiene
+  tooling, all-package validation, and headless deterministic signal/scene replay). Optional
+  workstreams O6.1–O6.4 were **not** implemented.
+- **Status:** P6.0 and P6.1 delivered and focused headless checks green. No device run, no full JVM
+  suite, no GL/render change, and no `xfilter/3` schema key added.
 - **Preserved:** existing `budgets` declarations and compatibility paths; valid glTF core attribute
   formats are never flagged; ASTC sibling PNG/JPG/WebP fallbacks are runtime assets, not orphans;
   intentional transparency (alpha blend, masks, face textures, sprites, semi-transparent content) is
@@ -41,6 +41,32 @@ glTF formats stay silent.
 | `app/src/test/java/com/example/Category9Phase2BudgetEnforcementUnitTest.kt` | Modified — valid GLB fixture format; corpus budget test tolerates `budget.orphanFile` |
 | `docs/category9_phase6_delivery_record.md` | This record |
 
+## P6.1 — deterministic replay (headless signal/scene half)
+
+Additive only to `engine/debug/ReplayHarness.kt`; existing `verifyJitter` / `verifyFastMotion` /
+`verifyLifecycle` / `runFullVerification` are unchanged.
+
+- **Versioned script format (`formatVersion = 1`)** — JSON with `generator`, `source`, `dtNs`,
+  `renderOffsetNs`, `startTimestampNs` and ordered frames (`timestampNs`, image geometry,
+  `isFrontCamera`, `isTracking`, 478×3 `landmarks`, 16-float `rawPoseMatrix`, `blendshapes`,
+  `modelSha256`, 9-float `imageToViewTransform`). Timestamps come from the script; shape and
+  version are validated with named `IllegalArgumentException`s.
+- **Replay API** — `ReplayHarness.parseScript`, `replayScript(script, effect?)` and a JSON-text
+  overload returning `ReplayScriptReport` with `signalDigest`, optional `sceneDigest`,
+  `combinedDigest`, per-frame `lifecycleStates` and `sceneVisibleNodeCounts`. Frames feed
+  `SignalPipeline.processSnapshot` and `getPredictedState(timestamp + renderOffsetNs)`; when a
+  `CompiledEffect` is supplied, the pure-JVM `SceneEvaluator.evaluate` runs on the predicted state.
+  Digests cover quantised numeric outputs only (`stateReadyNs` excluded), labelled
+  `signal/scene deterministic replay`; no frame-time/FPS/RAM/GPU fields and no GL path.
+- **Fixtures** — `app/src/test/resources/replay/{steady_jitter,fast_motion,lifecycle}.json`,
+  explicitly labelled synthetic.
+- **Tests** — `Category9Phase6ReplayHarnessUnitTest` (5): determinism across runs for signal and
+  scene digests, signal-only replay with no scene digest, lifecycle lost/reacquire states,
+  perturbed-pose negative control changing all digests, and format-version / landmark-shape
+  rejection.
+- **Documented limit:** the format cannot capture camera/HAL or tracker-internal state; recording a
+  real bug needs an instrumented device export, which is out of scope.
+
 ## Verification performed (focused, headless)
 
 | Check | Result |
@@ -50,12 +76,15 @@ glTF formats stay silent.
 | Gradle `Category9Phase6AuthoringHygieneUnitTest` | **5/5 passed** |
 | Gradle `Category9Phase2BudgetEnforcementUnitTest` | **26/26 passed** |
 | Gradle `Category9Phase4FaceMaskGuidanceUnitTest` + `Category9Phase4MipmapAstcUnitTest` (prior focused run) | Passed (included in 43-test run; single fixture failure above fixed and re-run) |
+| Gradle `Category9Phase6ReplayHarnessUnitTest` | **5/5 passed** |
+| Gradle `SignalStep2UnitTest` (existing `ReplayHarness` contract) | **12/12 passed** |
 | `python tools/check_hardcoding.py` | **PASSED** |
 | CI workflow YAML parse | **OK** |
 | Full Gradle suite / device runs | **Not run in this pass** |
 
 ## Not claimed
 
-No item is rejected by the new rules; tool-only pixel analysis is not enforced at install; P6.1
-deterministic replay and O6.1–O6.4 (Draco, distance LOD, scene streaming, render/perf replay) remain
-unimplemented; no device or performance claim is made.
+No item is rejected by the new rules; tool-only pixel analysis is not enforced at install; the
+replay format proves signal/scene determinism only (not rendering or performance, and synthetic
+fixtures are not device recordings); O6.1–O6.4 (Draco, distance LOD, scene streaming, render/perf
+replay) remain unimplemented; no device or performance claim is made.

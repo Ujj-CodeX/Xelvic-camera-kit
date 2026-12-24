@@ -490,6 +490,115 @@ class MaterialRegistry {
             }
         """
 
+        /**
+         * Category 10 W4 (P-W4.1): `faceTransfer@1` variant of [FS_FACE_TEXTURE]. The source UV is
+         * the fragment's live screen position (`vScreenUv`), so the sampled camera pixels follow
+         * the tracked face dynamically. The transfer region is a feathered landmark mask
+         * (`uTransferMask`, complete eye/mouth region); blending is
+         * `camera * mask * strength + authored * (1 - mask * strength)`.
+         */
+        internal const val FS_FACE_TRANSFER = """#version 300 es
+            precision mediump float;
+            in vec2 vTexCoord;
+            in float vRegionMask;
+            in vec2 vScreenUv;
+            uniform sampler2D uTexture;
+            uniform sampler2D uMask;
+            uniform sampler2D uCameraTexture;
+            uniform sampler2D uTransferMask;
+            uniform int uHasMask;
+            uniform int uHasCameraTexture;
+            uniform int uHasTransferMask;
+            uniform float uTransferStrength;
+            uniform float uTransferFeather;
+            uniform int uBlendMode;
+            uniform float uOpacity;
+            uniform vec4 uTintColor;
+            uniform int uProtectEyes;
+            uniform int uProtectLips;
+            uniform int uProtectMouthInterior;
+            uniform int uTexturePremultiplied;
+            uniform float uMouthOpen;
+            uniform float uEyeBlink;
+            out vec4 fragColor;
+
+            float ellipseMask(vec2 uv, vec2 center, vec2 radii, float feather) {
+                vec2 d = (uv - center) / radii;
+                float dist = length(d);
+                return smoothstep(1.0 - feather, 1.0 + feather, dist);
+            }
+
+            vec3 applyBlendMode(vec3 base, vec3 src, int mode) {
+                if (mode == 1) return base * src;
+                if (mode == 2) return (1.0 - 2.0 * src) * base * base + 2.0 * src * base;
+                if (mode == 3) return 1.0 - (1.0 - base) * (1.0 - src);
+                if (mode == 4) return clamp(base + src, 0.0, 1.0);
+                return src;
+            }
+
+            void main() {
+                vec4 tex = texture(uTexture, vTexCoord);
+                float maskVal = 1.0;
+                if (uHasMask == 1) {
+                    vec4 m = texture(uMask, vTexCoord);
+                    maskVal = max(m.r, m.a);
+                }
+
+                float regionMask = clamp(vRegionMask, 0.0, 1.0);
+                if (uProtectEyes == 1) {
+                    float rEye = ellipseMask(vTexCoord, vec2(0.3496, 0.3780), vec2(0.076, 0.032), 0.15);
+                    float lEye = ellipseMask(vTexCoord, vec2(0.6504, 0.3780), vec2(0.076, 0.032), 0.15);
+                    float eyeCut = min(rEye, lEye);
+                    if (uEyeBlink > 0.02 && eyeCut < 0.85) {
+                        eyeCut *= clamp(1.0 - uEyeBlink, 0.0, 1.0);
+                    }
+                    regionMask = min(regionMask, eyeCut);
+                }
+                if (uProtectMouthInterior == 1) {
+                    float mouthRadiiY = 0.025 + clamp(uMouthOpen, 0.0, 1.0) * 0.045;
+                    float mouthIn = ellipseMask(vTexCoord, vec2(0.5000, 0.6939), vec2(0.098, mouthRadiiY), 0.15);
+                    regionMask = min(regionMask, mouthIn);
+                }
+                if (uProtectLips == 1) {
+                    float lipsOut = ellipseMask(vTexCoord, vec2(0.5000, 0.6937), vec2(0.130, 0.048), 0.15);
+                    regionMask = min(regionMask, lipsOut);
+                }
+
+                float effectiveMask = maskVal * regionMask * clamp(uOpacity, 0.0, 1.0) * uTintColor.a;
+                float outAlpha = clamp(tex.a * effectiveMask, 0.0, 1.0);
+                float safeTexA = max(tex.a, 0.0001);
+                vec3 unpremulRgb = (uTexturePremultiplied == 1) ? clamp(tex.rgb / safeTexA, 0.0, 1.0) : clamp(tex.rgb, 0.0, 1.0);
+                vec3 srcRgb = clamp(unpremulRgb * uTintColor.rgb, 0.0, 1.0);
+
+                // Live landmark-driven transfer: the source UV is the fragment's actual screen
+                // position, so the sampled camera pixels track the face as it moves. The mask is
+                // the complete eye/mouth region (top-down viewUv convention) with a soft feather.
+                float transfer = 0.0;
+                vec3 transferRgb = vec3(0.0);
+                if (uHasTransferMask == 1 && uHasCameraTexture == 1 && uTransferStrength > 0.0001) {
+                    float rawMask = clamp(texture(uTransferMask, vec2(vScreenUv.x, 1.0 - vScreenUv.y)).r, 0.0, 1.0);
+                    float f = clamp(uTransferFeather, 0.0, 1.0);
+                    float lo = 0.5 - 0.5 * f;
+                    float hi = max(0.5 + 0.5 * f, lo + 0.001);
+                    float feathered = smoothstep(lo, hi, rawMask);
+                    transfer = clamp(uTransferStrength, 0.0, 1.0) * feathered;
+                    transferRgb = texture(uCameraTexture, clamp(vScreenUv, 0.0, 1.0)).rgb;
+                }
+
+                vec3 baseRgb;
+                if (uBlendMode >= 1 && uBlendMode <= 3 && uHasCameraTexture == 1) {
+                    vec3 camRgb = texture(uCameraTexture, clamp(vScreenUv, 0.0, 1.0)).rgb;
+                    vec3 blendedRgb = applyBlendMode(camRgb, srcRgb, uBlendMode);
+                    vec3 mixedRgb = mix(camRgb, blendedRgb, outAlpha);
+                    baseRgb = mixedRgb * outAlpha;
+                } else {
+                    baseRgb = ((uTexturePremultiplied == 1) ? tex.rgb : (tex.rgb * tex.a)) * uTintColor.rgb * effectiveMask;
+                }
+                vec3 finalRgb = mix(baseRgb, transferRgb * outAlpha, transfer);
+                fragColor = vec4(finalRgb, outAlpha);
+            }
+        """
+
         // Occluder (Depth-only) Shaders
         internal const val VS_OCCLUDER = """#version 300 es
             layout(location = 0) in vec3 aPosition;
@@ -512,6 +621,7 @@ class MaterialRegistry {
                 template == "lambert@1" ||
                 template == "pbr@1" ||
                 template == "faceTexture@1" ||
+                template == "faceTransfer@1" ||
                 template == "occluder@1" ||
                 template == "recolor@1" ||
                 template == "pixel.recolor@1"
@@ -1053,6 +1163,7 @@ class MaterialRegistry {
     var programLambert = 0; private set
     var programPbr = 0; private set
     var programFaceTexture = 0; private set
+    var programFaceTextureTransfer = 0; private set
     var programOccluder = 0; private set
 
     // R4c: logarithmic-depth program variants. Zero when log depth is unavailable/unsupported.
@@ -1060,6 +1171,7 @@ class MaterialRegistry {
     var programLambertLog = 0; private set
     var programPbrLog = 0; private set
     var programFaceTextureLog = 0; private set
+    var programFaceTextureTransferLog = 0; private set
     var programOccluderLog = 0; private set
 
     // R7: OIT peel variants (fragment-only injection). Zero when unavailable.
@@ -1096,11 +1208,13 @@ class MaterialRegistry {
         programLambert = 0
         programPbr = 0
         programFaceTexture = 0
+        programFaceTextureTransfer = 0
         programOccluder = 0
         programUnlitLog = 0
         programLambertLog = 0
         programPbrLog = 0
         programFaceTextureLog = 0
+        programFaceTextureTransferLog = 0
         programOccluderLog = 0
         programUnlitOit = 0
         programLambertOit = 0
@@ -1110,6 +1224,7 @@ class MaterialRegistry {
             programLambert = createProgram(VS_LAMBERT, FS_LAMBERT)
             programPbr = createProgram(VS_PBR, FS_PBR)
             programFaceTexture = createProgram(VS_FACE_TEXTURE, FS_FACE_TEXTURE)
+            programFaceTextureTransfer = createProgram(VS_FACE_TEXTURE, FS_FACE_TRANSFER)
             programOccluder = createProgram(VS_OCCLUDER, FS_OCCLUDER)
             programUnlitLog = createProgram(
                 buildLogDepthVertexShader(VS_UNLIT),
@@ -1126,6 +1241,10 @@ class MaterialRegistry {
             programFaceTextureLog = createProgram(
                 buildLogDepthVertexShader(VS_FACE_TEXTURE),
                 buildLogDepthFragmentShader(FS_FACE_TEXTURE)
+            )
+            programFaceTextureTransferLog = createProgram(
+                buildLogDepthVertexShader(VS_FACE_TEXTURE),
+                buildLogDepthFragmentShader(FS_FACE_TRANSFER)
             )
             programOccluderLog = createProgram(
                 buildLogDepthVertexShader(VS_OCCLUDER),
@@ -1155,7 +1274,9 @@ class MaterialRegistry {
             try {
                 val progs = intArrayOf(
                     programUnlit, programLambert, programPbr, programFaceTexture, programOccluder,
+                    programFaceTextureTransfer,
                     programUnlitLog, programLambertLog, programPbrLog, programFaceTextureLog,
+                    programFaceTextureTransferLog,
                     programOccluderLog, programUnlitOit, programLambertOit, programPbrOit
                 )
                 for (p in progs) {
@@ -1168,11 +1289,13 @@ class MaterialRegistry {
         programLambert = 0
         programPbr = 0
         programFaceTexture = 0
+        programFaceTextureTransfer = 0
         programOccluder = 0
         programUnlitLog = 0
         programLambertLog = 0
         programPbrLog = 0
         programFaceTextureLog = 0
+        programFaceTextureTransferLog = 0
         programOccluderLog = 0
         programUnlitOit = 0
         programLambertOit = 0

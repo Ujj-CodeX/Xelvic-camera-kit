@@ -104,6 +104,23 @@ interface FaceGeometryProvider {
             modelSha256 = modelSha256
         )
     }
+
+    /**
+     * Category 10 W1: multi-face still inference for shared-effect photo parity.
+     *
+     * The default adapter preserves every existing single-face provider and test fake: it calls
+     * [detectStillImage] exactly once and returns that result as a one-element list. A provider
+     * that can return several faces should override this so all still faces come from one
+     * inference, in detection order, with unique `faceIndex` values.
+     */
+    fun detectStillImageFaces(
+        bitmap: android.graphics.Bitmap,
+        rotationDegrees: Int = 0,
+        isFrontCamera: Boolean = true,
+        timestampNs: Long = FrameClock.elapsedRealtimeNs()
+    ): List<FaceGeometrySnapshot> = listOf(
+        detectStillImage(bitmap, rotationDegrees, isFrontCamera, timestampNs)
+    )
 }
 
 object ProviderRegistry {

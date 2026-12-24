@@ -24,8 +24,10 @@ import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.util.Log
 import com.example.engine.governor.TierPolicy
+import com.example.engine.perception.MultiFaceSupport
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.GlbLoader
+import com.example.engine.render.GlbPoseEvaluator
 import com.example.engine.render.GlDepthFormat
 import com.example.engine.render.MsaaPolicy
 import com.example.engine.render.RenderGraph
@@ -33,7 +35,9 @@ import com.example.engine.render.SpriteRenderer
 import com.example.engine.scene.CompiledEffect
 import com.example.engine.scene.CompiledMaterial
 import com.example.engine.scene.CompiledNode
+import com.example.engine.scene.FaceRenderInstance
 import com.example.engine.scene.SceneEvaluator
+import com.example.engine.scene.TierOverride
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
 import java.io.File
@@ -117,7 +121,13 @@ class OffscreenRenderer {
          * R3.1: effective still-capture MSAA sample count. `1` means AA is disabled — including
          * every CPU-fallback result, which must never claim MSAA parity.
          */
-        val msaaSamples: Int = 1
+        val msaaSamples: Int = 1,
+        /**
+         * Category 10 W4 (P-W4.0): true when this output could not apply facial texture transfer.
+         * The CPU fallback has no camera sampling / landmark UV mapping, so transfer is unavailable
+         * there and the authored texture is rendered instead (never a CPU pixel readback).
+         */
+        val facialTransferUnavailable: Boolean = false
     )
 
     val renderGraph = RenderGraph()
@@ -149,6 +159,12 @@ class OffscreenRenderer {
     private var fboId: Int = 0
     private var fboColorTexId: Int = 0
     private var fboDepthRboId: Int = 0
+    /**
+     * Category 10 W4 (P-W4.0): independent camera-source copy of the base photo for facial
+     * transfer. Separate from `fboColorTexId` (the scene render target) so the transfer shader
+     * never samples the framebuffer it is writing to (no feedback loop).
+     */
+    private var cameraSourceTexId: Int = 0
     private var fboWidth: Int = 0
     private var fboHeight: Int = 0
 
@@ -379,6 +395,27 @@ class OffscreenRenderer {
         }
     }
 
+    /** Category 10 W4 (P-W4.0): creates/updates the independent camera-source texture copy. */
+    private fun ensureCameraSourceCopy(width: Int, height: Int, flippedBaseBmp: Bitmap) {
+        try {
+            if (cameraSourceTexId == 0) {
+                val texs = IntArray(1)
+                GLES30.glGenTextures(1, texs, 0)
+                if (texs[0] == 0) return
+                cameraSourceTexId = texs[0]
+                renderGraph.resourceOwner.trackTexture(cameraSourceTexId)
+            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraSourceTexId)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, flippedBaseBmp, 0)
+        } catch (_: Throwable) {
+            cameraSourceTexId = 0
+        }
+    }
+
     private fun ensureOffscreenFbo(width: Int, height: Int, requestedSamples: Int): Boolean {
         renderGraph.resourceOwner.bindGlThread()
         if (fboId != 0 && fboWidth == width && fboHeight == height) {
@@ -604,10 +641,16 @@ class OffscreenRenderer {
                 renderGraph.resourceOwner.untrackRenderbuffer(fboDepthRboId)
                 fboDepthRboId = 0
             }
+            if (cameraSourceTexId != 0) {
+                GLES30.glDeleteTextures(1, intArrayOf(cameraSourceTexId), 0)
+                renderGraph.resourceOwner.untrackTexture(cameraSourceTexId)
+                cameraSourceTexId = 0
+            }
         } catch (_: Throwable) {
             fboId = 0
             fboColorTexId = 0
             fboDepthRboId = 0
+            cameraSourceTexId = 0
         }
         fboWidth = 0
         fboHeight = 0
@@ -743,7 +786,9 @@ class OffscreenRenderer {
         sharedContext: EGLContext? = null,
         forceCpuFallback: Boolean = false,
         tierMaxTexSize: Int = 1024,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null
+        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        /** Category 10 W1 (P-W1.2): additional shared-effect face instances (capped at 2 total). */
+        additionalInstances: List<FaceRenderInstance> = emptyList()
     ): OffscreenRenderOutput {
         val width = baseBitmap.width.coerceAtLeast(1)
         val height = baseBitmap.height.coerceAtLeast(1)
@@ -751,11 +796,21 @@ class OffscreenRenderer {
         // Ensure thread ownership is bound to the current photo worker thread
         renderGraph.resourceOwner.bindGlThread()
 
+        // Guard: only visible additional faces, capped to MAX_SUPPORTED_FACES - 1 (primary is slot 0).
+        val visibleAdditional = additionalInstances
+            .asSequence()
+            .filter { it.faceState.isVisible && it.faceState.fadeWeight >= 0.001f }
+            .take(MultiFaceSupport.MAX_SUPPORTED_FACES - 1)
+            .toList()
+
         if (!forceCpuFallback) {
             val eglReady = initEglContext(width, height, sharedContext)
             val requestedSamples = resolveStillSamples(effect, tierConfig)
             if (eglReady && ensureOffscreenFbo(width, height, requestedSamples)) {
-                val eglResult = renderViaEglOffscreen(baseBitmap, effect, faceState, evaluator, width, height, tierMaxTexSize, tierConfig)
+                val eglResult = renderViaEglOffscreen(
+                    baseBitmap, effect, faceState, evaluator, width, height, tierMaxTexSize,
+                    tierConfig, visibleAdditional
+                )
                 if (eglResult != null) {
                     return eglResult
                 }
@@ -773,7 +828,8 @@ class OffscreenRenderer {
         // R2: still capture is a Capture target, so display-only overlay nodes are excluded.
         return renderCpuFallback(
             baseBitmap, effect, faceState, evaluator, tierMaxTexSize, tierConfig,
-            renderOverlayNodes = false
+            renderOverlayNodes = false,
+            additionalInstances = visibleAdditional
         )
     }
 
@@ -802,7 +858,8 @@ class OffscreenRenderer {
         width: Int,
         height: Int,
         tierMaxTexSize: Int,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null
+        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        additionalInstances: List<FaceRenderInstance> = emptyList()
     ): OffscreenRenderOutput? {
         return try {
             photoStageOrderScratch.clear()
@@ -820,6 +877,9 @@ class OffscreenRenderer {
             val flippedBaseBmp = Bitmap.createBitmap(baseBitmap, 0, 0, width, height, flipMatrix, false)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboColorTexId)
             GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, flippedBaseBmp, 0)
+            // Category 10 W4 (P-W4.0): independent camera-source copy for facial transfer, so the
+            // transfer shader never samples the scene FBO attachment it renders into.
+            ensureCameraSourceCopy(width, height, flippedBaseBmp)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
             if (flippedBaseBmp !== baseBitmap && !flippedBaseBmp.isRecycled) {
                 flippedBaseBmp.recycle()
@@ -854,6 +914,9 @@ class OffscreenRenderer {
             )
             lastPhotoFrameContext = photoFrameCtx
             renderGraph.restoreEffectResourcesOnGlThread(effect, tierMaxTexSize)
+            for (instance in additionalInstances) {
+                renderGraph.restoreEffectResourcesOnGlThread(instance.effect, tierMaxTexSize)
+            }
             renderGraph.render(
                 effect = effect,
                 faceState = faceState,
@@ -862,11 +925,14 @@ class OffscreenRenderer {
                 viewportHeight = height,
                 frameContext = photoFrameCtx,
                 tierConfig = tierConfig,
+                additionalInstances = additionalInstances,
                 // R2: still capture uses Capture-target semantics; overlay is display-only.
                 renderOverlayNodes = false,
                 // R1.2: explicit scene resources for custom `$scene` reads.
                 sceneFboId = fboId,
                 sceneColorTexId = fboColorTexId,
+                // Category 10 W4 (P-W4.0): independent camera source (never the scene target).
+                cameraColorTextureId = cameraSourceTexId,
                 // R3.1: render into the multisample target and resolve into `fboId`.
                 sceneMsaaFboId = if (useMsaa) msaaFboId else 0,
                 sceneMsaaSamples = if (useMsaa) msaaSamples else 1,
@@ -900,7 +966,8 @@ class OffscreenRenderer {
 
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
 
-            val visibleRenderNodes = countVisibleRenderNodes(effect, evaluator)
+            val visibleRenderNodes = countVisibleRenderNodes(effect, evaluator) +
+                additionalInstances.sumOf { countVisibleRenderNodes(it.effect, it.evaluator) }
             OffscreenRenderOutput(
                 bitmap = outputBmp,
                 backendUsed = RenderBackend.EGL_OFFSCREEN,
@@ -944,7 +1011,9 @@ class OffscreenRenderer {
          * R2: still capture passes false so display-only overlay nodes never reach the Capture
          * target. Direct/live scene composition keeps the default true.
          */
-        renderOverlayNodes: Boolean = true
+        renderOverlayNodes: Boolean = true,
+        /** Category 10 W1 (P-W1.2): additional shared-effect face instances (capped at 2 total). */
+        additionalInstances: List<FaceRenderInstance> = emptyList()
     ): OffscreenRenderOutput {
         val width = baseBitmap.width.coerceAtLeast(1)
         val height = baseBitmap.height.coerceAtLeast(1)
@@ -963,7 +1032,16 @@ class OffscreenRenderer {
         cpuPostApplicationCount = 0
         photoStageOrderScratch.add("BASE_PHOTO")
 
-        if (!faceState.isVisible || faceState.fadeWeight < 0.001f) {
+        val visibleAdditional = additionalInstances
+            .asSequence()
+            .filter { it.faceState.isVisible && it.faceState.fadeWeight >= 0.001f }
+            .take(MultiFaceSupport.MAX_SUPPORTED_FACES - 1)
+            .toList()
+        val primaryVisible = faceState.isVisible && faceState.fadeWeight >= 0.001f
+        val faces = ArrayList<FaceRenderInstance>(1 + visibleAdditional.size)
+        if (primaryVisible) faces.add(FaceRenderInstance(effect, faceState, evaluator))
+        faces.addAll(visibleAdditional)
+        if (faces.isEmpty()) {
             return OffscreenRenderOutput(
                 bitmap = outputBmp,
                 backendUsed = RenderBackend.CPU_FALLBACK,
@@ -976,13 +1054,15 @@ class OffscreenRenderer {
 
         val canvas = Canvas(outputBmp)
         val aspect = width.toFloat() / height.toFloat().coerceAtLeast(1f)
-        val fovYViewDeg = faceState.projectionParams.visibleViewFovYDeg(aspect)
+        // All faces of one still share projection parameters; use the first visible face state.
+        val projectionState = faces.first().faceState
+        val fovYViewDeg = projectionState.projectionParams.visibleViewFovYDeg(aspect)
         FacePoseAdapter.createCameraProjection(
             fovYDeg = fovYViewDeg,
             aspectRatio = aspect,
-            near = faceState.projectionParams.near,
-            far = faceState.projectionParams.far,
-            frontFacing = faceState.isFrontCamera,
+            near = projectionState.projectionParams.near,
+            far = projectionState.projectionParams.far,
+            frontFacing = projectionState.isFrontCamera,
             out = viewProjMatrix
         )
 
@@ -992,68 +1072,77 @@ class OffscreenRenderer {
             TierPolicy.tierFromActiveTier(effect.activeTier),
             tierMaxTexSize
         )
-        val tierOverride = effect.tierOverrides[effectiveTier.tierId]
         val maxTex = effectiveTier.textureMaxSize
-
-        // Partition and sort visible renderable nodes identically to RenderGraph:
-        // 1. cameraPixelList (faceMesh, eyeColor) -> 2. opaqueList -> 3. transparentList -> 4. post -> 5. overlayList
-        val nodes = effect.nodes
-        val cameraPixelList = ArrayList<Int>()
-        val opaqueList = ArrayList<Int>()
-        val transparentList = ArrayList<Int>()
-        val overlayList = ArrayList<Int>()
-        for (i in nodes.indices) {
-            val node = nodes[i]
-            if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
-            when (node.type) {
-                "occluder", "post", "group" -> Unit
-                "faceMesh", "eyeColor", "recolor" -> cameraPixelList.add(i)
-                "overlay" -> overlayList.add(i)
-                else -> {
-                    val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
-                    if (mat?.blend == "opaque") {
-                        opaqueList.add(i)
-                    } else {
-                        transparentList.add(i)
-                    }
-                }
-            }
-        }
-
-        cameraPixelList.sortBy { nodes[it].renderOrder }
-        transparentList.sortWith { a, b ->
-            val orderCmp = nodes[a].renderOrder.compareTo(nodes[b].renderOrder)
-            if (orderCmp != 0) {
-                orderCmp
-            } else {
-                val zA = evaluator.worldMatrices[a * 16 + 14]
-                val zB = evaluator.worldMatrices[b * 16 + 14]
-                zA.compareTo(zB)
-            }
-        }
-        overlayList.sortBy { nodes[it].renderOrder }
 
         photoStageOrderScratch.add("CAMERA_PIXEL_PASSES")
         photoStageOrderScratch.add("OPAQUE_NODES")
         photoStageOrderScratch.add("TRANSPARENT_NODES")
 
-        val prePostIndices = ArrayList<Int>(cameraPixelList.size + opaqueList.size + transparentList.size)
-        prePostIndices.addAll(cameraPixelList)
-        prePostIndices.addAll(opaqueList)
-        prePostIndices.addAll(transparentList)
-
         var renderedNodes = 0
         var transientAllocatedBytes = 0L
 
-        for (nodeIdx in prePostIndices) {
-            val node = nodes[nodeIdx]
-            val opacity = (effect.propertySlots.opacity[nodeIdx] * effect.propertySlots.visible[nodeIdx]).coerceIn(0f, 1f)
-            if (opacity <= 0.001f) continue
+        // Stage-major, face-minor order matching RenderGraph:
+        // camera-pixel (all faces) -> opaque (all faces) -> transparent (all faces) -> post once.
+        val cameraPixelNodes = ArrayList<CpuFaceNode>()
+        val opaqueNodes = ArrayList<CpuFaceNode>()
+        val transparentNodes = ArrayList<CpuFaceNode>()
+        for ((faceOrder, face) in faces.withIndex()) {
+            val nodes = face.effect.nodes
+            val faceTierOverride = face.effect.tierOverrides[effectiveTier.tierId]
+            for (i in nodes.indices) {
+                val node = nodes[i]
+                if (!face.evaluator.isNodeVisible[i]) continue
+                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, faceTierOverride)) continue
+                when (node.type) {
+                    "occluder", "post", "group", "overlay" -> Unit
+                    "faceMesh", "eyeColor", "recolor" ->
+                        cameraPixelNodes.add(CpuFaceNode(face, i, faceOrder))
+                    else -> {
+                        val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, face.effect.materials)
+                        if (mat?.blend == "opaque") {
+                            opaqueNodes.add(CpuFaceNode(face, i, faceOrder))
+                        } else {
+                            transparentNodes.add(CpuFaceNode(face, i, faceOrder))
+                        }
+                    }
+                }
+            }
+        }
+        // Per-face stable ordering within each stage.
+        cameraPixelNodes.sortWith(compareBy<CpuFaceNode> { it.faceOrder }.thenBy { it.face.effect.nodes[it.nodeIdx].renderOrder })
+        opaqueNodes.sortWith(compareBy<CpuFaceNode> { it.faceOrder }.thenBy { it.face.effect.nodes[it.nodeIdx].renderOrder })
+        transparentNodes.sortWith { a, b ->
+            val faceCmp = a.faceOrder.compareTo(b.faceOrder)
+            if (faceCmp != 0) {
+                faceCmp
+            } else {
+                val nodesA = a.face.effect.nodes
+                val nodesB = b.face.effect.nodes
+                val orderCmp = nodesA[a.nodeIdx].renderOrder.compareTo(nodesB[b.nodeIdx].renderOrder)
+                if (orderCmp != 0) {
+                    orderCmp
+                } else {
+                    val zA = a.face.evaluator.worldMatrices[a.nodeIdx * 16 + 14]
+                    val zB = b.face.evaluator.worldMatrices[b.nodeIdx * 16 + 14]
+                    zA.compareTo(zB)
+                }
+            }
+        }
 
-            val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
+        fun drawNode(entry: CpuFaceNode) {
+            val face = entry.face
+            val faceEffect = face.effect
+            val faceStateForDraw = face.faceState
+            val faceEvaluator = face.evaluator
+            val nodes = faceEffect.nodes
+            val nodeIdx = entry.nodeIdx
+            val node = nodes[nodeIdx]
+            val opacity = (faceEffect.propertySlots.opacity[nodeIdx] * faceEffect.propertySlots.visible[nodeIdx]).coerceIn(0f, 1f)
+            if (opacity <= 0.001f) return
+
+            val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, faceEffect.materials)
             val worldOffset = nodeIdx * 16
-            Matrix.multiplyMM(nodeMvp, 0, viewProjMatrix, 0, evaluator.worldMatrices, worldOffset)
+            Matrix.multiplyMM(nodeMvp, 0, viewProjMatrix, 0, faceEvaluator.worldMatrices, worldOffset)
 
             when (node.type) {
                 "sprite" -> {
@@ -1061,14 +1150,14 @@ class OffscreenRenderer {
                         outputBmp = outputBmp,
                         canvas = canvas,
                         node = node,
-                        effect = effect,
-                        evaluator = evaluator,
+                        effect = faceEffect,
+                        evaluator = faceEvaluator,
                         worldOffset = worldOffset,
                         opacity = opacity,
                         mat = mat,
                         width = width,
                         height = height,
-                        isFrontCamera = faceState.isFrontCamera,
+                        isFrontCamera = faceStateForDraw.isFrontCamera,
                         maxTexSize = maxTex
                     )
                     if (bytes >= 0L) {
@@ -1082,8 +1171,8 @@ class OffscreenRenderer {
                         outputBmp = outputBmp,
                         canvas = canvas,
                         node = node,
-                        effect = effect,
-                        faceState = faceState,
+                        effect = faceEffect,
+                        faceState = faceStateForDraw,
                         opacity = opacity,
                         mat = mat,
                         width = width,
@@ -1101,8 +1190,8 @@ class OffscreenRenderer {
                     val modified = renderGraph.recolor.applyNodeToBitmap(
                         bitmap = outputBmp,
                         node = node,
-                        effect = effect,
-                        faceState = faceState,
+                        effect = faceEffect,
+                        faceState = faceStateForDraw,
                         opacity = opacity
                     )
                     if (modified > 0) {
@@ -1115,14 +1204,14 @@ class OffscreenRenderer {
                         outputBmp = outputBmp,
                         canvas = canvas,
                         node = node,
-                        effect = effect,
-                        evaluator = evaluator,
+                        effect = faceEffect,
+                        evaluator = faceEvaluator,
                         worldOffset = worldOffset,
                         opacity = opacity,
                         mat = mat,
                         width = width,
                         height = height,
-                        isFrontCamera = faceState.isFrontCamera,
+                        isFrontCamera = faceStateForDraw.isFrontCamera,
                         maxTexSize = maxTex
                     )
                     if (bytes >= 0L) {
@@ -1134,8 +1223,24 @@ class OffscreenRenderer {
             }
         }
 
-        if (effect.passGraph.isCustomManifestGraph && faceState.isVisible && faceState.fadeWeight >= 0.001f) {
-            val passGraph = effect.passGraph
+        // Stage 1: camera-pixel passes for every visible face, primary first.
+        for (entry in cameraPixelNodes) drawNode(entry)
+
+        // Stage 2: opaque 3D/2D nodes for every visible face, primary first.
+        for (entry in opaqueNodes) drawNode(entry)
+
+        // Stage 3: transparent nodes for every visible face, primary first.
+        for (entry in transparentNodes) drawNode(entry)
+
+        // Stage 3b: standalone custom recolor passes, per face in order.
+        for (face in faces) {
+            val faceEffect = face.effect
+            val faceStateForDraw = face.faceState
+            if (!faceEffect.passGraph.isCustomManifestGraph ||
+                !faceStateForDraw.isVisible || faceStateForDraw.fadeWeight < 0.001f
+            ) continue
+            val passGraph = faceEffect.passGraph
+            val nodes = faceEffect.nodes
             for ((pIdx, passNode) in passGraph.passes.withIndex()) {
                 if (!passGraph.isPassEnabledInTier(passNode, effectiveTier)) continue
                 val isStandaloneRecolor = (passNode.templateId == "recolor@1" ||
@@ -1143,47 +1248,47 @@ class OffscreenRenderer {
                     passNode.templateId == "pixel.recolor@1" ||
                     passNode.templateId == "eyeColor@1") &&
                     nodes.none { it.id == passNode.id }
-                if (isStandaloneRecolor) {
-                    val resolvedParams = passGraph.resolvePassParams(passNode, effect.propertySlots, effectiveTier)
-                    val maskRefId = passNode.parsedReads.firstOrNull {
-                        it.kind == com.example.engine.render.RenderTargetRef.TargetKind.MASK
-                    }?.identifier ?: "iris"
-                    val cleanMaskId = maskRefId.removePrefix("\$mask:").trim().lowercase().replace('-', '_')
-                    val synthNode = com.example.engine.scene.CompiledNode(
-                        index = nodes.size + pIdx,
-                        id = passNode.id,
-                        parentIndex = -1,
-                        tags = emptyList(),
-                        type = "recolor",
-                        anchor = null,
-                        basePosition = floatArrayOf(0f, 0f, 0f),
-                        baseRotation = floatArrayOf(0f, 0f, 0f, 1f),
-                        baseScale = floatArrayOf(1f, 1f, 1f),
-                        rotationFollow = "none",
-                        materialId = null,
-                        baseVisible = true,
-                        baseOpacity = 1f,
-                        renderOrder = pIdx,
-                        faceMeshRegion = "\$mask:$cleanMaskId",
-                        postEffect = "recolor@1",
-                        postParams = resolvedParams
-                    )
-                    val modified = renderGraph.recolor.applyNodeToBitmap(
-                        bitmap = outputBmp,
-                        node = synthNode,
-                        effect = effect,
-                        faceState = faceState,
-                        opacity = 1.0f
-                    )
-                    if (modified > 0) {
-                        renderedNodes++
-                        renderedNodeIdsScratch.add(passNode.id)
-                    }
+                if (!isStandaloneRecolor) continue
+                val resolvedParams = passGraph.resolvePassParams(passNode, faceEffect.propertySlots, effectiveTier)
+                val maskRefId = passNode.parsedReads.firstOrNull {
+                    it.kind == com.example.engine.render.RenderTargetRef.TargetKind.MASK
+                }?.identifier ?: "iris"
+                val cleanMaskId = maskRefId.removePrefix("\$mask:").trim().lowercase().replace('-', '_')
+                val synthNode = com.example.engine.scene.CompiledNode(
+                    index = nodes.size + pIdx,
+                    id = passNode.id,
+                    parentIndex = -1,
+                    tags = emptyList(),
+                    type = "recolor",
+                    anchor = null,
+                    basePosition = floatArrayOf(0f, 0f, 0f),
+                    baseRotation = floatArrayOf(0f, 0f, 0f, 1f),
+                    baseScale = floatArrayOf(1f, 1f, 1f),
+                    rotationFollow = "none",
+                    materialId = null,
+                    baseVisible = true,
+                    baseOpacity = 1f,
+                    renderOrder = pIdx,
+                    faceMeshRegion = "\$mask:$cleanMaskId",
+                    postEffect = "recolor@1",
+                    postParams = resolvedParams
+                )
+                val modified = renderGraph.recolor.applyNodeToBitmap(
+                    bitmap = outputBmp,
+                    node = synthNode,
+                    effect = faceEffect,
+                    faceState = faceStateForDraw,
+                    opacity = 1.0f
+                )
+                if (modified > 0) {
+                    renderedNodes++
+                    renderedNodeIdsScratch.add(passNode.id)
                 }
             }
         }
 
-        // Execute PostRenderer on the composed scene (base photograph + virtual nodes) EXACTLY ONCE
+        // Execute PostRenderer on the composed scene EXACTLY ONCE, with the primary face state
+        // (matches live: landmark-driven post follows the first visible face).
         val appliedPostCount = renderGraph.post.applyPostNodesToBitmap(
             composedBitmap = outputBmp,
             effect = effect,
@@ -1196,11 +1301,12 @@ class OffscreenRenderer {
             lastPostApplicationCount = 1
             cpuPostApplicationCount = 1
             photoStageOrderScratch.add("POST_ONCE")
-            for (i in nodes.indices) {
-                if (nodes[i].type == "post" && evaluator.isNodeVisible[i] &&
-                    TierPolicy.isNodeVisibleInTier(i, nodes[i].baseVisible, tierOverride)
+            val primaryTierOverride = effect.tierOverrides[effectiveTier.tierId]
+            for (i in effect.nodes.indices) {
+                if (effect.nodes[i].type == "post" && evaluator.isNodeVisible[i] &&
+                    TierPolicy.isNodeVisibleInTier(i, effect.nodes[i].baseVisible, primaryTierOverride)
                 ) {
-                    renderedNodeIdsScratch.add(nodes[i].id)
+                    renderedNodeIdsScratch.add(effect.nodes[i].id)
                 }
             }
         }
@@ -1208,74 +1314,83 @@ class OffscreenRenderer {
 
         if (renderOverlayNodes) {
             photoStageOrderScratch.add("OVERLAY_NODES")
+            val overlayList = ArrayList<Int>()
+            val primaryTierOverride = effect.tierOverrides[effectiveTier.tierId]
+            for (i in effect.nodes.indices) {
+                val node = effect.nodes[i]
+                if (!evaluator.isNodeVisible[i]) continue
+                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, primaryTierOverride)) continue
+                if (node.type == "overlay") overlayList.add(i)
+            }
+            overlayList.sortBy { effect.nodes[it].renderOrder }
             for (nodeIdx in overlayList) {
-                val node = nodes[nodeIdx]
+                val node = effect.nodes[nodeIdx]
                 val mat = node.materialId?.let { effect.materials[it] }
                     ?: node.tags.firstNotNullOfOrNull { effect.materials[it] }
-            val opacity = (effect.propertySlots.opacity[nodeIdx] * effect.propertySlots.visible[nodeIdx] * (mat?.opacity ?: 1f)).coerceIn(0f, 1f)
-            if (opacity <= 0.001f) continue
-            val dynFrame = effect.propertySlots.getDynamicParam(
-                "pass:${node.id}.frameIndex",
-                effect.propertySlots.getDynamicParam("sprite:${node.id}.frameIndex", Float.NaN)
-            )
-            val explicitFrameIndex = if (dynFrame.isFinite() && dynFrame >= 0f) {
-                kotlin.math.round(dynFrame).toInt()
-            } else {
-                node.spriteFrameIndex
-            }
-            val assetId = node.spriteAssetId ?: mat?.mapAssetId
-            val asset = assetId?.let { effect.assets[it] }
-            if (asset != null) {
-                val bmpFile = File(asset.localPath)
-                if (bmpFile.exists()) {
-                    val overlayBmp = BitmapFactory.decodeFile(bmpFile.absolutePath)
-                    if (overlayBmp != null) {
-                        transientAllocatedBytes += overlayBmp.allocationByteCount.toLong()
-                        val instanceCount = node.particleCount.coerceIn(1, 32)
-                        val overlayParticleState = FloatArray(5)
-                        for (pIdx in 0 until instanceCount) {
-                            com.example.engine.render.SpriteRenderer.evaluateParticleInstance(
-                                node = node,
-                                particleIndex = pIdx,
-                                renderTimeSec = lastPhotoFrameContext.renderTimeSec,
-                                outState5 = overlayParticleState
-                            )
-                            val pDx = overlayParticleState[0]
-                            val pDy = overlayParticleState[1]
-                            val pScale = overlayParticleState[2]
-                            val pTwinkle = overlayParticleState[3]
-                            val pFrameOffset = overlayParticleState[4].toInt()
-                            val instOpacity = (opacity * pTwinkle).coerceIn(0f, 1f)
-                            if (instOpacity <= 1e-4f) continue
-                            com.example.engine.render.SpriteRenderer.applyOverlayToBitmap(
-                                targetBitmap = outputBmp,
-                                overlayBitmap = overlayBmp,
-                                fit = node.overlayFit,
-                                safeArea = node.overlaySafeArea,
-                                opacity = instOpacity,
-                                blendMode = mat?.blend ?: "alpha",
-                                isFrontCamera = faceState.isFrontCamera,
-                                rows = node.spriteRows,
-                                cols = node.spriteCols,
-                                fps = node.spriteFps,
-                                loop = node.spriteLoop,
-                                renderTimeSec = lastPhotoFrameContext.renderTimeSec,
-                                frameCount = node.spriteFrameCount,
-                                explicitFrameIndex = explicitFrameIndex,
-                                startFrame = node.spriteStartFrame + pFrameOffset,
-                                colorTint = mat?.color,
-                                offsetNormX = pDx,
-                                offsetNormY = pDy,
-                                scaleFactor = pScale
-                            )
+                val opacity = (effect.propertySlots.opacity[nodeIdx] * effect.propertySlots.visible[nodeIdx] * (mat?.opacity ?: 1f)).coerceIn(0f, 1f)
+                if (opacity <= 0.001f) continue
+                val dynFrame = effect.propertySlots.getDynamicParam(
+                    "pass:${node.id}.frameIndex",
+                    effect.propertySlots.getDynamicParam("sprite:${node.id}.frameIndex", Float.NaN)
+                )
+                val explicitFrameIndex = if (dynFrame.isFinite() && dynFrame >= 0f) {
+                    kotlin.math.round(dynFrame).toInt()
+                } else {
+                    node.spriteFrameIndex
+                }
+                val assetId = node.spriteAssetId ?: mat?.mapAssetId
+                val asset = assetId?.let { effect.assets[it] }
+                if (asset != null) {
+                    val bmpFile = File(asset.localPath)
+                    if (bmpFile.exists()) {
+                        val overlayBmp = BitmapFactory.decodeFile(bmpFile.absolutePath)
+                        if (overlayBmp != null) {
+                            transientAllocatedBytes += overlayBmp.allocationByteCount.toLong()
+                            val instanceCount = node.particleCount.coerceIn(1, 32)
+                            val overlayParticleState = FloatArray(5)
+                            for (pIdx in 0 until instanceCount) {
+                                com.example.engine.render.SpriteRenderer.evaluateParticleInstance(
+                                    node = node,
+                                    particleIndex = pIdx,
+                                    renderTimeSec = lastPhotoFrameContext.renderTimeSec,
+                                    outState5 = overlayParticleState
+                                )
+                                val pDx = overlayParticleState[0]
+                                val pDy = overlayParticleState[1]
+                                val pScale = overlayParticleState[2]
+                                val pTwinkle = overlayParticleState[3]
+                                val pFrameOffset = overlayParticleState[4].toInt()
+                                val instOpacity = (opacity * pTwinkle).coerceIn(0f, 1f)
+                                if (instOpacity <= 1e-4f) continue
+                                com.example.engine.render.SpriteRenderer.applyOverlayToBitmap(
+                                    targetBitmap = outputBmp,
+                                    overlayBitmap = overlayBmp,
+                                    fit = node.overlayFit,
+                                    safeArea = node.overlaySafeArea,
+                                    opacity = instOpacity,
+                                    blendMode = mat?.blend ?: "alpha",
+                                    isFrontCamera = faceState.isFrontCamera,
+                                    rows = node.spriteRows,
+                                    cols = node.spriteCols,
+                                    fps = node.spriteFps,
+                                    loop = node.spriteLoop,
+                                    renderTimeSec = lastPhotoFrameContext.renderTimeSec,
+                                    frameCount = node.spriteFrameCount,
+                                    explicitFrameIndex = explicitFrameIndex,
+                                    startFrame = node.spriteStartFrame + pFrameOffset,
+                                    colorTint = mat?.color,
+                                    offsetNormX = pDx,
+                                    offsetNormY = pDy,
+                                    scaleFactor = pScale
+                                )
+                            }
+                            overlayBmp.recycle()
                         }
-                        overlayBmp.recycle()
                     }
                 }
+                renderedNodeIdsScratch.add(node.id)
+                renderedNodes++
             }
-            renderedNodeIdsScratch.add(node.id)
-            renderedNodes++
-        }
         }
 
         return OffscreenRenderOutput(
@@ -1285,9 +1400,19 @@ class OffscreenRenderer {
             sharingReport = getSharingReport(),
             allocatedOverlayBytes = transientAllocatedBytes,
             // R3.1: the CPU rasterizer has no MSAA; never report fake parity.
-            msaaSamples = 1
+            msaaSamples = 1,
+            // Category 10 W4 (P-W4.0): CPU fallback has no camera sampling / landmark UV mapping;
+            // facial transfer is GL/EGL-only and the authored texture is rendered instead.
+            facialTransferUnavailable = effect.materials.values.any { it.facialTransfer != null }
         )
     }
+
+    /** One node belonging to one face instance, with the face's order in the render list. */
+    private data class CpuFaceNode(
+        val face: FaceRenderInstance,
+        val nodeIdx: Int,
+        val faceOrder: Int = 0
+    )
 
     private fun drawCpuSpriteNode(
         outputBmp: Bitmap,
@@ -1763,31 +1888,16 @@ class OffscreenRenderer {
             val nodeWorld = FloatArray(16)
             System.arraycopy(evaluator.worldMatrices, worldOffset, nodeWorld, 0, 16)
 
-            // Evaluate GLB node hierarchy world matrices
-            for (glbNode in glbModel.nodes) {
-                val t = glbNode.baseTranslation
-                val q = glbNode.baseRotation
-                val s = glbNode.baseScale
-                val m = glbNode.localMatrix
-                val qx = q[0]; val qy = q[1]; val qz = q[2]; val qw = q[3]
-                val sx = s[0].coerceAtLeast(0.001f)
-                val sy = s[1].coerceAtLeast(0.001f)
-                val sz = s[2].coerceAtLeast(0.001f)
-                val xx = qx * qx; val yy = qy * qy; val zz = qz * qz
-                val xy = qx * qy; val xz = qx * qz; val yz = qy * qz
-                val wx = qw * qx; val wy = qw * qy; val wz = qw * qz
-                m[0] = (1f - 2f * (yy + zz)) * sx; m[1] = (2f * (xy + wz)) * sx; m[2] = (2f * (xz - wy)) * sx; m[3] = 0f
-                m[4] = (2f * (xy - wz)) * sy; m[5] = (1f - 2f * (xx + zz)) * sy; m[6] = (2f * (yz + wx)) * sy; m[7] = 0f
-                m[8] = (2f * (xz + wy)) * sz; m[9] = (2f * (yz - wx)) * sz; m[10] = (1f - 2f * (xx + yy)) * sz; m[11] = 0f
-                m[12] = t[0]; m[13] = t[1]; m[14] = t[2]; m[15] = 1f
-
-                val pIdx = glbNode.parentIndex
-                if (pIdx in glbModel.nodes.indices) {
-                    Matrix.multiplyMM(glbNode.worldMatrix, 0, glbModel.nodes[pIdx].worldMatrix, 0, glbNode.localMatrix, 0)
-                } else {
-                    Matrix.multiplyMM(glbNode.worldMatrix, 0, nodeWorld, 0, glbNode.localMatrix, 0)
-                }
-            }
+            // Category 10 W2 (P-W2.3): shared pose evaluation — base reset -> clips ->
+            // expression joint bindings -> local/world matrices, identical to the GL path.
+            // The CPU model instance is loaded per draw, so no per-face state is shared.
+            GlbPoseEvaluator.evaluatePose(
+                model = glbModel,
+                node = node,
+                rootWorldMatrix = nodeWorld,
+                clips = effect.behaviorRunner.clips,
+                signalSlots = effect.signalBus.slotValues
+            )
 
             val activeTier = effect.activeTier.uppercase()
 
@@ -1816,14 +1926,80 @@ class OffscreenRenderer {
                 return blendMode != "opaque" || alphaMode == "BLEND" || matOp < 0.999f || opacity < 0.999f
             }
 
-            fun drawSingleMesh(mesh: com.example.engine.render.GlbLoader.GlbMesh, subnodeName: String, worldMat: FloatArray, mvpMat: FloatArray) {
-                val pos = mesh.cpuPositions
-                val norms = mesh.cpuNormals
+            fun drawSingleMesh(mesh: com.example.engine.render.GlbLoader.GlbMesh, subnodeName: String, worldMat: FloatArray, mvpMat: FloatArray, glbNode: com.example.engine.render.GlbLoader.GlbNode? = null) {
+                val basePos = mesh.cpuPositions
+                val baseNorms = mesh.cpuNormals
                 val uvs = mesh.cpuTexCoords
                 val idx = mesh.cpuIndices
                 val idxInt = mesh.cpuIndicesInt
-                val vertCount = pos.size / 3
+                val vertCount = basePos.size / 3
                 if (vertCount < 3) return
+
+                // Category 10 W2 (P-W2.3): CPU parity — apply morph targets (positions + normals)
+                // and skeletal skinning using the shared GlbMorph / GlbSkinning math. Static
+                // meshes keep the exact historical path.
+                var pos = basePos
+                var norms = baseNorms
+                val hasMorph = mesh.morphTargets.isNotEmpty()
+                if (hasMorph) {
+                    val weightSize = maxOf(com.example.engine.render.GlbLoader.MAX_MORPH_TARGETS, mesh.morphTargets.size)
+                    val weights = if (node.morphBindings.isNotEmpty()) {
+                        val out = mesh.cpuMorphWeights?.takeIf { it.size >= weightSize }
+                            ?: FloatArray(weightSize).also { mesh.cpuMorphWeights = it }
+                        com.example.engine.render.GlbMorph.computeWeights(
+                            mesh, node.morphBindings, effect.signalBus.slotValues, out
+                        )
+                        out
+                    } else {
+                        mesh.defaultMorphWeights
+                    }
+                    val morphed = mesh.cpuMorphedPositions
+                        ?: FloatArray(basePos.size).also { mesh.cpuMorphedPositions = it }
+                    com.example.engine.render.GlbMorph.computePositions(mesh, weights, morphed)
+                    pos = morphed
+                    if (mesh.hasMorphNormalTargets && baseNorms.isNotEmpty()) {
+                        val morphedNormals = mesh.cpuMorphedNormals
+                            ?: FloatArray(baseNorms.size).also { mesh.cpuMorphedNormals = it }
+                        com.example.engine.render.GlbMorph.computeNormals(mesh, weights, morphedNormals)
+                        norms = morphedNormals
+                    }
+                }
+
+                val hasSkin = mesh.cpuJoints.isNotEmpty() && mesh.cpuWeights.isNotEmpty()
+                if (hasSkin && glbNode != null) {
+                    val skinIdx = glbNode.skinIndex
+                    val skin = if (skinIdx in glbModel.skins.indices) glbModel.skins[skinIdx] else null
+                    if (skin != null) {
+                        val palette = FloatArray(com.example.engine.render.GlbLoader.MAX_JOINTS * 16)
+                        val jointCount = com.example.engine.render.GlbSkinning.computePalette(
+                            skin, glbModel.nodes, palette
+                        )
+                        if (jointCount > 0) {
+                            val skinnedPos = FloatArray(pos.size)
+                            val skinnedNorms = if (norms.isNotEmpty()) FloatArray(norms.size) else norms
+                            for (v in 0 until vertCount) {
+                                com.example.engine.render.GlbSkinning.skinPosition(
+                                    position = pos, posOffset = v * 3,
+                                    joints = mesh.cpuJoints, jointOffset = v * 4,
+                                    weights = mesh.cpuWeights, weightOffset = v * 4,
+                                    palette = palette, paletteJointCount = jointCount,
+                                    out = skinnedPos, outOffset = v * 3
+                                )
+                                if (skinnedNorms.isNotEmpty()) {
+                                    com.example.engine.render.GlbSkinning.skinNormal(
+                                        normal = norms, normalOffset = v * 3,
+                                        joints = mesh.cpuJoints, jointOffset = v * 4,
+                                        weights = mesh.cpuWeights, weightOffset = v * 4,
+                                        palette = palette, paletteJointCount = jointCount,
+                                        out = skinnedNorms, outOffset = v * 3
+                                    )
+                                }
+                            }
+                            pos = skinnedPos
+                            norms = skinnedNorms
+                        }
+                    }
+                }
 
                 val glbMat = if (mesh.materialIndex in glbModel.materials.indices) glbModel.materials[mesh.materialIndex] else null
                 val subMat = com.example.engine.render.ModelRenderer.resolveSubnodeMaterial(
@@ -2048,7 +2224,7 @@ class OffscreenRenderer {
                             Matrix.multiplyMM(meshMvp, 0, viewProjMatrix, 0, glbNode.worldMatrix, 0)
                             for (mesh in primitives) {
                                 if (isMeshTranslucent(mesh, glbNode.name) == wantTranslucent) {
-                                    drawSingleMesh(mesh, glbNode.name, glbNode.worldMatrix, meshMvp)
+                                    drawSingleMesh(mesh, glbNode.name, glbNode.worldMatrix, meshMvp, glbNode)
                                 }
                             }
                         }

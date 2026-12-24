@@ -757,6 +757,8 @@ class SpriteRenderer {
         get() = lastColorUniformScratch
 
     var lastRenderedInstanceCount: Int = 0
+    /** Category 10 W4 (P-W4.0): camera-source texture bound for facial transfer (0 = none). */
+    var lastCameraTextureId: Int = 0
         private set
 
     @JvmOverloads
@@ -841,8 +843,11 @@ class SpriteRenderer {
         oitPass: Int = -1,
         oitPrevDepthTexId: Int = 0,
         oitInvViewportX: Float = 0f,
-        oitInvViewportY: Float = 0f
+        oitInvViewportY: Float = 0f,
+        // Category 10 W4 (P-W4.0): independent camera-source texture for facial transfer (0 = none).
+        cameraTextureId: Int = 0
     ) {
+        lastCameraTextureId = cameraTextureId
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
         val instanceCount = node.particleCount.coerceIn(1, 32)

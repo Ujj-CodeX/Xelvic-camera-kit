@@ -184,7 +184,8 @@ object Compiler {
                 doubleSided = m.optBoolean("doubleSided", isFaceTex),
                 depthTest = m.optBoolean("depthTest", true),
                 depthWrite = m.optBoolean("depthWrite", !isFaceTex),
-                cull = m.optBoolean("cull", !isFaceTex)
+                cull = m.optBoolean("cull", !isFaceTex),
+                facialTransfer = parseFacialTransfer(m, params)
             )
         }
 
@@ -269,6 +270,7 @@ object Compiler {
         val tagToIndices = HashMap<String, ArrayList<Int>>()
         val manifestParamBindings = HashMap<String, MutableList<Pair<String, String>>>()
         val rawMorphBindings = HashMap<Int, List<RawMorphBinding>>()
+        val rawJointBindings = HashMap<Int, List<RawJointBinding>>()
 
         val nodesArr = adapted.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until nodesArr.length()) {
@@ -752,6 +754,59 @@ object Compiler {
                 rawMorphBindings[i] = raws
             }
 
+            // Category 10 W2 (P-W2.2): expression-driven joint bindings. Signal names resolve
+            // to slots after the slot map is built (step 8), so only validation happens here.
+            val jointBindingsArr = n.optJSONArray("jointBindings")
+            if (jointBindingsArr != null) {
+                if (nodeType != "model") {
+                    throw IllegalArgumentException(
+                        "Node '$nodeId' declares jointBindings but is not a model node"
+                    )
+                }
+                if (jointBindingsArr.length() > CompiledNode.MAX_JOINT_BINDINGS) {
+                    throw IllegalArgumentException(
+                        "Node '$nodeId' has ${jointBindingsArr.length()} jointBindings; budget is " +
+                            CompiledNode.MAX_JOINT_BINDINGS
+                    )
+                }
+                val raws = ArrayList<RawJointBinding>()
+                for (jbIdx in 0 until jointBindingsArr.length()) {
+                    val jb = jointBindingsArr.optJSONObject(jbIdx)
+                        ?: throw IllegalArgumentException("Node '$nodeId' jointBindings[$jbIdx] must be an object")
+                    val joint = jb.optString("joint", "").takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("Node '$nodeId' jointBindings[$jbIdx] requires a 'joint'")
+                    val property = jb.optString("property", "rotation").trim().lowercase()
+                    if (property !in CompiledNode.ALLOWED_JOINT_BINDING_PROPERTIES) {
+                        throw IllegalArgumentException(
+                            "Node '$nodeId' jointBindings[$jbIdx] property '$property' must be one of " +
+                                CompiledNode.ALLOWED_JOINT_BINDING_PROPERTIES.joinToString(", ")
+                        )
+                    }
+                    val signal = jb.optString("signal", "").takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("Node '$nodeId' jointBindings[$jbIdx] requires a 'signal'")
+                    val scale = jb.optDouble("scale", 1.0).toFloat()
+                    val offset = jb.optDouble("offset", 0.0).toFloat()
+                    val angleDeg = jb.optDouble("angleDeg", 30.0).toFloat()
+                    if (!scale.isFinite() || !offset.isFinite() || !angleDeg.isFinite()) {
+                        throw IllegalArgumentException(
+                            "Node '$nodeId' jointBindings[$jbIdx] scale/offset/angleDeg must be finite"
+                        )
+                    }
+                    val axisArr = jb.optJSONArray("axis")
+                    val axis = FloatArray(3) { c ->
+                        val v = axisArr?.optDouble(c, 0.0)?.toFloat() ?: when (c) { 2 -> 1f; else -> 0f }
+                        if (!v.isFinite()) {
+                            throw IllegalArgumentException(
+                                "Node '$nodeId' jointBindings[$jbIdx] axis must be finite"
+                            )
+                        }
+                        v
+                    }
+                    raws.add(RawJointBinding(joint, property, signal, axis, angleDeg, scale, offset))
+                }
+                rawJointBindings[i] = raws
+            }
+
             // BUG-04: opt-in rigid-attachment damping. Only a root model/sprite may declare one;
             // anything else fails closed with a named error.
             val attachmentObj = if (n.has("attachment") && !n.isNull("attachment")) {
@@ -916,6 +971,37 @@ object Compiler {
             }
         }
 
+        // Category 10 W2 (P-W2.2): resolve joint bindings after the signal slot map is complete.
+        for ((nodeIdx, raws) in rawJointBindings) {
+            val resolved = ArrayList<JointBinding>(raws.size)
+            for (raw in raws) {
+                val slot = slotMap[raw.signal]
+                    ?: throw IllegalArgumentException(
+                        "Node '${nodesList[nodeIdx].id}' jointBindings references unknown signal '${raw.signal}'"
+                    )
+                if (raw.signal.startsWith("face.blend.")) {
+                    requestedBlendshapes.add(raw.signal.removePrefix("face.blend."))
+                }
+                // Joint may be a glTF node name or a numeric joint index (e.g. "0" / "#0").
+                val numericIndex = raw.joint.removePrefix("#").toIntOrNull() ?: -1
+                resolved.add(
+                    JointBinding(
+                        jointName = if (numericIndex >= 0) "" else raw.joint,
+                        jointIndex = numericIndex,
+                        property = raw.property,
+                        signalSlot = slot,
+                        axis = raw.axis,
+                        angleDeg = raw.angleDeg,
+                        scale = raw.scale,
+                        offset = raw.offset
+                    )
+                )
+            }
+            if (nodeIdx in nodesList.indices) {
+                nodesList[nodeIdx] = nodesList[nodeIdx].copy(jointBindings = resolved)
+            }
+        }
+
         val signalBus = SignalBus(nextSlot + 32, derivedSignalsList, slotMap)
 
         // 8b. Compile Data-Driven PassGraph, Composable Masks & Initialize PropertySlots (Flow 2 — Chunk G0 & Flow 3 — Chunk R1)
@@ -981,7 +1067,8 @@ object Compiler {
                             startOn = b.optString("startOn", null),
                             speed = b.optDouble("speed", 1.0).toFloat(),
                             holdLast = b.optBoolean("holdLast", false),
-                            durationSec = b.optDouble("durationSec", 1.0).toFloat().coerceAtLeast(0.05f)
+                            durationSec = b.optDouble("durationSec", 1.0).toFloat().coerceAtLeast(0.05f),
+                            weight = b.optDouble("weight", 1.0).toFloat().coerceIn(0f, 1f)
                         )
                     )
                 }
@@ -1493,6 +1580,47 @@ object Compiler {
         val scale: Float,
         val offset: Float
     )
+
+    /** Category 10 W2 (P-W2.2): deferred joint binding resolved after the signal slot map exists. */
+    private data class RawJointBinding(
+        val joint: String,
+        val property: String,
+        val signal: String,
+        val axis: FloatArray,
+        val angleDeg: Float,
+        val scale: Float,
+        val offset: Float
+    )
+
+    /** Category 10 W4 (P-W4.0): optional `transfer` block on a material. */
+    private fun parseFacialTransfer(m: JSONObject, params: JSONObject): FacialTransfer? {
+        val raw = if (m.has("transfer")) m.opt("transfer") else params.opt("transfer")
+        if (raw == null || raw == JSONObject.NULL) return null
+        val tObj = raw as? JSONObject
+            ?: throw IllegalArgumentException("Material transfer must be an object")
+        val source = tObj.optString("source", "").trim().lowercase()
+        if (source !in FacialTransfer.ALLOWED_SOURCES) {
+            throw IllegalArgumentException(
+                "Material transfer.source '$source' must be one of " +
+                    FacialTransfer.ALLOWED_SOURCES.joinToString(", ")
+            )
+        }
+        if (tObj.has("strength") && tObj.opt("strength") !is Number) {
+            throw IllegalArgumentException("Material transfer.strength must be a number in 0..1")
+        }
+        if (tObj.has("feather") && tObj.opt("feather") !is Number) {
+            throw IllegalArgumentException("Material transfer.feather must be a number in 0..1")
+        }
+        val strength = tObj.optDouble("strength", 1.0).toFloat()
+        val feather = tObj.optDouble("feather", 0.15).toFloat()
+        if (!strength.isFinite() || strength < 0f || strength > 1f) {
+            throw IllegalArgumentException("Material transfer.strength must be a finite number in 0..1")
+        }
+        if (!feather.isFinite() || feather < 0f || feather > 1f) {
+            throw IllegalArgumentException("Material transfer.feather must be a finite number in 0..1")
+        }
+        return FacialTransfer(source, strength, feather)
+    }
 
     private fun parsePath(path: String): Pair<String, String> {
         val lastDot = path.lastIndexOf('.')

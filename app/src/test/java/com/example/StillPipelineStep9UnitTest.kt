@@ -311,12 +311,16 @@ class StillPipelineStep9UnitTest {
             }
         }
 
-        // Verify all triggers are disarmed and never fire even when mouthOpen = 0.95 > threshold
+        // Photo evaluation runs on photo-owned runtime copies (Category 10 W1): the report proves
+        // triggers were disarmed in photo mode, while the live preview effect stays untouched.
         for ((trigId, armed) in report.triggersArmedState) {
             assertFalse("Trigger '$trigId' must be disarmed in photo mode", armed)
         }
         for (trig in baseEffect.behaviorRunner.triggers) {
-            assertFalse("Trigger '${trig.id}' must not be armed", trig.isArmed)
+            assertTrue(
+                "Photo evaluation must not mutate the live preview trigger '${trig.id}'",
+                trig.isArmed
+            )
         }
 
         // 2. Verify explicit `timeSec` policy (`timeSec = 0.42f`)

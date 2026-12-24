@@ -340,6 +340,27 @@ object PackageBudgets {
                             for (issue in census.attributeFormatIssues) {
                                 warnings += "${CODE_PREFIX}vertexFormat: '${file.name}' $issue"
                             }
+                            // Category 10 W2 (P-W2.0): WARN-first capacity/workload telemetry.
+                            if (census.maxMorphTargetsPerPrimitive > com.example.engine.render.AnimationCapacity.DEFAULT_MAX_MORPH_TARGETS) {
+                                warnings += "${CODE_PREFIX}morphTargets: '${file.name}' has " +
+                                    "${census.maxMorphTargetsPerPrimitive} morph targets on a primitive " +
+                                    "(engine default ${com.example.engine.render.AnimationCapacity.DEFAULT_MAX_MORPH_TARGETS})"
+                            }
+                            if (census.maxSkinJoints > com.example.engine.render.AnimationCapacity.DEFAULT_MAX_JOINTS) {
+                                warnings += "${CODE_PREFIX}skinJoints: '${file.name}' skin has " +
+                                    "${census.maxSkinJoints} joints (engine default " +
+                                    "${com.example.engine.render.AnimationCapacity.DEFAULT_MAX_JOINTS})"
+                            }
+                            val declaredFaces = manifestJson.optJSONObject("compatibility")
+                                ?.optInt("maxFaces", 1)?.coerceIn(1, com.example.engine.perception.MultiFaceSupport.MAX_SUPPORTED_FACES) ?: 1
+                            if (census.morphVertexTargets > 0L &&
+                                census.morphVertexTargets * declaredFaces >
+                                com.example.engine.render.AnimationCapacity.MAX_MORPH_VERTEX_TARGETS
+                            ) {
+                                warnings += "${CODE_PREFIX}morphWorkload: '${file.name}' is " +
+                                    "${census.morphVertexTargets} vertex-targets × $declaredFaces face(s), above the " +
+                                    "${com.example.engine.render.AnimationCapacity.MAX_MORPH_VERTEX_TARGETS} engine budget"
+                            }
                         }
                     }
                 }

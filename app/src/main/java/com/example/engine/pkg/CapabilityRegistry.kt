@@ -50,6 +50,8 @@ object CapabilityRegistry {
         "material.recolor@1",
         // Phase 3: asset-backed depth-only occluder material.
         "material.occluder@1",
+        // Category 10 W4 (P-W4.0): selective facial texture transfer (eyes/mouth -> PNG/GLB character targets).
+        "material.facialTransfer@1",
         // Blend features are advertised only for modes the sprite/overlay path actually
         // implements. Phase 1 added fixed-function approximations for `overlay` and `softLight` to
         // `SpriteRenderer.applyGlBlendMode`, mirrored exactly by the offscreen CPU fallback, so both
@@ -178,6 +180,12 @@ object CapabilityRegistry {
     )
 
     init {
+        // Category 10 W2 (P-W2.0): expanded animation capacity stays capability-gated until
+        // hardware verification; the flags are advertised only when the gate is open.
+        if (com.example.engine.render.AnimationCapacity.HIGH_CAPACITY_VERIFIED) {
+            supportedFeatures.add("model.morphTargets.high@1")
+            supportedFeatures.add("model.skinning.high@1")
+        }
         // Collect from registries
         supportedFeatures.addAll(NodeRendererRegistry.getCapabilities())
         supportedFeatures.addAll(PostRenderer.getCapabilities())

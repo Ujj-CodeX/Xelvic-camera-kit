@@ -229,7 +229,12 @@ class RegionMaskPass {
             "sclera" to BUILTIN_SCLERA_MASK,
             "teeth" to BUILTIN_TEETH_MASK,
             "nose_bridge" to MaskExpr.LandmarkLoop("nose_bridge", DEFAULT_FEATHER_NORM),
-            "face_oval" to MaskExpr.LandmarkLoop("face_oval", DEFAULT_FEATHER_NORM)
+            "face_oval" to MaskExpr.LandmarkLoop("face_oval", DEFAULT_FEATHER_NORM),
+            // Category 10 W4 (P-W4.1): complete transfer regions (whole eye openings and the full
+            // outer mouth region, not iris dots). Existing "mouth" (mouth_inner) is unchanged.
+            "left_eye" to MaskExpr.LandmarkLoop("left_eye", 0.008f),
+            "right_eye" to MaskExpr.LandmarkLoop("right_eye", 0.008f),
+            "mouth_region" to MaskExpr.LandmarkLoop("lips_outer", 0.008f)
         )
 
         /**

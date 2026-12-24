@@ -380,6 +380,14 @@ class FaceMeshRenderer {
         private set
     var lastRenderedTextureId: Int = 0
         private set
+    /** Category 10 W4 (P-W4.0): camera-source texture bound for facial transfer (0 = none). */
+    var lastCameraTextureId: Int = 0
+        private set
+    /** Category 10 W4 (P-W4.1): transfer mask texture + strength bound for facial transfer. */
+    var lastTransferMaskId: Int = 0
+        private set
+    var lastTransferStrength: Float = 0f
+        private set
     var lastRenderedMaskId: Int = 0
         private set
     var lastFrontFaceMode: Int = GLES30.GL_CCW
@@ -923,6 +931,9 @@ class FaceMeshRenderer {
         blendMode: String = "alpha",
         cull: Boolean = false,
         cameraTextureId: Int = 0,
+        transferMaskId: Int = 0,
+        transferStrength: Float = 0f,
+        transferFeather: Float = 0.15f,
         scale: Float = 1f,
         expressionMultiplier: Float = 1f,
         viewportAspect: Float = 9f / 16f,
@@ -934,6 +945,9 @@ class FaceMeshRenderer {
         val parsedBlend = BlendMode.fromString(blendMode)
         lastRenderedOpacity = clampedOpacity
         lastRenderedTextureId = textureId
+        lastCameraTextureId = cameraTextureId
+        lastTransferMaskId = transferMaskId
+        lastTransferStrength = transferStrength
         lastRenderedMaskId = maskId ?: 0
         lastRenderedBlendMode = parsedBlend
         lastRenderedCullEnabled = cull
@@ -1046,12 +1060,31 @@ class FaceMeshRenderer {
         } else {
             if (uHasCamLoc >= 0) GLES30.glUniform1i(uHasCamLoc, 0)
         }
+        // Category 10 W4 (P-W4.1): complete eye/mouth transfer mask + strength/feather.
+        val uHasTransferLoc = GLES30.glGetUniformLocation(program, "uHasTransferMask")
+        val uTransferStrengthLoc = GLES30.glGetUniformLocation(program, "uTransferStrength")
+        val uTransferFeatherLoc = GLES30.glGetUniformLocation(program, "uTransferFeather")
+        if (uTransferStrengthLoc >= 0) GLES30.glUniform1f(uTransferStrengthLoc, transferStrength.coerceIn(0f, 1f))
+        if (uTransferFeatherLoc >= 0) GLES30.glUniform1f(uTransferFeatherLoc, transferFeather.coerceIn(0f, 1f))
+        if (transferMaskId != 0 && transferStrength > 0f) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, transferMaskId)
+            val uTransferLoc = GLES30.glGetUniformLocation(program, "uTransferMask")
+            if (uTransferLoc >= 0) GLES30.glUniform1i(uTransferLoc, 3)
+            if (uHasTransferLoc >= 0) GLES30.glUniform1i(uHasTransferLoc, 1)
+        } else {
+            if (uHasTransferLoc >= 0) GLES30.glUniform1i(uHasTransferLoc, 0)
+        }
 
         GLES30.glBindVertexArray(externalVao)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, externalIndexCount, GLES30.GL_UNSIGNED_SHORT, 0)
         GLES30.glBindVertexArray(0)
         lastExternalDrawCount = 1
 
+        if (transferMaskId != 0 && transferStrength > 0f) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
         if (cameraTextureId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
@@ -1111,6 +1144,9 @@ class FaceMeshRenderer {
         blendMode: String = "alpha",
         cull: Boolean = false,
         cameraTextureId: Int = 0,
+        transferMaskId: Int = 0,
+        transferStrength: Float = 0f,
+        transferFeather: Float = 0.15f,
         partsMask: Int = FaceMeshParts.ALL,
         // R4c: bind the logarithmic-depth program variant's uniforms (no-op for linear).
         logDepthEnabled: Boolean = false,
@@ -1120,6 +1156,9 @@ class FaceMeshRenderer {
         val parsedBlend = BlendMode.fromString(blendMode)
         lastRenderedOpacity = clampedOpacity
         lastRenderedTextureId = textureId
+        lastCameraTextureId = cameraTextureId
+        lastTransferMaskId = transferMaskId
+        lastTransferStrength = transferStrength
         lastRenderedMaskId = maskId ?: 0
         lastRenderedBlendMode = parsedBlend
         lastRenderedCullEnabled = cull
@@ -1226,6 +1265,21 @@ class FaceMeshRenderer {
         } else {
             if (uHasCamLoc >= 0) GLES30.glUniform1i(uHasCamLoc, 0)
         }
+        // Category 10 W4 (P-W4.1): complete eye/mouth transfer mask + strength/feather.
+        val uHasTransferLoc = GLES30.glGetUniformLocation(program, "uHasTransferMask")
+        val uTransferStrengthLoc = GLES30.glGetUniformLocation(program, "uTransferStrength")
+        val uTransferFeatherLoc = GLES30.glGetUniformLocation(program, "uTransferFeather")
+        if (uTransferStrengthLoc >= 0) GLES30.glUniform1f(uTransferStrengthLoc, transferStrength.coerceIn(0f, 1f))
+        if (uTransferFeatherLoc >= 0) GLES30.glUniform1f(uTransferFeatherLoc, transferFeather.coerceIn(0f, 1f))
+        if (transferMaskId != 0 && transferStrength > 0f) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, transferMaskId)
+            val uTransferLoc = GLES30.glGetUniformLocation(program, "uTransferMask")
+            if (uTransferLoc >= 0) GLES30.glUniform1i(uTransferLoc, 3)
+            if (uHasTransferLoc >= 0) GLES30.glUniform1i(uHasTransferLoc, 1)
+        } else {
+            if (uHasTransferLoc >= 0) GLES30.glUniform1i(uHasTransferLoc, 0)
+        }
 
         GLES30.glBindVertexArray(vao)
         if (partsMask == FaceMeshParts.ALL) {
@@ -1245,6 +1299,10 @@ class FaceMeshRenderer {
             }
         }
         GLES30.glBindVertexArray(0)
+        if (transferMaskId != 0 && transferStrength > 0f) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
         if (cameraTextureId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)

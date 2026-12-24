@@ -37,6 +37,33 @@ object GlbSkinning {
         return count
     }
 
+    /**
+     * Category 10 W2 (P-W2.5): palette from a per-face [GlbPoseState] (no shared GlbNode read).
+     */
+    fun computePalette(
+        skin: GlbLoader.GlbSkin,
+        state: GlbPoseState,
+        out: FloatArray
+    ): Int {
+        val count = minOf(skin.jointNodeIndices.size, GlbLoader.MAX_JOINTS)
+        for (j in 0 until count) {
+            val nodeIndex = skin.jointNodeIndices[j]
+            if (nodeIndex !in 0 until state.nodeCount) {
+                setIdentity(out, j * 16)
+                continue
+            }
+            Matrix.multiplyMM(
+                out,
+                j * 16,
+                state.rootRelativeMatrix,
+                nodeIndex * 16,
+                skin.inverseBindMatrices,
+                j * 16
+            )
+        }
+        return count
+    }
+
     /** Skins one position with up to four joint/weight pairs. */
     fun skinPosition(
         position: FloatArray,

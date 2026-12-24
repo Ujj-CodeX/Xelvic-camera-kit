@@ -21,7 +21,15 @@ import kotlin.math.sqrt
  * Supports POSITION, NORMAL, TEXCOORD_0, uint16 indices, node hierarchy, TRS,
  * embedded textures, and skeletal/TRS animation clips with LINEAR interpolation and SLERP.
  */
-class GlbLoader {
+class GlbLoader @JvmOverloads constructor(
+    /**
+     * Category 10 W2 (P-W2.0): negotiated animation capacity. The default is the conservative
+     * 8-target / 32-joint contract so existing callers and packages keep exact behaviour.
+     * [RenderGraph] updates this before loading a package so the morph workload guard accounts
+     * for the shared-effect face count.
+     */
+    var capacity: AnimationCapacity = AnimationCapacity.CONSERVATIVE
+) {
 
     companion object {
         private const val TAG = "GlbLoader"
@@ -33,12 +41,23 @@ class GlbLoader {
          * Phase 5 engine budgets. Snap's guidance is <100 joints; a matrix uniform palette in
          * GLES 3.0 is limited by the vertex uniform budget, so the engine enforces a conservative
          * 32-joint palette. Morph targets are capped at 8 (position deltas applied on upload).
+         *
+         * Category 10 W2 (P-W2.0): these stay the defaults; expanded capacity comes only from a
+         * negotiated [AnimationCapacity] (capability-gated and hardware-verification-gated).
          */
-        const val MAX_JOINTS = 32
-        const val MAX_MORPH_TARGETS = 8
+        const val MAX_JOINTS = AnimationCapacity.DEFAULT_MAX_JOINTS
+        const val MAX_MORPH_TARGETS = AnimationCapacity.DEFAULT_MAX_MORPH_TARGETS
     }
 
-    data class MorphTarget(val positionDeltas: FloatArray)
+    data class MorphTarget(
+        val positionDeltas: FloatArray,
+        /**
+         * Category 10 W2 (P-W2.1): optional NORMAL deltas. Empty when the target declares no
+         * NORMAL channel (or the mesh has no base normals), so position-only assets keep the
+         * exact Phase 5 path.
+         */
+        val normalDeltas: FloatArray = FloatArray(0)
+    )
 
     data class GlbSkin(
         val jointNodeIndices: IntArray,
@@ -81,7 +100,18 @@ class GlbLoader {
         val samplers: List<GlbSampler> = emptyList(),
         /** Phase 5 budget telemetry: true when the asset exceeded the engine cap and was clipped. */
         val jointBudgetExceeded: Boolean = false,
-        val morphBudgetExceeded: Boolean = false
+        val morphBudgetExceeded: Boolean = false,
+        /** Category 10 W2 (P-W2.0): workload telemetry for the negotiated capacity. */
+        val appliedJointCap: Int = AnimationCapacity.DEFAULT_MAX_JOINTS,
+        val appliedMorphTargetCap: Int = AnimationCapacity.DEFAULT_MAX_MORPH_TARGETS,
+        val maxMorphVertexTargets: Int = AnimationCapacity.MAX_MORPH_VERTEX_TARGETS,
+        val maxFaceInstances: Int = 1,
+        /** Sum of `vertices × targets` over morph primitives (distinct primitives counted). */
+        val morphVertexTargets: Long = 0L,
+        /** True when a morph primitive was clipped by the per-face workload guard. */
+        val morphWorkloadClipped: Boolean = false,
+        /** True when any primitive was clipped to the applied morph target cap. */
+        val morphTargetsClipped: Boolean = false
     ) {
         fun meshesForGltfMeshIndex(gltfMeshIdx: Int): List<GlbMesh> {
             if (gltfMeshIdx < 0) return emptyList()
@@ -150,6 +180,8 @@ class GlbLoader {
         val morphTargetNames: List<String> = emptyList(),
         /** Separate dynamic VBO for morphed positions (0 = static interleaved VBO). */
         val morphPositionVbo: Int = 0,
+        /** Category 10 W2 (P-W2.1): separate dynamic VBO for morphed normals (0 = static normals). */
+        val morphNormalVbo: Int = 0,
         /** Separate VBO for JOINTS_0/WEIGHTS_0 (8 floats per vertex, 0 = unskinned). */
         val skinVbo: Int = 0,
         /** GL index type for [ibo]; `GL_UNSIGNED_INT` for uint32 glTF indices. */
@@ -160,6 +192,8 @@ class GlbLoader {
         val primitiveIndex: Int = 0
     ) {
         val hasMorphTargets: Boolean get() = morphTargets.isNotEmpty() && morphPositionVbo != 0
+        /** Category 10 W2 (P-W2.1): true when any morph target carries NORMAL deltas. */
+        val hasMorphNormalTargets: Boolean get() = morphTargets.any { it.normalDeltas.isNotEmpty() }
         val hasSkin: Boolean get() = skinVbo != 0 && cpuJoints.isNotEmpty() && cpuWeights.isNotEmpty()
 
         /** Reusable CPU-side morphed positions (allocated lazily once per mesh). */
@@ -170,6 +204,12 @@ class GlbLoader {
 
         /** Reusable direct buffer for morph-position uploads (zero per-frame allocation). */
         var morphUploadBuffer: java.nio.FloatBuffer? = null
+
+        /** Category 10 W2 (P-W2.1): reusable CPU morphed normals (lazily allocated once). */
+        var cpuMorphedNormals: FloatArray? = null
+
+        /** Reusable direct buffer for morph-normal uploads (zero per-frame allocation). */
+        var morphNormalUploadBuffer: java.nio.FloatBuffer? = null
 
         fun release(resourceOwner: GlResourceOwner? = null) {
             val canDeleteDirectly = resourceOwner == null && GlContextGuard.isCurrent()
@@ -194,6 +234,10 @@ class GlbLoader {
                 if (morphPositionVbo != 0) {
                     if (resourceOwner != null) resourceOwner.queueDeleteBuffer(morphPositionVbo)
                     else if (canDeleteDirectly) GLES30.glDeleteBuffers(1, intArrayOf(morphPositionVbo), 0)
+                }
+                if (morphNormalVbo != 0) {
+                    if (resourceOwner != null) resourceOwner.queueDeleteBuffer(morphNormalVbo)
+                    else if (canDeleteDirectly) GLES30.glDeleteBuffers(1, intArrayOf(morphNormalVbo), 0)
                 }
             } catch (_: Throwable) {
             }
@@ -365,6 +409,8 @@ class GlbLoader {
         }
 
         // 1a. Phase 5: parse skins (joints + inverse bind matrices) with the joint budget.
+        // Category 10 W2: the effective cap is the negotiated capacity (default 32).
+        val effectiveJointCap = capacity.maxJoints
         val skins = ArrayList<GlbSkin>()
         var jointBudgetExceeded = false
         if (skinsArr != null && accessors != null && bufferViews != null && binBuffer != null) {
@@ -372,8 +418,8 @@ class GlbLoader {
                 val sObj = skinsArr.optJSONObject(s) ?: continue
                 val jointsArr = sObj.optJSONArray("joints") ?: continue
                 val rawCount = jointsArr.length()
-                if (rawCount > MAX_JOINTS) jointBudgetExceeded = true
-                val count = minOf(rawCount, MAX_JOINTS)
+                if (rawCount > effectiveJointCap) jointBudgetExceeded = true
+                val count = minOf(rawCount, effectiveJointCap)
                 val joints = IntArray(count) { jointsArr.optInt(it, -1) }
                 val ibmAcc = sObj.optInt("inverseBindMatrices", -1)
                 val ibm = if (ibmAcc >= 0) {
@@ -453,6 +499,11 @@ class GlbLoader {
         // 2. Build Meshes and GPU buffers
         val meshes = ArrayList<GlbMesh>()
         var morphBudgetExceeded = false
+        var morphWorkloadClipped = false
+        var morphTargetsClipped = false
+        var morphVertexTargets = 0L
+        val effectiveMorphCap = capacity.maxMorphTargets
+        val perFaceMorphWorkload = capacity.maxMorphVertexTargets.coerceAtLeast(1)
         if (meshesArr != null && binBuffer != null && accessors != null && bufferViews != null) {
             for (m in 0 until meshesArr.length()) {
                 val meshObj = meshesArr.getJSONObject(m)
@@ -487,12 +538,25 @@ class GlbLoader {
                     }
                     val uvData = uvSets[0]
 
-                    // Phase 5: morph targets (POSITION deltas), budget-clipped to MAX_MORPH_TARGETS.
+                    // Phase 5: morph targets (POSITION deltas), clipped to the negotiated cap.
+                    // Category 10 W2 (P-W2.0): also apply the per-face workload guard
+                    // (vertices × targets), divided by the configured face-instance count.
                     val targetsArr = prim.optJSONArray("targets")
                     val morphTargets = ArrayList<MorphTarget>()
                     if (targetsArr != null && targetsArr.length() > 0) {
-                        if (targetsArr.length() > MAX_MORPH_TARGETS) morphBudgetExceeded = true
-                        val targetCount = minOf(targetsArr.length(), MAX_MORPH_TARGETS)
+                        if (targetsArr.length() > effectiveMorphCap) {
+                            morphBudgetExceeded = true
+                            morphTargetsClipped = true
+                        }
+                        val vertCount = posData.size / 3
+                        var targetCount = minOf(targetsArr.length(), effectiveMorphCap)
+                        val workloadLimitTargets = if (vertCount > 0) perFaceMorphWorkload / vertCount else targetCount
+                        if (targetCount > workloadLimitTargets) {
+                            targetCount = workloadLimitTargets.coerceAtLeast(0)
+                            morphWorkloadClipped = true
+                            morphBudgetExceeded = true
+                        }
+                        morphVertexTargets += vertCount.toLong() * targetCount.toLong()
                         for (t in 0 until targetCount) {
                             val tObj = targetsArr.optJSONObject(t) ?: continue
                             val targetPosAcc = tObj.optInt("POSITION", -1)
@@ -501,7 +565,16 @@ class GlbLoader {
                             } else {
                                 FloatArray(posData.size)
                             }
-                            morphTargets.add(MorphTarget(deltas))
+                            // Category 10 W2 (P-W2.1): optional NORMAL deltas, only when the mesh
+                            // has base normals and the target declares them.
+                            val targetNormAcc = tObj.optInt("NORMAL", -1)
+                            val normalDeltas = if (targetNormAcc >= 0 && normData != null && normData.isNotEmpty()) {
+                                val nd = extractAccessorFloats(targetNormAcc, accessors, bufferViews, binBuffer)
+                                if (nd.size >= normData.size) nd.copyOf(normData.size) else nd
+                            } else {
+                                FloatArray(0)
+                            }
+                            morphTargets.add(MorphTarget(deltas, normalDeltas))
                         }
                     }
 
@@ -663,7 +736,14 @@ class GlbLoader {
             skins = skins,
             samplers = samplers,
             jointBudgetExceeded = jointBudgetExceeded,
-            morphBudgetExceeded = morphBudgetExceeded
+            morphBudgetExceeded = morphBudgetExceeded,
+            appliedJointCap = effectiveJointCap,
+            appliedMorphTargetCap = effectiveMorphCap,
+            maxMorphVertexTargets = perFaceMorphWorkload,
+            maxFaceInstances = capacity.maxFaceInstances,
+            morphVertexTargets = morphVertexTargets,
+            morphWorkloadClipped = morphWorkloadClipped,
+            morphTargetsClipped = morphTargetsClipped
         )
     }
 
@@ -952,6 +1032,9 @@ class GlbLoader {
         val ibos = IntArray(1)
         var skinVbo = 0
         var morphPositionVbo = 0
+        var morphNormalVbo = 0
+        val hasMorphNormalData = morphTargets.any { it.normalDeltas.isNotEmpty() } &&
+            normals != null && normals.isNotEmpty()
         try {
             GLES30.glGenVertexArrays(1, vaos, 0)
             GLES30.glGenBuffers(1, vbos, 0)
@@ -991,6 +1074,19 @@ class GlbLoader {
                     // Location 0: Position (offset 0 of the interleaved VBO)
                     GLES30.glEnableVertexAttribArray(0)
                     GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
+                }
+
+                if (morphTargets.isNotEmpty() && hasMorphNormalData) {
+                    // Category 10 W2 (P-W2.1): separate dynamic normal VBO for morphed normals.
+                    val extra = IntArray(1)
+                    GLES30.glGenBuffers(1, extra, 0)
+                    morphNormalVbo = extra[0]
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, morphNormalVbo)
+                    val nb = ByteBuffer.allocateDirect(normals!!.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                    nb.put(normals).position(0)
+                    GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, normals.size * 4, nb, GLES30.GL_DYNAMIC_DRAW)
+                    GLES30.glEnableVertexAttribArray(1)
+                    GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 3 * 4, 0)
                 }
 
                 if (hasSkinData) {
@@ -1053,6 +1149,7 @@ class GlbLoader {
             defaultMorphWeights = defaultMorphWeights,
             morphTargetNames = morphTargetNames,
             morphPositionVbo = morphPositionVbo,
+            morphNormalVbo = morphNormalVbo,
             skinVbo = skinVbo,
             indexType = indexType,
             cpuIndicesInt = indicesInt,

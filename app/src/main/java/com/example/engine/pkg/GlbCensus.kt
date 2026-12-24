@@ -53,7 +53,13 @@ object GlbCensus {
          * attribute format table. Valid core formats (including FLOAT POSITION/NORMAL/TANGENT and
          * FLOAT TEXCOORD/COLOR/WEIGHTS) produce nothing here.
          */
-        val attributeFormatIssues: List<String> = emptyList()
+        val attributeFormatIssues: List<String> = emptyList(),
+        /** Category 10 W2 (P-W2.0): largest morph target count on any primitive. */
+        val maxMorphTargetsPerPrimitive: Int = 0,
+        /** Category 10 W2 (P-W2.0): largest skin joint count. */
+        val maxSkinJoints: Int = 0,
+        /** Category 10 W2 (P-W2.0): sum of `vertices × targets` over morph primitives. */
+        val morphVertexTargets: Long = 0L
     ) {
         companion object {
             val UNREADABLE = Census(0L, 0L, emptyList(), readable = false)
@@ -112,6 +118,8 @@ object GlbCensus {
         var triangles = 0L
         var skinned = 0L
         val formatIssues = ArrayList<String>()
+        var maxMorphTargets = 0
+        var morphVertexTargets = 0L
         val meshes = gltf.optJSONArray("meshes")
         if (meshes != null) {
             for (mi in 0 until meshes.length()) {
@@ -123,6 +131,15 @@ object GlbCensus {
                     val attributes = primitive.optJSONObject("attributes")
                     if (attributes?.has("JOINTS_0") == true) {
                         skinned += count
+                    }
+                    val targets = primitive.optJSONArray("targets")
+                    if (targets != null && targets.length() > 0) {
+                        if (targets.length() > maxMorphTargets) maxMorphTargets = targets.length()
+                        val positionIdx = attributes?.optInt("POSITION", -1) ?: -1
+                        val vertexCount = if (accessors != null && positionIdx in 0 until accessors.length()) {
+                            accessors.optJSONObject(positionIdx)?.optLong("count", 0L) ?: 0L
+                        } else 0L
+                        morphVertexTargets += vertexCount * targets.length().toLong()
                     }
                     if (attributes != null && accessors != null) {
                         for (key in attributes.keys()) {
@@ -158,13 +175,24 @@ object GlbCensus {
                 if (maxDuration >= 0.0) animationDurations += name to maxDuration.toFloat()
             }
         }
+        var maxSkinJoints = 0
+        val skins = gltf.optJSONArray("skins")
+        if (skins != null) {
+            for (si in 0 until skins.length()) {
+                val joints = skins.optJSONObject(si)?.optJSONArray("joints") ?: continue
+                if (joints.length() > maxSkinJoints) maxSkinJoints = joints.length()
+            }
+        }
         return Census(
             triangles,
             skinned,
             unsupported,
             readable = true,
             animationDurationsSec = animationDurations,
-            attributeFormatIssues = formatIssues
+            attributeFormatIssues = formatIssues,
+            maxMorphTargetsPerPrimitive = maxMorphTargets,
+            maxSkinJoints = maxSkinJoints,
+            morphVertexTargets = morphVertexTargets
         )
     }
 

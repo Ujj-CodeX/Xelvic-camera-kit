@@ -319,6 +319,41 @@ object PackageValidator {
                         return ValidationResult.fail("faceTexture@1 material '$mKey' uses unsupported or legacy UV layout '$uvLayout'")
                     }
                 }
+                // Category 10 W4 (P-W4.0): optional facial texture transfer block.
+                if (m.has("transfer") || mParams.has("transfer")) {
+                    val transfer = if (m.has("transfer")) m.opt("transfer") else mParams.opt("transfer")
+                    val tObj = transfer as? JSONObject
+                        ?: return ValidationResult.fail("Material '$mKey' transfer must be an object")
+                    val source = tObj.optString("source", "").trim().lowercase()
+                    if (source !in com.example.engine.scene.FacialTransfer.ALLOWED_SOURCES) {
+                        return ValidationResult.fail(
+                            "Material '$mKey' transfer.source '$source' must be one of " +
+                                com.example.engine.scene.FacialTransfer.ALLOWED_SOURCES.joinToString(", ")
+                        )
+                    }
+                    if (tObj.has("strength") && tObj.opt("strength") !is Number) {
+                        return ValidationResult.fail(
+                            "Material '$mKey' transfer.strength must be a number in 0..1"
+                        )
+                    }
+                    if (tObj.has("feather") && tObj.opt("feather") !is Number) {
+                        return ValidationResult.fail(
+                            "Material '$mKey' transfer.feather must be a number in 0..1"
+                        )
+                    }
+                    val strength = tObj.optDouble("strength", 1.0)
+                    if (!strength.isFinite() || strength < 0.0 || strength > 1.0) {
+                        return ValidationResult.fail(
+                            "Material '$mKey' transfer.strength must be a finite number in 0..1"
+                        )
+                    }
+                    val feather = tObj.optDouble("feather", 0.15)
+                    if (!feather.isFinite() || feather < 0.0 || feather > 1.0) {
+                        return ValidationResult.fail(
+                            "Material '$mKey' transfer.feather must be a finite number in 0..1"
+                        )
+                    }
+                }
             }
         }
 
@@ -599,6 +634,66 @@ object PackageValidator {
                         }
                     }
                 }
+                // Category 10 W2 (P-W2.2): expression-driven joint bindings (model nodes only).
+                if (n.has("jointBindings")) {
+                    if (nType != "model") {
+                        return ValidationResult.fail(
+                            "Node '$nId' declares jointBindings but is not a model node"
+                        )
+                    }
+                    val jbArr = n.optJSONArray("jointBindings")
+                        ?: return ValidationResult.fail("Node '$nId' 'jointBindings' must be an array")
+                    if (jbArr.length() > CompiledNode.MAX_JOINT_BINDINGS) {
+                        return ValidationResult.fail(
+                            "Node '$nId' has ${jbArr.length()} jointBindings; budget is " +
+                                CompiledNode.MAX_JOINT_BINDINGS
+                        )
+                    }
+                    for (jbIdx in 0 until jbArr.length()) {
+                        val jb = jbArr.optJSONObject(jbIdx)
+                            ?: return ValidationResult.fail("Node '$nId' jointBindings[$jbIdx] must be an object")
+                        if (jb.optString("joint", "").isBlank()) {
+                            return ValidationResult.fail(
+                                "Node '$nId' jointBindings[$jbIdx] requires a 'joint'"
+                            )
+                        }
+                        val prop = jb.optString("property", "rotation").trim().lowercase()
+                        if (prop !in CompiledNode.ALLOWED_JOINT_BINDING_PROPERTIES) {
+                            return ValidationResult.fail(
+                                "Node '$nId' jointBindings[$jbIdx] property '$prop' must be one of " +
+                                    CompiledNode.ALLOWED_JOINT_BINDING_PROPERTIES.joinToString(", ")
+                            )
+                        }
+                        if (jb.optString("signal", "").isBlank()) {
+                            return ValidationResult.fail(
+                                "Node '$nId' jointBindings[$jbIdx] requires a 'signal'"
+                            )
+                        }
+                        val scale = jb.optDouble("scale", 1.0)
+                        val offset = jb.optDouble("offset", 0.0)
+                        val angleDeg = jb.optDouble("angleDeg", 30.0)
+                        if (!scale.isFinite() || !offset.isFinite() || !angleDeg.isFinite()) {
+                            return ValidationResult.fail(
+                                "Node '$nId' jointBindings[$jbIdx] scale/offset/angleDeg must be finite"
+                            )
+                        }
+                        val axis = jb.optJSONArray("axis")
+                        if (axis != null) {
+                            if (axis.length() < 3) {
+                                return ValidationResult.fail(
+                                    "Node '$nId' jointBindings[$jbIdx] axis must have 3 components"
+                                )
+                            }
+                            for (c in 0 until 3) {
+                                if (!axis.optDouble(c, 0.0).isFinite()) {
+                                    return ValidationResult.fail(
+                                        "Node '$nId' jointBindings[$jbIdx] axis must be finite"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (nType == "post") {
                     val postValidation = com.example.engine.render.PostRenderer.validatePostNode(n, params)
                     if (!postValidation.isValid) {
@@ -694,6 +789,15 @@ object PackageValidator {
                 val bType = b.optString("type", "")
                 if (bType.isNotEmpty() && !BehaviorRegistry.isBehaviorSupported(bType)) {
                     return ValidationResult.fail("Behavior '${b.optString("id")}' has unsupported type '$bType'")
+                }
+                // Category 10 W2 (P-W2.4): clip blend weight, optional and finite (0..1).
+                if (bType == "clip" && b.has("weight")) {
+                    val w = b.optDouble("weight", Double.NaN)
+                    if (!w.isFinite() || w < 0.0 || w > 1.0) {
+                        return ValidationResult.fail(
+                            "Behavior '${b.optString("id")}' weight must be a finite number in 0..1"
+                        )
+                    }
                 }
             }
         }

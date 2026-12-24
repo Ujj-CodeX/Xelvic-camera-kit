@@ -2153,7 +2153,7 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
                     .setRunningMode(RunningMode.IMAGE)
                     .setOutputFaceBlendshapes(true)
                     .setOutputFacialTransformationMatrixes(true)
-                    .setNumFaces(1)
+                    .setNumFaces(MultiFaceSupport.MAX_SUPPORTED_FACES)
                     .build()
                 val created = FaceLandmarker.createFromOptions(context, options)
                 stillLandmarker = created
@@ -2170,7 +2170,51 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         rotationDegrees: Int,
         isFrontCamera: Boolean,
         timestampNs: Long
+    ): FaceGeometrySnapshot =
+        detectStillImageFaces(bitmap, rotationDegrees, isFrontCamera, timestampNs).firstOrNull()
+            ?: stillNoFace(bitmap, rotationDegrees, isFrontCamera, timestampNs)
+
+    private fun stillNoFace(
+        bitmap: Bitmap,
+        rotationDegrees: Int,
+        isFrontCamera: Boolean,
+        timestampNs: Long,
+        stillProjParams: ProjectionParams? = null
     ): FaceGeometrySnapshot {
+        val proj = stillProjParams ?: run {
+            val aspect = if (bitmap.width > 0 && bitmap.height > 0) {
+                bitmap.width.toFloat() / bitmap.height.toFloat()
+            } else {
+                9f / 16f
+            }
+            ProjectionParams.DEFAULT.copy(cropAspectRatio = aspect)
+        }
+        return FaceGeometrySnapshot(
+            timestampNs = timestampNs,
+            imageWidth = bitmap.width,
+            imageHeight = bitmap.height,
+            rotationDegrees = rotationDegrees,
+            isFrontCamera = isFrontCamera,
+            isTracking = false,
+            landmarks = null,
+            rawPoseMatrix = null,
+            blendshapes = emptyMap(),
+            modelSha256 = currentModelSha256,
+            projectionParams = proj
+        )
+    }
+
+    /**
+     * Category 10 W1: one synchronous still inference returns up to the engine face cap in
+     * detection order. Slot 0 is the primary face; every snapshot carries a unique `faceIndex`
+     * (the detection index, compacted downstream after invalid-pose filtering).
+     */
+    override fun detectStillImageFaces(
+        bitmap: Bitmap,
+        rotationDegrees: Int,
+        isFrontCamera: Boolean,
+        timestampNs: Long
+    ): List<FaceGeometrySnapshot> {
         val stillCropAspect = if (bitmap.width > 0 && bitmap.height > 0) {
             bitmap.width.toFloat() / bitmap.height.toFloat()
         } else {
@@ -2179,106 +2223,78 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
         val stillProjParams = ProjectionParams.DEFAULT.copy(cropAspectRatio = stillCropAspect)
 
         val detector = getOrCreateStillLandmarker()
-        if (detector == null) {
-            return FaceGeometrySnapshot(
-                timestampNs = timestampNs,
-                imageWidth = bitmap.width,
-                imageHeight = bitmap.height,
-                rotationDegrees = rotationDegrees,
-                isFrontCamera = isFrontCamera,
-                isTracking = false,
-                landmarks = null,
-                rawPoseMatrix = null,
-                blendshapes = emptyMap(),
-                modelSha256 = currentModelSha256,
-                projectionParams = stillProjParams
-            )
-        }
+            ?: return listOf(stillNoFace(bitmap, rotationDegrees, isFrontCamera, timestampNs, stillProjParams))
 
         return synchronized(stillLock) {
             try {
                 val mpImage = BitmapImageBuilder(bitmap).build()
                 val result = detector.detect(mpImage)
                 val landmarksList = result.faceLandmarks()
-                val hasFace = landmarksList.isNotEmpty() && landmarksList[0].isNotEmpty()
-                if (!hasFace) {
-                    return@synchronized FaceGeometrySnapshot(
-                        timestampNs = timestampNs,
+                val faceCap = MultiFaceSupport.effectiveMaxFaces(landmarksList.size)
+                val snapshots = ArrayList<FaceGeometrySnapshot>(faceCap)
+                val matrixList = if (result.facialTransformationMatrixes().isPresent) {
+                    result.facialTransformationMatrixes().get()
+                } else {
+                    emptyList()
+                }
+                val blendshapeList = if (result.faceBlendshapes().isPresent) {
+                    result.faceBlendshapes().get()
+                } else {
+                    emptyList()
+                }
+                for (faceIndex in 0 until minOf(landmarksList.size, faceCap)) {
+                    val landmarksObj = landmarksList[faceIndex]
+                    if (landmarksObj.isEmpty()) continue
+                    val lms = FloatArray(landmarksObj.size * 3)
+                    for (i in landmarksObj.indices) {
+                        val lm = landmarksObj[i]
+                        lms[i * 3] = lm.x()
+                        lms[i * 3 + 1] = lm.y()
+                        lms[i * 3 + 2] = lm.z()
+                    }
+                    val rawMpMatrix: FloatArray? = if (faceIndex < matrixList.size) {
+                        matrixList[faceIndex].clone()
+                    } else {
+                        null
+                    }
+                    val poseMatrix = calibratePoseMatrix(
+                        rawMpMatrix = rawMpMatrix,
+                        lm = lms,
                         imageWidth = bitmap.width,
                         imageHeight = bitmap.height,
-                        rotationDegrees = rotationDegrees,
-                        isFrontCamera = isFrontCamera,
-                        isTracking = false,
-                        landmarks = null,
-                        rawPoseMatrix = null,
-                        blendshapes = emptyMap(),
-                        modelSha256 = currentModelSha256,
-                        projectionParams = stillProjParams
+                        fovYCropDeg = stillProjParams.fovYDeg
                     )
-                }
-
-                val landmarksObj = landmarksList[0]
-                val lms = FloatArray(landmarksObj.size * 3)
-                for (i in landmarksObj.indices) {
-                    val lm = landmarksObj[i]
-                    lms[i * 3] = lm.x()
-                    lms[i * 3 + 1] = lm.y()
-                    lms[i * 3 + 2] = lm.z()
-                }
-
-                var rawMpMatrix: FloatArray? = null
-                if (result.facialTransformationMatrixes().isPresent) {
-                    val matrixList = result.facialTransformationMatrixes().get()
-                    if (matrixList.isNotEmpty()) {
-                        rawMpMatrix = matrixList[0].clone()
-                    }
-                }
-                val poseMatrix = calibratePoseMatrix(
-                    rawMpMatrix = rawMpMatrix,
-                    lm = lms,
-                    imageWidth = bitmap.width,
-                    imageHeight = bitmap.height,
-                    fovYCropDeg = stillProjParams.fovYDeg
-                )
-
-                val blendshapesMap = HashMap<String, Float>()
-                if (result.faceBlendshapes().isPresent) {
-                    val bsList = result.faceBlendshapes().get()
-                    if (bsList.isNotEmpty()) {
-                        for (category in bsList[0]) {
+                    val blendshapesMap = HashMap<String, Float>()
+                    if (faceIndex < blendshapeList.size) {
+                        for (category in blendshapeList[faceIndex]) {
                             blendshapesMap[category.categoryName()] = category.score()
                         }
                     }
+                    snapshots.add(
+                        FaceGeometrySnapshot.create(
+                            timestampNs = timestampNs,
+                            imageWidth = bitmap.width,
+                            imageHeight = bitmap.height,
+                            rotationDegrees = rotationDegrees,
+                            isFrontCamera = isFrontCamera,
+                            isTracking = true,
+                            landmarks = lms,
+                            rawPoseMatrix = poseMatrix,
+                            blendshapes = blendshapesMap,
+                            modelSha256 = currentModelSha256,
+                            projectionParams = stillProjParams,
+                            faceIndex = faceIndex
+                        )
+                    )
                 }
-
-                FaceGeometrySnapshot.create(
-                    timestampNs = timestampNs,
-                    imageWidth = bitmap.width,
-                    imageHeight = bitmap.height,
-                    rotationDegrees = rotationDegrees,
-                    isFrontCamera = isFrontCamera,
-                    isTracking = true,
-                    landmarks = lms,
-                    rawPoseMatrix = poseMatrix,
-                    blendshapes = blendshapesMap,
-                    modelSha256 = currentModelSha256,
-                    projectionParams = stillProjParams
-                )
+                if (snapshots.isEmpty()) {
+                    listOf(stillNoFace(bitmap, rotationDegrees, isFrontCamera, timestampNs, stillProjParams))
+                } else {
+                    snapshots
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "Error running still-image face inference: ${t.message}", t)
-                FaceGeometrySnapshot(
-                    timestampNs = timestampNs,
-                    imageWidth = bitmap.width,
-                    imageHeight = bitmap.height,
-                    rotationDegrees = rotationDegrees,
-                    isFrontCamera = isFrontCamera,
-                    isTracking = false,
-                    landmarks = null,
-                    rawPoseMatrix = null,
-                    blendshapes = emptyMap(),
-                    modelSha256 = currentModelSha256,
-                    projectionParams = stillProjParams
-                )
+                listOf(stillNoFace(bitmap, rotationDegrees, isFrontCamera, timestampNs, stillProjParams))
             }
         }
     }

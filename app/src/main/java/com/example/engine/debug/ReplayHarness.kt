@@ -37,6 +37,256 @@ object ReplayHarness {
         val passed: Boolean
     )
 
+    // ---------------------------------------------------------------------------------------------
+    // Category 9 Phase 6 (P6.1): versioned snapshot replay (signal/scene, deterministic, no GL)
+    // ---------------------------------------------------------------------------------------------
+
+    const val REPLAY_FORMAT_VERSION = 1
+    const val REPLAY_DEFAULT_DT_NS = 33_333_333L
+    const val REPLAY_DEFAULT_RENDER_OFFSET_NS = 16_666_666L
+    const val REPLAY_DEFAULT_START_NS = 1_000_000_000L
+    const val REPLAY_LABEL = "signal/scene deterministic replay"
+
+    data class ReplayFrame(
+        val timestampNs: Long,
+        val imageWidth: Int,
+        val imageHeight: Int,
+        val rotationDegrees: Int,
+        val isFrontCamera: Boolean,
+        val isTracking: Boolean,
+        val landmarks: FloatArray?,
+        val rawPoseMatrix: FloatArray?,
+        val blendshapes: Map<String, Float>,
+        val modelSha256: String,
+        val imageToViewTransform: FloatArray?
+    )
+
+    data class ReplayScript(
+        val formatVersion: Int,
+        val generator: String,
+        val source: String,
+        val dtNs: Long,
+        val renderOffsetNs: Long,
+        val frames: List<ReplayFrame>
+    )
+
+    data class ReplayScriptReport(
+        val formatVersion: Int,
+        val source: String,
+        val frameCount: Int,
+        val signalDigest: String,
+        val sceneDigest: String?,
+        val combinedDigest: String,
+        val lifecycleStates: List<String>,
+        val sceneVisibleNodeCounts: List<Int>,
+        val quantizationScale: Int,
+        val label: String = REPLAY_LABEL
+    )
+
+    /**
+     * Parses a versioned replay script. `formatVersion` must equal [REPLAY_FORMAT_VERSION];
+     * timestamps come from the script (never the wall clock). Missing per-frame `timestampNs`
+     * uses the declared cadence: `startTimestampNs + index * dtNs`.
+     */
+    fun parseScript(jsonText: String): ReplayScript {
+        val root = org.json.JSONObject(jsonText)
+        val version = root.optInt("formatVersion", -1)
+        if (version != REPLAY_FORMAT_VERSION) {
+            throw IllegalArgumentException(
+                "Unsupported replay formatVersion $version (expected $REPLAY_FORMAT_VERSION)"
+            )
+        }
+        val dtNs = root.optLong("dtNs", REPLAY_DEFAULT_DT_NS)
+        if (dtNs <= 0L) throw IllegalArgumentException("Replay dtNs must be positive")
+        val renderOffsetNs = root.optLong("renderOffsetNs", REPLAY_DEFAULT_RENDER_OFFSET_NS)
+        if (renderOffsetNs < 0L) throw IllegalArgumentException("Replay renderOffsetNs must be >= 0")
+        val startNs = root.optLong("startTimestampNs", REPLAY_DEFAULT_START_NS)
+        val framesArr = root.optJSONArray("frames")
+            ?: throw IllegalArgumentException("Replay script has no 'frames' array")
+        if (framesArr.length() == 0) throw IllegalArgumentException("Replay script has no frames")
+        val frames = ArrayList<ReplayFrame>(framesArr.length())
+        for (i in 0 until framesArr.length()) {
+            val f = framesArr.optJSONObject(i)
+                ?: throw IllegalArgumentException("Replay frame $i is not an object")
+            val timestampNs = if (f.has("timestampNs")) f.getLong("timestampNs") else startNs + i * dtNs
+            val landmarks = floatArrayOrNull(f, "landmarks")
+            if (landmarks != null && landmarks.size != 478 * 3) {
+                throw IllegalArgumentException(
+                    "Replay frame $i landmarks must be 478*3 floats (got ${landmarks.size})"
+                )
+            }
+            val pose = floatArrayOrNull(f, "rawPoseMatrix")
+            if (pose != null && pose.size != 16) {
+                throw IllegalArgumentException("Replay frame $i rawPoseMatrix must be 16 floats")
+            }
+            val view = floatArrayOrNull(f, "imageToViewTransform")
+            if (view != null && view.size != 9) {
+                throw IllegalArgumentException("Replay frame $i imageToViewTransform must be 9 floats")
+            }
+            val blendshapes = LinkedHashMap<String, Float>()
+            f.optJSONObject("blendshapes")?.let { obj ->
+                for (key in obj.keys().asSequence().sorted()) {
+                    blendshapes[key] = obj.getDouble(key).toFloat()
+                }
+            }
+            frames.add(
+                ReplayFrame(
+                    timestampNs = timestampNs,
+                    imageWidth = f.optInt("imageWidth", 640),
+                    imageHeight = f.optInt("imageHeight", 480),
+                    rotationDegrees = f.optInt("rotationDegrees", 0),
+                    isFrontCamera = f.optBoolean("isFrontCamera", true),
+                    isTracking = f.optBoolean("isTracking", true),
+                    landmarks = landmarks,
+                    rawPoseMatrix = pose,
+                    blendshapes = blendshapes,
+                    modelSha256 = f.optString("modelSha256", FaceGeometrySnapshot.EXPECTED_MODEL_SHA256),
+                    imageToViewTransform = view
+                )
+            )
+        }
+        return ReplayScript(
+            formatVersion = version,
+            generator = root.optString("generator", "unknown"),
+            source = root.optString("source", "unknown"),
+            dtNs = dtNs,
+            renderOffsetNs = renderOffsetNs,
+            frames = frames
+        )
+    }
+
+    /** Convenience overload: parse [jsonText] then replay it. */
+    @JvmOverloads
+    fun replayScript(
+        jsonText: String,
+        effect: com.example.engine.scene.CompiledEffect? = null
+    ): ReplayScriptReport = replayScript(parseScript(jsonText), effect)
+
+    /**
+     * Replays [script] through [SignalPipeline] (and, when [effect] is supplied, the pure JVM
+     * [com.example.engine.scene.SceneEvaluator]) using script timestamps only. The digest covers
+     * quantised per-frame numeric outputs; wall-clock fields (`stateReadyNs`) are excluded.
+     */
+    @JvmOverloads
+    fun replayScript(
+        script: ReplayScript,
+        effect: com.example.engine.scene.CompiledEffect? = null
+    ): ReplayScriptReport {
+        val pipeline = SignalPipeline()
+        val evaluator = if (effect != null) com.example.engine.scene.SceneEvaluator() else null
+        val signal = StringBuilder()
+        val scene = if (effect != null) StringBuilder() else null
+        val lifecycleStates = ArrayList<String>()
+        val visibleCounts = ArrayList<Int>()
+        for (frame in script.frames) {
+            val snapshot = FaceGeometrySnapshot.create(
+                timestampNs = frame.timestampNs,
+                imageWidth = frame.imageWidth,
+                imageHeight = frame.imageHeight,
+                rotationDegrees = frame.rotationDegrees,
+                isFrontCamera = frame.isFrontCamera,
+                isTracking = frame.isTracking,
+                landmarks = frame.landmarks,
+                rawPoseMatrix = frame.rawPoseMatrix,
+                blendshapes = frame.blendshapes,
+                modelSha256 = frame.modelSha256,
+                imageToViewTransform = frame.imageToViewTransform
+            )
+            val state = pipeline.processSnapshot(snapshot, frame.timestampNs)
+            val predicted = pipeline.getPredictedState(frame.timestampNs + script.renderOffsetNs)
+            lifecycleStates.add(state.lifecycle.name)
+            appendSignalFrame(signal, frame.timestampNs, state, predicted)
+            if (effect != null && evaluator != null && scene != null) {
+                evaluator.evaluate(effect, predicted, effect.propertySlots)
+                var visible = 0
+                scene.append(frame.timestampNs).append('|')
+                for (n in effect.nodes.indices) {
+                    val vis = n < evaluator.isNodeVisible.size && evaluator.isNodeVisible[n]
+                    scene.append(if (vis) '1' else '0')
+                    if (vis) {
+                        visible++
+                        val off = n * 16
+                        for (k in 0 until 16) {
+                            scene.append(',').append(quantize(evaluator.worldMatrices[off + k]))
+                        }
+                    }
+                    scene.append(';')
+                }
+                scene.append('\n')
+                visibleCounts.add(visible)
+            }
+        }
+        val signalDigest = sha256(signal.toString())
+        val sceneDigest = scene?.let { sha256(it.toString()) }
+        val combinedDigest = sha256(
+            "v${script.formatVersion}|signal=$signalDigest|scene=${sceneDigest ?: "none"}"
+        )
+        return ReplayScriptReport(
+            formatVersion = script.formatVersion,
+            source = script.source,
+            frameCount = script.frames.size,
+            signalDigest = signalDigest,
+            sceneDigest = sceneDigest,
+            combinedDigest = combinedDigest,
+            lifecycleStates = lifecycleStates,
+            sceneVisibleNodeCounts = visibleCounts,
+            quantizationScale = QUANT_SCALE
+        )
+    }
+
+    private const val QUANT_SCALE = 10_000
+
+    private fun quantize(v: Float): Long = Math.round(v.toDouble() * QUANT_SCALE)
+
+    private fun appendSignalFrame(
+        sb: StringBuilder,
+        timestampNs: Long,
+        state: com.example.engine.signal.FaceState,
+        predicted: com.example.engine.signal.FaceState
+    ) {
+        sb.append(timestampNs).append('|')
+            .append(state.lifecycle.name).append('|')
+            .append(if (state.isVisible) '1' else '0').append('|')
+            .append(quantize(state.fadeWeight)).append('|')
+            .append(quantize(state.faceWidth)).append('|')
+            .append(quantize(state.yawDeg)).append(',')
+            .append(quantize(state.pitchDeg)).append(',')
+            .append(quantize(state.rollDeg)).append('|')
+        for (k in 0 until 16) sb.append(quantize(state.poseMatrix[k])).append(',')
+        sb.append('|')
+        for (k in 0 until 3) sb.append(quantize(state.translation[k])).append(',')
+        sb.append('|')
+        for (k in 0 until 4) sb.append(quantize(state.rotation[k])).append(',')
+        sb.append('|')
+        for (key in state.blendshapes.keys.sorted()) {
+            sb.append(key).append('=').append(quantize(state.blendshapes[key] ?: 0f)).append(',')
+        }
+        // Predicted (render-time) state at the fixed render offset.
+        sb.append('|').append(predicted.lifecycle.name).append('|')
+            .append(quantize(predicted.faceWidth)).append('|')
+        for (k in 0 until 16) sb.append(quantize(predicted.poseMatrix[k])).append(',')
+        sb.append('|')
+        for (k in 0 until 4) sb.append(quantize(predicted.rotation[k])).append(',')
+        sb.append('\n')
+    }
+
+    private fun sha256(text: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return digest.digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    private fun floatArrayOrNull(obj: org.json.JSONObject, key: String): FloatArray? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val arr = obj.optJSONArray(key)
+            ?: throw IllegalArgumentException("Replay field '$key' must be an array")
+        val out = FloatArray(arr.length())
+        for (i in 0 until arr.length()) {
+            out[i] = arr.getDouble(i).toFloat()
+        }
+        return out
+    }
+
     data class FullReplayReport(
         val jitter: JitterResult,
         val fastMotion: FastMotionResult,

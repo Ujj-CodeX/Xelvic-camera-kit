@@ -9,9 +9,11 @@ import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometryProvider
 import com.example.engine.perception.FaceGeometrySnapshot
+import com.example.engine.perception.MultiFaceSupport
 import com.example.engine.scene.AnchorResolver
 import com.example.engine.scene.BehaviorRunner
 import com.example.engine.scene.CompiledEffect
+import com.example.engine.scene.FaceRenderInstance
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.signal.FaceLifecycle
 import com.example.engine.signal.FacePoseAdapter
@@ -152,7 +154,11 @@ class StillPipeline(
         val noFaceReason: String? = null,
         val userNotificationMessage: String? = null,
         val canOneTapRetake: Boolean = false,
-        val memoryTelemetry: MemoryTelemetry
+        val memoryTelemetry: MemoryTelemetry,
+        /** Category 10 W1: authoritative states for faces after the primary (capped at 2 total). */
+        val additionalFaceStates: List<FaceState> = emptyList(),
+        /** Category 10 W1: settled photo reports for the additional faces, in the same order. */
+        val additionalSettledPhotoReports: List<BehaviorRunner.PhotoEvaluationReport> = emptyList()
     )
 
     /**
@@ -189,7 +195,8 @@ class StillPipeline(
         forceCpuFallback: Boolean = false,
         previewFaceStateToIgnore: FaceState? = null,
         stillInferenceOverride: ((Bitmap, Int, Boolean, Long) -> FaceGeometrySnapshot)? = null,
-        governor: PerformanceGovernor? = null
+        governor: PerformanceGovernor? = null,
+        stillInferenceOverrideMulti: ((Bitmap, Int, Boolean, Long) -> List<FaceGeometrySnapshot>)? = null
     ): PhotoResult {
         val runtime = Runtime.getRuntime()
         val heapBefore = runtime.totalMemory() - runtime.freeMemory()
@@ -275,12 +282,15 @@ class StillPipeline(
         // Step 5: Run FRESH still-image face inference on the downsampled upright unmirrored bitmap.
         // Preview pose (`previewFaceStateToIgnore`) is strictly ignored as non-authoritative.
         val captureTimestampNs = System.nanoTime()
-        val freshSnapshot: FaceGeometrySnapshot = when {
+        val freshSnapshots: List<FaceGeometrySnapshot> = when {
+            stillInferenceOverrideMulti != null -> {
+                stillInferenceOverrideMulti.invoke(inferenceBmp, 0, isFrontCamera, captureTimestampNs)
+            }
             stillInferenceOverride != null -> {
-                stillInferenceOverride.invoke(inferenceBmp, 0, isFrontCamera, captureTimestampNs)
+                listOf(stillInferenceOverride.invoke(inferenceBmp, 0, isFrontCamera, captureTimestampNs))
             }
             faceProvider != null -> {
-                faceProvider.detectStillImage(
+                faceProvider.detectStillImageFaces(
                     bitmap = inferenceBmp,
                     rotationDegrees = 0,
                     isFrontCamera = isFrontCamera,
@@ -288,11 +298,13 @@ class StillPipeline(
                 )
             }
             else -> {
-                FaceGeometrySnapshot.noFace(
-                    timestampNs = captureTimestampNs,
-                    imageWidth = infW,
-                    imageHeight = infH,
-                    isFrontCamera = isFrontCamera
+                listOf(
+                    FaceGeometrySnapshot.noFace(
+                        timestampNs = captureTimestampNs,
+                        imageWidth = infW,
+                        imageHeight = infH,
+                        isFrontCamera = isFrontCamera
+                    )
                 )
             }
         }
@@ -305,10 +317,14 @@ class StillPipeline(
             croppedUnmirroredBmp.recycle()
         }
 
-        val hasValidPose = freshSnapshot.isTracking &&
-                freshSnapshot.rawPoseMatrix != null &&
-                freshSnapshot.hasFinitePoseMatrix() &&
-                PoseDecomposer.isValidPoseMatrix(freshSnapshot.rawPoseMatrix)
+        // Category 10 W1: validate in detection order, drop invalid poses, cap at the engine face
+        // limit, then assign compact unique indices 0..n-1 (never reuse a dropped detection index).
+        val validSnapshots = freshSnapshots
+            .asSequence()
+            .filter { isValidStillSnapshot(it) }
+            .take(MultiFaceSupport.MAX_SUPPORTED_FACES)
+            .toList()
+        val hasValidPose = validSnapshots.isNotEmpty()
 
         // Step 6: No-Face Policy (README Section 16 point 5) — save without effect, notify user, offer one-tap retake
         if (!hasValidPose || effect == null) {
@@ -348,46 +364,77 @@ class StillPipeline(
             )
         }
 
-        // Step 7: Build authoritative full-resolution FaceState from fresh still inference + DownsampleTransform
-        val freshFaceState = buildAuthoritativePhotoFaceState(
-            snapshot = freshSnapshot,
-            transform = downsampleTransform,
-            isFrontCamera = isFrontCamera,
-            timestampNs = captureTimestampNs
-        )
+        // Step 7: Build authoritative full-resolution FaceState per valid detection with compact
+        // unique face indices (0 = primary, 1 = first additional), sharing the crop transform.
+        val authoritativeStates = validSnapshots.mapIndexed { index, snapshot ->
+            buildAuthoritativePhotoFaceState(
+                snapshot = snapshot,
+                transform = downsampleTransform,
+                isFrontCamera = isFrontCamera,
+                timestampNs = captureTimestampNs,
+                faceIndex = index
+            )
+        }
+        val freshFaceState = authoritativeStates.first()
 
         // D4: capture one immutable plan snapshot for this capture. Both the photo evaluation and the
         // offscreen render below consume this exact snapshot rather than re-resolving the tier.
         val qualityPlan = governor?.currentQualityPlan(effect)
         val tierConfig = qualityPlan?.config
-
-        // Step 8: Evaluate the active CompiledEffect deterministically with the manifest's `photo` policy.
-        // BUG-06: use a photo-local evaluator/anchor resolver, never the live preview runtime.
-        val photoEvaluator = createPhotoEvaluator(effect)
-        val settledReport = evaluateCompiledEffectForPhoto(
-            effect = effect,
-            freshFaceState = freshFaceState,
-            evaluator = photoEvaluator,
-            governor = governor,
-            tierConfig = tierConfig
-        )
-
-        // Step 9: Render offscreen via OffscreenRenderer using the same snapshot as live preview.
         val effectiveTier = tierConfig
-            ?: TierPolicy.applyEffectiveTier(
+            ?: TierPolicy.resolveEffectiveTier(
                 effect = effect,
                 requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
                 governorMaxTextureSize = 1024
             )
+
+        // Step 8: Evaluate on photo-owned runtime copies so the live preview's CompiledEffect is
+        // never reset or mutated on the photo worker (photo/live runtime isolation). Each face gets
+        // its own runtime (signals, slots, behaviors), evaluator and anchor resolver.
+        val photoRuntimeEffects = ArrayList<CompiledEffect>(authoritativeStates.size)
+        val photoEvaluators = ArrayList<SceneEvaluator>(authoritativeStates.size)
+        var primaryReport: BehaviorRunner.PhotoEvaluationReport? = null
+        val additionalReports = ArrayList<BehaviorRunner.PhotoEvaluationReport>(authoritativeStates.size - 1)
+        for ((index, state) in authoritativeStates.withIndex()) {
+            val runtimeEffect = effect.newRuntimeInstance()
+            runtimeEffect.activeTier = effectiveTier.tierId
+            val evaluator = createPhotoEvaluator(runtimeEffect)
+            photoRuntimeEffects.add(runtimeEffect)
+            photoEvaluators.add(evaluator)
+            val report = evaluateCompiledEffectForPhoto(
+                effect = runtimeEffect,
+                freshFaceState = state,
+                evaluator = evaluator,
+                governor = governor,
+                tierConfig = effectiveTier
+            )
+            if (index == 0) primaryReport = report else additionalReports.add(report)
+        }
+        val settledReport = primaryReport
+            ?: error("primary photo evaluation report missing")
+
+        // Step 9: Render offscreen via OffscreenRenderer using the photo-owned primary runtime and
+        // additional face instances (P-W1.2). All faces share the one plan and projection.
+        val additionalInstances = ArrayList<FaceRenderInstance>(authoritativeStates.size - 1)
+        for (index in 1 until authoritativeStates.size) {
+            additionalInstances.add(
+                FaceRenderInstance(
+                    effect = photoRuntimeEffects[index],
+                    faceState = authoritativeStates[index],
+                    evaluator = photoEvaluators[index]
+                )
+            )
+        }
         val renderOutput = offscreenRenderer.renderToPhoto(
             baseBitmap = basePhotoBmp,
-            effect = effect,
+            effect = photoRuntimeEffects.first(),
             faceState = freshFaceState,
-            evaluator = photoEvaluator,
+            evaluator = photoEvaluators.first(),
             sharedContext = sharedEglContext,
             forceCpuFallback = forceCpuFallback,
             tierMaxTexSize = effectiveTier.textureMaxSize,
-            tierConfig = effectiveTier
+            tierConfig = effectiveTier,
+            additionalInstances = additionalInstances
         )
         sampleHeapPeak()
 
@@ -421,9 +468,18 @@ class StillPipeline(
             noFaceReason = null,
             userNotificationMessage = null,
             canOneTapRetake = false,
-            memoryTelemetry = memTelemetry
+            memoryTelemetry = memTelemetry,
+            additionalFaceStates = authoritativeStates.drop(1),
+            additionalSettledPhotoReports = additionalReports
         )
     }
+
+    /** Category 10 W1: the single still-pose validity rule used for every detected face. */
+    private fun isValidStillSnapshot(snapshot: FaceGeometrySnapshot): Boolean =
+        snapshot.isTracking &&
+            snapshot.rawPoseMatrix != null &&
+            snapshot.hasFinitePoseMatrix() &&
+            PoseDecomposer.isValidPoseMatrix(snapshot.rawPoseMatrix)
 
     /**
      * Compatibility entry point that routes through `processStillPhoto` so all callers use
@@ -541,7 +597,8 @@ class StillPipeline(
         snapshot: FaceGeometrySnapshot,
         transform: DownsampleTransform,
         isFrontCamera: Boolean,
-        timestampNs: Long
+        timestampNs: Long,
+        faceIndex: Int = 0
     ): FaceState {
         val rawMatrix = snapshot.rawPoseMatrix!!.clone()
         val decomposed = PoseDecomposer.decompose(rawMatrix)
@@ -618,7 +675,8 @@ class StillPipeline(
             triggeredEvent = null,
             poseTimestampNs = timestampNs,
             projectionParams = effectiveProjParams,
-            landmarkPoseMatrix = rawMatrix
+            landmarkPoseMatrix = rawMatrix,
+            faceIndex = faceIndex
         )
     }
 

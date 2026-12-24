@@ -94,6 +94,25 @@ data class MorphBinding(
     val offset: Float
 )
 
+/**
+ * Category 10 W2 (P-W2.2): one expression-driven glTF joint binding. Applied to the named (or
+ * indexed) joint node's local TRS after clip sampling and before local-matrix evaluation:
+ * `value = signalSlotValue * scale + offset`.
+ *  - `rotation`: rotate by `angleDeg * value` degrees around [axis]
+ *  - `translation`: add `axis * value`
+ *  - `scale`: multiply the joint scale by `(1 + value)`
+ */
+data class JointBinding(
+    val jointName: String,
+    val jointIndex: Int,
+    val property: String, // "rotation" | "translation" | "scale"
+    val signalSlot: Int,
+    val axis: FloatArray,
+    val angleDeg: Float,
+    val scale: Float,
+    val offset: Float
+)
+
 data class CompiledNode(
     val index: Int,
     val id: String,
@@ -169,6 +188,8 @@ data class CompiledNode(
     val faceMeshExpressionMultiplier: Float = 1f,
     // ---- Phase 5: glTF morph targets driven by signals ----
     val morphBindings: List<MorphBinding> = emptyList(),
+    /** Category 10 W2 (P-W2.2): expression-driven joint bindings (model nodes only). */
+    val jointBindings: List<JointBinding> = emptyList(),
     /**
      * Category 8 R1.1 render layer. Cameras with an explicit `renderGraph` select nodes by layer;
      * the default keeps every existing package on the implicit `default` layer.
@@ -268,6 +289,12 @@ data class CompiledNode(
         /** Phase 5: maximum morph-weight bindings per model node (matches the loader target cap). */
         const val MAX_MORPH_BINDINGS = 8
 
+        /** Category 10 W2 (P-W2.2): maximum joint bindings per model node. */
+        const val MAX_JOINT_BINDINGS = 8
+
+        val ALLOWED_JOINT_BINDING_PROPERTIES: Set<String> =
+            setOf("rotation", "translation", "scale")
+
         /**
          * Named pivot presets mapped onto the existing continuous `[0..1]²` `spritePivot` value.
          *
@@ -311,6 +338,20 @@ data class CompiledNode(
     }
 }
 
+/**
+ * Category 10 W4 (P-W4.0): selective facial texture transfer configuration on a material.
+ * [source] selects the complete region: `left_eye`, `right_eye` or `mouth`.
+ */
+data class FacialTransfer(
+    val source: String, // "left_eye" | "right_eye" | "mouth"
+    val strength: Float = 1f,
+    val feather: Float = 0.15f
+) {
+    companion object {
+        val ALLOWED_SOURCES: Set<String> = setOf("left_eye", "right_eye", "mouth")
+    }
+}
+
 data class CompiledMaterial(
     val id: String,
     val template: String, // "unlit@1", "lambert@1", "pbr@1", "faceTexture@1"
@@ -339,7 +380,9 @@ data class CompiledMaterial(
     val doubleSided: Boolean = false,
     val depthTest: Boolean = true,
     val depthWrite: Boolean = true,
-    val cull: Boolean = true
+    val cull: Boolean = true,
+    /** Category 10 W4 (P-W4.0): optional facial texture transfer (null = historical material). */
+    val facialTransfer: FacialTransfer? = null
 )
 
 data class CompiledAsset(

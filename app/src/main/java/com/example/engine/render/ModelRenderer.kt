@@ -27,8 +27,22 @@ class ModelRenderer {
     private val defaultLightColors = floatArrayOf(1f, 1f, 1f, 0f, 0f, 0f)
     private val defaultLightIntensities = floatArrayOf(0.7f, 0f)
     private val skinPaletteScratch = FloatArray(GlbLoader.MAX_JOINTS * 16)
+    private val nodeWorldScratch = FloatArray(16)
+    private val velocityParentScratch = FloatArray(16)
+    private val velocityPrevParentScratch = FloatArray(16)
+    private val velocityCurrWorldScratch = FloatArray(16)
+    private val velocityPrevWorldScratch = FloatArray(16)
 
+    /** Category 10 W4 (P-W4.0): camera-source texture bound for facial transfer (0 = none). */
+    var lastCameraTextureId: Int = 0
+        private set
     var lastAppliedMorphTargetCount: Int = 0
+        private set
+    /** Category 10 W2 (P-W2.1): true when the last morphed primitive uploaded morphed normals. */
+    var lastAppliedMorphNormalCount: Int = 0
+        private set
+    /** Category 10 W2 (P-W2.2): joint bindings whose joint name/index did not resolve (fail-closed). */
+    var lastUnresolvedJointBindingCount: Int = 0
         private set
     var lastAppliedJointCount: Int = 0
         private set
@@ -173,8 +187,14 @@ class ModelRenderer {
         oitPass: Int = -1,
         oitPrevDepthTexId: Int = 0,
         oitInvViewportX: Float = 0f,
-        oitInvViewportY: Float = 0f
+        oitInvViewportY: Float = 0f,
+        // Category 10 W2 (P-W2.5): per-face/per-node pose state. Null keeps the legacy GlbNode
+        // write path (direct callers and tests).
+        poseState: GlbPoseState? = null,
+        // Category 10 W4 (P-W4.0): independent camera-source texture for facial transfer (0 = none).
+        cameraTextureId: Int = 0
     ) {
+        lastCameraTextureId = cameraTextureId
         lastDrawnPrimitiveCount = 0
         lastResolvedSubnodeMaterials.clear()
         val primaryMaterial = material ?: resolvePrimaryModelMaterial(node, allMaterials)
@@ -187,46 +207,26 @@ class ModelRenderer {
         } catch (_: Throwable) {
         }
 
-        // Reset node transforms to base
-        for (glbNode in model.nodes) {
-            System.arraycopy(glbNode.baseTranslation, 0, glbNode.currentTranslation, 0, 3)
-            System.arraycopy(glbNode.baseRotation, 0, glbNode.currentRotation, 0, 4)
-            System.arraycopy(glbNode.baseScale, 0, glbNode.currentScale, 0, 3)
-        }
-
-        // Apply active animation clips
-        for (clip in clips) {
-            val anim = model.animations.find { it.name == clip.animationName || it.name == clip.id } ?: continue
-            if (anim.durationSec > 0.01f) {
-                clip.durationSec = anim.durationSec
-            }
-            if (!clip.isPlaying) continue
-            val time = clip.currentTimeSec
-
-            for (channel in anim.channels) {
-                if (channel.targetNodeIndex in model.nodes.indices) {
-                    val targetGlbNode = model.nodes[channel.targetNodeIndex]
-                    sampleChannel(channel, time, targetGlbNode)
-                }
-            }
-        }
-
-        // Evaluate local matrices and combine with parent or root worldMatrix
-        for (glbNode in model.nodes) {
-            computeNodeLocalMatrix(glbNode)
-            val pIdx = glbNode.parentIndex
-            if (pIdx in model.nodes.indices) {
-                val parentMat = model.nodes[pIdx].worldMatrix
-                Matrix.multiplyMM(glbNode.worldMatrix, 0, parentMat, 0, glbNode.localMatrix, 0)
-                Matrix.multiplyMM(
-                    glbNode.rootRelativeMatrix, 0,
-                    model.nodes[pIdx].rootRelativeMatrix, 0,
-                    glbNode.localMatrix, 0
-                )
-            } else {
-                Matrix.multiplyMM(glbNode.worldMatrix, 0, worldMatrix, 0, glbNode.localMatrix, 0)
-                System.arraycopy(glbNode.localMatrix, 0, glbNode.rootRelativeMatrix, 0, 16)
-            }
+        // Category 10 W2 (P-W2.3/P-W2.5): the shared pose evaluator runs base reset -> clips ->
+        // expression joint bindings -> local/world matrices. With a per-face poseState the result
+        // never touches the shared GlbNode, so two faces/nodes cannot overwrite each other.
+        lastUnresolvedJointBindingCount = if (poseState != null) {
+            GlbPoseEvaluator.evaluatePose(
+                model = model,
+                node = node,
+                rootWorldMatrix = worldMatrix,
+                clips = clips,
+                signalSlots = signalSlots,
+                state = poseState
+            )
+        } else {
+            GlbPoseEvaluator.evaluatePose(
+                model = model,
+                node = node,
+                rootWorldMatrix = worldMatrix,
+                clips = clips,
+                signalSlots = signalSlots
+            )
         }
 
         fun prepareModelViewMatrix(srcWorld: FloatArray) {
@@ -246,7 +246,8 @@ class ModelRenderer {
             activeMat: CompiledMaterial?,
             mvpMat: FloatArray,
             mvMat: FloatArray,
-            glbNode: GlbLoader.GlbNode? = null
+            glbNode: GlbLoader.GlbNode? = null,
+            glbNodeIndex: Int = -1
         ) {
             val glbMat = if (mesh.materialIndex in model.materials.indices) model.materials[mesh.materialIndex] else null
             val useGlbPbr = hasActiveGlbPbr(model, activeMat, glbMat)
@@ -295,10 +296,12 @@ class ModelRenderer {
             }
 
             // Phase 5: apply morph target weights on upload (zero per-frame allocation).
+            // Category 10 W2 (P-W2.1): also upload morphed normals when the mesh has NORMAL deltas.
             if (mesh.hasMorphTargets) {
                 val weights = if (node.morphBindings.isNotEmpty() && signalSlots != null) {
-                    val out = mesh.cpuMorphWeights
-                        ?: FloatArray(GlbLoader.MAX_MORPH_TARGETS).also { mesh.cpuMorphWeights = it }
+                    val weightSize = maxOf(GlbLoader.MAX_MORPH_TARGETS, mesh.morphTargets.size)
+                    val out = mesh.cpuMorphWeights?.takeIf { it.size >= weightSize }
+                        ?: FloatArray(weightSize).also { mesh.cpuMorphWeights = it }
                     GlbMorph.computeWeights(mesh, node.morphBindings, signalSlots, out)
                     out
                 } else {
@@ -315,14 +318,36 @@ class ModelRenderer {
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, mesh.morphPositionVbo)
                 GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, morphed.size * 4, upload)
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+
+                lastAppliedMorphNormalCount = 0
+                if (mesh.hasMorphNormalTargets && mesh.morphNormalVbo != 0) {
+                    val morphedNormals = mesh.cpuMorphedNormals
+                        ?: FloatArray(mesh.cpuNormals.size).also { mesh.cpuMorphedNormals = it }
+                    lastAppliedMorphNormalCount = GlbMorph.computeNormals(mesh, weights, morphedNormals)
+                    val normalUpload = mesh.morphNormalUploadBuffer
+                        ?: ByteBuffer.allocateDirect(morphedNormals.size * 4)
+                            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+                            .also { mesh.morphNormalUploadBuffer = it }
+                    normalUpload.clear()
+                    normalUpload.put(morphedNormals)
+                    (normalUpload as java.nio.Buffer).position(0)
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, mesh.morphNormalVbo)
+                    GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, morphedNormals.size * 4, normalUpload)
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+                }
             }
 
             // Phase 5: two-bone / N-bone skin palette (root-relative joint matrices).
+            // Category 10 W2 (P-W2.5): read the per-face poseState when supplied.
             lastAppliedJointCount = 0
             val skinIndex = glbNode?.skinIndex ?: -1
             val skin = if (skinIndex in model.skins.indices) model.skins[skinIndex] else null
             if (mesh.hasSkin && skin != null) {
-                lastAppliedJointCount = GlbSkinning.computePalette(skin, model.nodes, skinPaletteScratch)
+                lastAppliedJointCount = if (poseState != null) {
+                    GlbSkinning.computePalette(skin, poseState, skinPaletteScratch)
+                } else {
+                    GlbSkinning.computePalette(skin, model.nodes, skinPaletteScratch)
+                }
             }
             val useSkin = mesh.hasSkin && lastAppliedJointCount > 0
             val uHasSkinLoc = GLES30.glGetUniformLocation(prog, "uHasSkin")
@@ -581,7 +606,8 @@ class ModelRenderer {
         // and two-pass ordering (opaque primitives first, alpha-blended glass/lenses second)
         if (model.nodes.isNotEmpty()) {
             for (blendPass in 0..1) {
-                for (glbNode in model.nodes) {
+                for (glbNodeIndex in model.nodes.indices) {
+                    val glbNode = model.nodes[glbNodeIndex]
                     if (!isGlbNodeVisibleForTier(glbNode.name, activeTier)) {
                         continue
                     }
@@ -600,9 +626,18 @@ class ModelRenderer {
                         if (glbNode.name.isNotEmpty() && subMat != null) {
                             lastResolvedSubnodeMaterials[glbNode.name] = subMat.id
                         }
-                        Matrix.multiplyMM(tempMvp, 0, viewProjectionMatrix, 0, glbNode.worldMatrix, 0)
-                        prepareModelViewMatrix(glbNode.worldMatrix)
-                        drawPrimitiveWithMaterial(mesh, subMat, tempMvp, tempModelView, glbNode)
+                        val nodeWorldMat = if (poseState != null) {
+                            // Copy into a scratch offset-free view for multiplyMM; poseState slices
+                            // are contiguous 16-float blocks, so use a temporary copy.
+                            val off = glbNodeIndex * 16
+                            System.arraycopy(poseState.worldMatrix, off, nodeWorldScratch, 0, 16)
+                            nodeWorldScratch
+                        } else {
+                            glbNode.worldMatrix
+                        }
+                        Matrix.multiplyMM(tempMvp, 0, viewProjectionMatrix, 0, nodeWorldMat, 0)
+                        prepareModelViewMatrix(nodeWorldMat)
+                        drawPrimitiveWithMaterial(mesh, subMat, tempMvp, tempModelView, glbNode, glbNodeIndex)
                     }
                 }
             }
@@ -653,7 +688,8 @@ class ModelRenderer {
         previousViewProjection: FloatArray,
         taa: TaaRenderer,
         activeTier: String = "A",
-        allMaterials: Map<String, CompiledMaterial> = emptyMap()
+        allMaterials: Map<String, CompiledMaterial> = emptyMap(),
+        poseState: GlbPoseState? = null
     ): Int {
         val primaryMaterial = resolvePrimaryModelMaterial(node, allMaterials)
         var draws = 0
@@ -689,30 +725,62 @@ class ModelRenderer {
         }
 
         if (model.nodes.isNotEmpty()) {
-            for (glbNode in model.nodes) {
+            for (glbNodeIndex in model.nodes.indices) {
+                val glbNode = model.nodes[glbNodeIndex]
                 if (!isGlbNodeVisibleForTier(glbNode.name, activeTier)) continue
                 val parentIndex = glbNode.parentIndex
                 // Rebuild from this node's root so a GLB instanced at several rigid nodes does not
-                // inherit the last colour-pass transform.
-                val currentParent = if (parentIndex in model.nodes.indices) {
+                // inherit the last colour-pass transform. Category 10 W2 (P-W2.5): with a poseState
+                // the rigid local matrix comes from the per-face state, not the shared GlbNode.
+                val localMat = if (poseState != null) {
+                    System.arraycopy(poseState.localMatrix, glbNodeIndex * 16, nodeWorldScratch, 0, 16)
+                    nodeWorldScratch
+                } else {
+                    glbNode.localMatrix
+                }
+                val currentParent = if (poseState != null) {
+                    if (parentIndex in model.nodes.indices) {
+                        System.arraycopy(poseState.worldMatrix, parentIndex * 16, velocityParentScratch, 0, 16)
+                        velocityParentScratch
+                    } else {
+                        worldMatrix
+                    }
+                } else if (parentIndex in model.nodes.indices) {
                     model.nodes[parentIndex].worldMatrix
                 } else {
                     worldMatrix
                 }
-                val previousParent = if (parentIndex in model.nodes.indices) {
+                val previousParent = if (poseState != null) {
+                    if (parentIndex in model.nodes.indices) {
+                        System.arraycopy(poseState.previousWorldMatrix, parentIndex * 16, velocityPrevParentScratch, 0, 16)
+                        velocityPrevParentScratch
+                    } else {
+                        previousWorldMatrix
+                    }
+                } else if (parentIndex in model.nodes.indices) {
                     model.nodes[parentIndex].previousWorldMatrix
                 } else {
                     previousWorldMatrix
                 }
-                Matrix.multiplyMM(
-                    glbNode.worldMatrix, 0, currentParent, 0, glbNode.localMatrix, 0
-                )
-                Matrix.multiplyMM(
-                    glbNode.previousWorldMatrix, 0, previousParent, 0, glbNode.localMatrix, 0
-                )
+                val currentWorld = if (poseState != null) {
+                    Matrix.multiplyMM(velocityCurrWorldScratch, 0, currentParent, 0, localMat, 0)
+                    System.arraycopy(velocityCurrWorldScratch, 0, poseState.worldMatrix, glbNodeIndex * 16, 16)
+                    velocityCurrWorldScratch
+                } else {
+                    Matrix.multiplyMM(glbNode.worldMatrix, 0, currentParent, 0, localMat, 0)
+                    glbNode.worldMatrix
+                }
+                val previousWorld = if (poseState != null) {
+                    Matrix.multiplyMM(velocityPrevWorldScratch, 0, previousParent, 0, localMat, 0)
+                    System.arraycopy(velocityPrevWorldScratch, 0, poseState.previousWorldMatrix, glbNodeIndex * 16, 16)
+                    velocityPrevWorldScratch
+                } else {
+                    Matrix.multiplyMM(glbNode.previousWorldMatrix, 0, previousParent, 0, localMat, 0)
+                    glbNode.previousWorldMatrix
+                }
                 for (mesh in model.meshesForGltfMeshIndex(glbNode.meshIndex)) {
                     if (!eligible(mesh, glbNode.name)) continue
-                    draw(mesh, glbNode.worldMatrix, glbNode.previousWorldMatrix)
+                    draw(mesh, currentWorld, previousWorld)
                 }
             }
         } else {
@@ -734,141 +802,4 @@ class ModelRenderer {
         }
     }
 
-    private fun sampleChannel(channel: GlbLoader.AnimationChannel, time: Float, node: GlbLoader.GlbNode) {
-        val times = channel.timestamps
-        val vals = channel.keyframeValues
-        if (times.isEmpty() || vals.isEmpty()) return
-
-        if (time <= times[0]) {
-            applyKeyframe(channel.targetPath, vals, 0, node)
-            return
-        }
-        if (time >= times[times.size - 1]) {
-            val lastIdx = times.size - 1
-            val compSize = if (channel.targetPath == "rotation") 4 else 3
-            applyKeyframe(channel.targetPath, vals, lastIdx * compSize, node)
-            return
-        }
-
-        // Binary search or linear scan for segment
-        var k = 0
-        while (k < times.size - 1 && times[k + 1] < time) {
-            k++
-        }
-
-        val t0 = times[k]
-        val t1 = times[k + 1]
-        val factor = if (t1 > t0) ((time - t0) / (t1 - t0)).coerceIn(0f, 1f) else 0f
-
-        when (channel.targetPath) {
-            "translation" -> {
-                val idx0 = k * 3; val idx1 = (k + 1) * 3
-                node.currentTranslation[0] = vals[idx0] + (vals[idx1] - vals[idx0]) * factor
-                node.currentTranslation[1] = vals[idx0 + 1] + (vals[idx1 + 1] - vals[idx0 + 1]) * factor
-                node.currentTranslation[2] = vals[idx0 + 2] + (vals[idx1 + 2] - vals[idx0 + 2]) * factor
-            }
-            "scale" -> {
-                val idx0 = k * 3; val idx1 = (k + 1) * 3
-                node.currentScale[0] = (vals[idx0] + (vals[idx1] - vals[idx0]) * factor).coerceAtLeast(0.001f)
-                node.currentScale[1] = (vals[idx0 + 1] + (vals[idx1 + 1] - vals[idx0 + 1]) * factor).coerceAtLeast(0.001f)
-                node.currentScale[2] = (vals[idx0 + 2] + (vals[idx1 + 2] - vals[idx0 + 2]) * factor).coerceAtLeast(0.001f)
-            }
-            "rotation" -> {
-                val idx0 = k * 4; val idx1 = (k + 1) * 4
-                slerp(vals, idx0, vals, idx1, factor, node.currentRotation)
-            }
-        }
-    }
-
-    private fun applyKeyframe(path: String, vals: FloatArray, offset: Int, node: GlbLoader.GlbNode) {
-        when (path) {
-            "translation" -> {
-                node.currentTranslation[0] = vals[offset]
-                node.currentTranslation[1] = vals[offset + 1]
-                node.currentTranslation[2] = vals[offset + 2]
-            }
-            "scale" -> {
-                node.currentScale[0] = vals[offset].coerceAtLeast(0.001f)
-                node.currentScale[1] = vals[offset + 1].coerceAtLeast(0.001f)
-                node.currentScale[2] = vals[offset + 2].coerceAtLeast(0.001f)
-            }
-            "rotation" -> {
-                node.currentRotation[0] = vals[offset]
-                node.currentRotation[1] = vals[offset + 1]
-                node.currentRotation[2] = vals[offset + 2]
-                node.currentRotation[3] = vals[offset + 3]
-            }
-        }
-    }
-
-    private fun slerp(q0: FloatArray, off0: Int, q1: FloatArray, off1: Int, t: Float, out: FloatArray) {
-        var cosHalfTheta = q0[off0] * q1[off1] + q0[off0 + 1] * q1[off1 + 1] + q0[off0 + 2] * q1[off1 + 2] + q0[off0 + 3] * q1[off1 + 3]
-        var sign = 1.0f
-        if (cosHalfTheta < 0f) {
-            cosHalfTheta = -cosHalfTheta
-            sign = -1.0f
-        }
-        if (cosHalfTheta >= 1.0f - 1e-5f) {
-            out[0] = q0[off0] + (q1[off1] * sign - q0[off0]) * t
-            out[1] = q0[off0 + 1] + (q1[off1 + 1] * sign - q0[off0 + 1]) * t
-            out[2] = q0[off0 + 2] + (q1[off1 + 2] * sign - q0[off0 + 2]) * t
-            out[3] = q0[off0 + 3] + (q1[off1 + 3] * sign - q0[off0 + 3]) * t
-        } else {
-            val halfTheta = acos(cosHalfTheta.coerceIn(-1f, 1f))
-            val sinHalfTheta = sqrt(1.0f - cosHalfTheta * cosHalfTheta)
-            val ratioA = sin((1f - t) * halfTheta) / sinHalfTheta
-            val ratioB = sin(t * halfTheta) / sinHalfTheta * sign
-            out[0] = q0[off0] * ratioA + q1[off1] * ratioB
-            out[1] = q0[off0 + 1] * ratioA + q1[off1 + 1] * ratioB
-            out[2] = q0[off0 + 2] * ratioA + q1[off1 + 2] * ratioB
-            out[3] = q0[off0 + 3] * ratioA + q1[off1 + 3] * ratioB
-        }
-        // Normalize
-        val len = sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3])
-        if (len > 1e-6f) {
-            out[0] /= len; out[1] /= len; out[2] /= len; out[3] /= len
-        }
-    }
-
-    private fun computeNodeLocalMatrix(node: GlbLoader.GlbNode) {
-        // Phase 5: matrix-authored nodes use their 16-float matrix directly (TRS animation on a
-        // matrix-authored node is not applied; glTF forbids authoring both forms).
-        node.baseMatrix?.let {
-            System.arraycopy(it, 0, node.localMatrix, 0, 16)
-            return
-        }
-        val t = node.currentTranslation
-        val q = node.currentRotation
-        val s = node.currentScale
-        val m = node.localMatrix
-
-        val qx = q[0]; val qy = q[1]; val qz = q[2]; val qw = q[3]
-        val sx = s[0].coerceAtLeast(0.001f)
-        val sy = s[1].coerceAtLeast(0.001f)
-        val sz = s[2].coerceAtLeast(0.001f)
-
-        val xx = qx * qx; val yy = qy * qy; val zz = qz * qz
-        val xy = qx * qy; val xz = qx * qz; val yz = qy * qz
-        val wx = qw * qx; val wy = qw * qy; val wz = qw * qz
-
-        m[0] = (1f - 2f * (yy + zz)) * sx
-        m[1] = (2f * (xy + wz)) * sx
-        m[2] = (2f * (xz - wy)) * sx
-        m[3] = 0f
-
-        m[4] = (2f * (xy - wz)) * sy
-        m[5] = (1f - 2f * (xx + zz)) * sy
-        m[6] = (2f * (yz + wx)) * sy
-        m[7] = 0f
-
-        m[8] = (2f * (xz + wy)) * sz
-        m[9] = (2f * (yz - wx)) * sz
-        m[10] = (1f - 2f * (xx + yy)) * sz
-        m[11] = 0f
-
-        m[12] = t[0]
-        m[13] = t[1]
-        m[14] = t[2]
-        m[15] = 1f
-    }
 }

@@ -58,4 +58,41 @@ object GlbMorph {
         }
         return targetCount
     }
+
+    /**
+     * Category 10 W2 (P-W2.1): writes `baseNormal + Σ weight[t] * target[t].normalDelta` into
+     * [out] and normalizes each vertex normal (zero-length normals stay zero). Targets without
+     * NORMAL deltas contribute nothing. Returns the number of targets applied.
+     */
+    fun computeNormals(
+        mesh: GlbLoader.GlbMesh,
+        weights: FloatArray,
+        out: FloatArray
+    ): Int {
+        val base = mesh.cpuNormals
+        val size = minOf(base.size, out.size)
+        System.arraycopy(base, 0, out, 0, size)
+        if (out.size > size) java.util.Arrays.fill(out, size, out.size, 0f)
+
+        val targetCount = minOf(mesh.morphTargets.size, weights.size)
+        for (t in 0 until targetCount) {
+            val w = weights[t]
+            if (w == 0f) continue
+            val deltas = mesh.morphTargets[t].normalDeltas
+            if (deltas.isEmpty()) continue
+            val n = minOf(size, deltas.size)
+            for (i in 0 until n) out[i] += w * deltas[i]
+        }
+        // Normalize each vertex normal in place; leave zero vectors untouched.
+        for (v in 0 until size / 3) {
+            val o = v * 3
+            val x = out[o]; val y = out[o + 1]; val z = out[o + 2]
+            val len = kotlin.math.sqrt(x * x + y * y + z * z)
+            if (len > 1e-6f) {
+                val inv = 1f / len
+                out[o] = x * inv; out[o + 1] = y * inv; out[o + 2] = z * inv
+            }
+        }
+        return targetCount
+    }
 }
