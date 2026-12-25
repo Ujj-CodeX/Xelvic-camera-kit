@@ -55,6 +55,16 @@ object SoftwareGl {
         val boundTextures: IntArray
     )
 
+    /** Category 10 W4 (P-W4.5): one `glCompileShader` call seen by the harness. */
+    data class ShaderCompileRecord(val type: Int, val source: String)
+
+    /** Category 10 W4 (P-W4.5): one `glDrawElements` draw with its program, bindings and uniforms. */
+    data class ElementDrawRecord(
+        val program: Int,
+        val boundTextures: Map<Int, Int>,
+        val uniforms: Map<String, List<Float>>
+    )
+
     var nextTex = 1
     var nextFbo = 1
     var nextRbo = 1
@@ -71,6 +81,8 @@ object SoftwareGl {
     val shaderType = HashMap<Int, Int>()
     val buffers = HashMap<Int, FloatArray>()
     val drawRecords = ArrayList<DrawRecord>()
+    val shaderCompileRecords = ArrayList<ShaderCompileRecord>()
+    val elementDrawRecords = ArrayList<ElementDrawRecord>()
     val invalidated = ArrayList<Int>()
 
     var currentProgram = 0
@@ -89,7 +101,8 @@ object SoftwareGl {
         nextProgram = 1; nextShader = 1
         textures.clear(); framebuffers.clear(); renderbuffers.clear(); programs.clear()
         shaderSource.clear(); shaderType.clear(); buffers.clear()
-        drawRecords.clear(); invalidated.clear()
+        drawRecords.clear(); shaderCompileRecords.clear(); elementDrawRecords.clear()
+        invalidated.clear()
         currentProgram = 0; drawFbo = 0; readFbo = 0; readBuffer = 0; currentRbo = 0
         currentVao = 0; activeUnit = 0; boundTextures.clear()
         viewport = intArrayOf(0, 0, 0, 0); clearColor = floatArrayOf(0f, 0f, 0f, 0f)
@@ -373,6 +386,22 @@ object SoftwareGl {
         p.uniforms[name] = values
     }
 
+    /** Captures the current program, texture bindings and uniform values at an indexed draw. */
+    fun recordElementDraw() {
+        val p = programs[currentProgram]
+        val uniforms = HashMap<String, List<Float>>()
+        if (p != null) {
+            for ((k, v) in p.uniforms) uniforms[k] = v.toList()
+        }
+        elementDrawRecords.add(
+            ElementDrawRecord(
+                program = currentProgram,
+                boundTextures = HashMap(boundTextures),
+                uniforms = uniforms
+            )
+        )
+    }
+
     fun bindTexture(target: Int, tex: Int) {
         boundTextures[activeUnit] = tex
     }
@@ -515,7 +544,14 @@ class SoftwareGles20Shadow() {
         }
         @JvmStatic @Implementation fun glClearColor(r: Float, g: Float, b: Float, a: Float) { SoftwareGl.clearColor = floatArrayOf(r, g, b, a) }
         @JvmStatic @Implementation fun glColorMask(r: Boolean, g: Boolean, b: Boolean, a: Boolean) {}
-        @JvmStatic @Implementation fun glCompileShader(shader: Int) {}
+        @JvmStatic @Implementation fun glCompileShader(shader: Int) {
+            SoftwareGl.shaderCompileRecords.add(
+                SoftwareGl.ShaderCompileRecord(
+                    type = SoftwareGl.shaderType[shader] ?: 0,
+                    source = SoftwareGl.shaderSource[shader] ?: ""
+                )
+            )
+        }
         @JvmStatic @Implementation fun glCopyTexSubImage2D(target: Int, level: Int, xoff: Int, yoff: Int, x: Int, y: Int, width: Int, height: Int) {
             SoftwareGl.copyTexSubImage2D(xoff, yoff, x, y, width, height)
         }
@@ -531,6 +567,9 @@ class SoftwareGles20Shadow() {
         @JvmStatic @Implementation fun glDisable(cap: Int) {}
         @JvmStatic @Implementation fun glDrawArrays(mode: Int, first: Int, count: Int) {
             if (mode == GLES30.GL_TRIANGLES && count >= 6) SoftwareGl.drawFullscreenQuad()
+        }
+        @JvmStatic @Implementation fun glDrawElements(mode: Int, count: Int, type: Int, offset: Int) {
+            SoftwareGl.recordElementDraw()
         }
         @JvmStatic @Implementation fun glEnable(cap: Int) {}
         @JvmStatic @Implementation fun glEnableVertexAttribArray(index: Int) {}
@@ -591,6 +630,13 @@ class SoftwareGles20Shadow() {
         @JvmStatic @Implementation fun glUniform1i(location: Int, v0: Int) { SoftwareGl.setUniform(location, floatArrayOf(v0.toFloat())) }
         @JvmStatic @Implementation fun glUniform2f(location: Int, v0: Float, v1: Float) { SoftwareGl.setUniform(location, floatArrayOf(v0, v1)) }
         @JvmStatic @Implementation fun glUniform4f(location: Int, v0: Float, v1: Float, v2: Float, v3: Float) { SoftwareGl.setUniform(location, floatArrayOf(v0, v1, v2, v3)) }
+        @JvmStatic @Implementation fun glUniformMatrix4fv(location: Int, count: Int, transpose: Boolean, value: FloatArray, offset: Int) {}
+        @JvmStatic @Implementation fun glUniform3f(location: Int, v0: Float, v1: Float, v2: Float) {}
+        @JvmStatic @Implementation fun glUniform3fv(location: Int, count: Int, value: FloatArray, offset: Int) {}
+        @JvmStatic @Implementation fun glUniform1fv(location: Int, count: Int, value: FloatArray, offset: Int) {}
+        @JvmStatic @Implementation fun glUniform4fv(location: Int, count: Int, value: FloatArray, offset: Int) {}
+        @JvmStatic @Implementation fun glFrontFace(mode: Int) {}
+        @JvmStatic @Implementation fun glCullFace(mode: Int) {}
         @JvmStatic @Implementation fun glUseProgram(program: Int) { SoftwareGl.currentProgram = program }
         @JvmStatic @Implementation fun glVertexAttribPointer(index: Int, size: Int, type: Int, normalized: Boolean, stride: Int, offset: Int) {}
         @JvmStatic @Implementation fun glViewport(x: Int, y: Int, width: Int, height: Int) { SoftwareGl.viewport = intArrayOf(x, y, width, height) }

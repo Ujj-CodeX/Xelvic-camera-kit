@@ -46,6 +46,9 @@ class ModelRenderer {
         private set
     var lastAppliedJointCount: Int = 0
         private set
+    /** Category 10 W4 (P-W4.2): true when the last primitive bound landmark-driven transfer. */
+    var lastTransferActive: Boolean = false
+        private set
 
     var lastFrontFaceMode: Int = GLES30.GL_CCW
         private set
@@ -192,9 +195,15 @@ class ModelRenderer {
         // write path (direct callers and tests).
         poseState: GlbPoseState? = null,
         // Category 10 W4 (P-W4.0): independent camera-source texture for facial transfer (0 = none).
-        cameraTextureId: Int = 0
+        cameraTextureId: Int = 0,
+        // Category 10 W4 (P-W4.2): live landmark frame [centerU, centerV, halfU, halfV] for the
+        // declared eye/mouth region, strength and feather (null = transfer inactive).
+        transferFrame: FloatArray? = null,
+        transferStrength: Float = 0f,
+        transferFeather: Float = 0.15f
     ) {
         lastCameraTextureId = cameraTextureId
+        lastTransferActive = false
         lastDrawnPrimitiveCount = 0
         lastResolvedSubnodeMaterials.clear()
         val primaryMaterial = material ?: resolvePrimaryModelMaterial(node, allMaterials)
@@ -476,6 +485,28 @@ class ModelRenderer {
             val uAlphaModeLoc = GLES30.glGetUniformLocation(prog, "uAlphaMode")
             val uAlphaCutoffLoc = GLES30.glGetUniformLocation(prog, "uAlphaCutoff")
 
+            // Category 10 W4 (P-W4.2): landmark-driven transfer on the character's authored region.
+            val transferActive = transferFrame != null && cameraTextureId != 0 && transferStrength > 0f
+            if (transferActive) lastTransferActive = true
+            val uHasTransferLoc = GLES30.glGetUniformLocation(prog, "uHasTransfer")
+            val uTransferStrengthLoc = GLES30.glGetUniformLocation(prog, "uTransferStrength")
+            val uTransferFeatherLoc = GLES30.glGetUniformLocation(prog, "uTransferFeather")
+            val uTransferFrameLoc = GLES30.glGetUniformLocation(prog, "uTransferFrame")
+            val uHasCamLoc = GLES30.glGetUniformLocation(prog, "uHasCameraTexture")
+            if (uHasTransferLoc != -1) GLES30.glUniform1i(uHasTransferLoc, if (transferActive) 1 else 0)
+            if (uTransferStrengthLoc != -1) GLES30.glUniform1f(uTransferStrengthLoc, transferStrength.coerceIn(0f, 1f))
+            if (uTransferFeatherLoc != -1) GLES30.glUniform1f(uTransferFeatherLoc, transferFeather.coerceIn(0f, 1f))
+            if (uHasCamLoc != -1) GLES30.glUniform1i(uHasCamLoc, if (cameraTextureId != 0) 1 else 0)
+            if (transferActive && transferFrame != null) {
+                if (uTransferFrameLoc != -1) {
+                    GLES30.glUniform4f(uTransferFrameLoc, transferFrame[0], transferFrame[1], transferFrame[2], transferFrame[3])
+                }
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraTextureId)
+                val uCamLoc = GLES30.glGetUniformLocation(prog, "uCameraTexture")
+                if (uCamLoc != -1) GLES30.glUniform1i(uCamLoc, 5)
+            }
+
             if (uUvRectLoc != -1) GLES30.glUniform4f(uUvRectLoc, 0f, 0f, 1f, 1f)
             if (uColorLoc != -1) GLES30.glUniform4f(uColorLoc, baseR, baseG, baseB, baseA)
             if (uAlphaModeLoc != -1) GLES30.glUniform1i(uAlphaModeLoc, alphaModeInt)
@@ -599,6 +630,10 @@ class ModelRenderer {
             GLES30.glBindVertexArray(mesh.vao)
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, mesh.indexType, 0)
             GLES30.glBindVertexArray(0)
+            if (transferActive && transferFrame != null) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            }
             lastDrawnPrimitiveCount++
         }
 

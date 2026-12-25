@@ -19,9 +19,11 @@ class MaterialRegistry {
             uniform mat4 uMVP;
             uniform vec4 uUvRect;
             out vec2 vTexCoord;
+            out vec2 vLocalUv;
             void main() {
                 vec2 uvScale = (abs(uUvRect.z) > 0.0001 && abs(uUvRect.w) > 0.0001) ? uUvRect.zw : vec2(1.0, 1.0);
                 vTexCoord = uUvRect.xy + aTexCoord * uvScale;
+                vLocalUv = aTexCoord;
                 gl_Position = uMVP * vec4(aPosition, 1.0);
             }
         """
@@ -29,15 +31,35 @@ class MaterialRegistry {
         internal const val FS_UNLIT = """#version 300 es
             precision mediump float;
             in vec2 vTexCoord;
+            in vec2 vLocalUv;
             uniform sampler2D uTexture;
             uniform vec4 uColor;
             uniform int uHasTexture;
+            uniform sampler2D uCameraTexture;
+            uniform int uHasCameraTexture;
+            uniform int uHasTransfer;
+            uniform float uTransferStrength;
+            uniform float uTransferFeather;
+            uniform vec4 uTransferFrame;
             out vec4 fragColor;
             void main() {
                 vec4 tex = (uHasTexture == 1) ? texture(uTexture, vTexCoord) : vec4(1.0);
                 // Premultiplied alpha
                 vec4 col = tex * uColor;
-                fragColor = vec4(col.rgb * col.a, col.a);
+                vec3 outRgb = col.rgb * col.a;
+                // Category 10 W4 (P-W4.2): landmark-driven transfer over the authored region
+                // (destination local UV is the sprite's own quad UV; source UV comes from the
+                // live landmark frame).
+                if (uHasTransfer == 1 && uHasCameraTexture == 1 && uTransferStrength > 0.0001) {
+                    vec2 d = (vLocalUv - 0.5) * 2.0;
+                    float r = length(d);
+                    float f = clamp(uTransferFeather, 0.0, 0.95);
+                    float m = (1.0 - smoothstep(1.0 - f, 1.0, r)) * clamp(uTransferStrength, 0.0, 1.0);
+                    vec2 srcUV = clamp(uTransferFrame.xy + d * uTransferFrame.zw, 0.0, 1.0);
+                    vec3 cam = texture(uCameraTexture, srcUV).rgb;
+                    outRgb = mix(outRgb, cam * col.a, m);
+                }
+                fragColor = vec4(outRgb, col.a);
             }
         """
 
@@ -92,6 +114,12 @@ class MaterialRegistry {
             uniform float uFresnelSheen;
             uniform int uAlphaMode;
             uniform float uAlphaCutoff;
+            uniform sampler2D uCameraTexture;
+            uniform int uHasCameraTexture;
+            uniform int uHasTransfer;
+            uniform float uTransferStrength;
+            uniform float uTransferFeather;
+            uniform vec4 uTransferFrame;
             out vec4 fragColor;
             void main() {
                 vec4 tex = (uHasTexture == 1) ? texture(uTexture, vTexCoord) : vec4(1.0);
@@ -139,6 +167,16 @@ class MaterialRegistry {
                 float specPeak = max(specAndRim.r, max(specAndRim.g, specAndRim.b));
                 float outAlpha = clamp(baseA + specPeak * (1.0 - baseA) * 0.85, 0.0, 1.0);
                 vec3 premulRgb = clamp(col.rgb * lighting * baseA + specAndRim * mix(baseA, 1.0, 0.85), 0.0, 1.0);
+                // Category 10 W4 (P-W4.2): landmark-driven transfer over the authored region.
+                if (uHasTransfer == 1 && uHasCameraTexture == 1 && uTransferStrength > 0.0001) {
+                    vec2 d = (vTexCoord - 0.5) * 2.0;
+                    float r = length(d);
+                    float f = clamp(uTransferFeather, 0.0, 0.95);
+                    float m = (1.0 - smoothstep(1.0 - f, 1.0, r)) * clamp(uTransferStrength, 0.0, 1.0);
+                    vec2 srcUV = clamp(uTransferFrame.xy + d * uTransferFrame.zw, 0.0, 1.0);
+                    vec3 cam = texture(uCameraTexture, srcUV).rgb;
+                    premulRgb = mix(premulRgb, cam * baseA, m);
+                }
                 fragColor = vec4(premulRgb, outAlpha);
             }
         """
@@ -207,6 +245,12 @@ class MaterialRegistry {
             uniform int uDoubleSided;
             uniform int uAlphaMode;
             uniform float uAlphaCutoff;
+            uniform sampler2D uCameraTexture;
+            uniform int uHasCameraTexture;
+            uniform int uHasTransfer;
+            uniform float uTransferStrength;
+            uniform float uTransferFeather;
+            uniform vec4 uTransferFrame;
             out vec4 fragColor;
 
             const float PI = 3.14159265359;
@@ -366,6 +410,17 @@ class MaterialRegistry {
                 // ACES filmic tone-mapping curve in linear space followed by sRGB gamma encoding
                 vec3 mapped = (linearColor * (2.51 * linearColor + 0.03)) / (linearColor * (2.43 * linearColor + 0.59) + 0.14);
                 vec3 srgbOut = pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
+                // Category 10 W4 (P-W4.2): landmark-driven transfer over the authored region.
+                float tfM = 0.0;
+                vec3 tfRgb = vec3(0.0);
+                if (uHasTransfer == 1 && uHasCameraTexture == 1 && uTransferStrength > 0.0001) {
+                    vec2 td = (vTexCoord - 0.5) * 2.0;
+                    float tr = length(td);
+                    float tf = clamp(uTransferFeather, 0.0, 0.95);
+                    tfM = (1.0 - smoothstep(1.0 - tf, 1.0, tr)) * clamp(uTransferStrength, 0.0, 1.0);
+                    vec2 tSrc = clamp(uTransferFrame.xy + td * uTransferFrame.zw, 0.0, 1.0);
+                    tfRgb = texture(uCameraTexture, tSrc).rgb;
+                }
                 if (baseA < 0.999) {
                     vec3 specOnlyLin = ambientSpecIbl + LoSpec;
                     vec3 specMapped = (specOnlyLin * (2.51 * specOnlyLin + 0.03)) / (specOnlyLin * (2.43 * specOnlyLin + 0.59) + 0.14);
@@ -373,9 +428,10 @@ class MaterialRegistry {
                     float specPeak = max(specSrgb.r, max(specSrgb.g, specSrgb.b));
                     float outAlpha = clamp(baseA + specPeak * (1.0 - baseA) * 0.85, 0.0, 1.0);
                     vec3 premulRgb = clamp(srgbOut * baseA + specSrgb * (1.0 - baseA) * 0.85, 0.0, 1.0);
+                    premulRgb = mix(premulRgb, tfRgb * baseA, tfM);
                     fragColor = vec4(premulRgb, outAlpha);
                 } else {
-                    fragColor = vec4(srgbOut, 1.0);
+                    fragColor = vec4(mix(srgbOut, tfRgb, tfM), 1.0);
                 }
             }
         """

@@ -185,7 +185,7 @@ object Compiler {
                 depthTest = m.optBoolean("depthTest", true),
                 depthWrite = m.optBoolean("depthWrite", !isFaceTex),
                 cull = m.optBoolean("cull", !isFaceTex),
-                facialTransfer = parseFacialTransfer(m, params)
+                facialTransfer = parseFacialTransfer(m, params, mKey)
             )
         }
 
@@ -1593,7 +1593,11 @@ object Compiler {
     )
 
     /** Category 10 W4 (P-W4.0): optional `transfer` block on a material. */
-    private fun parseFacialTransfer(m: JSONObject, params: JSONObject): FacialTransfer? {
+    private fun parseFacialTransfer(
+        m: JSONObject,
+        params: JSONObject,
+        materialId: String
+    ): FacialTransfer? {
         val raw = if (m.has("transfer")) m.opt("transfer") else params.opt("transfer")
         if (raw == null || raw == JSONObject.NULL) return null
         val tObj = raw as? JSONObject
@@ -1619,7 +1623,12 @@ object Compiler {
         if (!feather.isFinite() || feather < 0f || feather > 1f) {
             throw IllegalArgumentException("Material transfer.feather must be a finite number in 0..1")
         }
-        return FacialTransfer(source, strength, feather)
+        return FacialTransfer(
+            source = source,
+            strength = strength,
+            feather = feather,
+            tierStrengthKeys = FacialTransfer.strengthKeysFor(materialId)
+        )
     }
 
     private fun parsePath(path: String): Pair<String, String> {

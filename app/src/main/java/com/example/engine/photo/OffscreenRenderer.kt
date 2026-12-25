@@ -123,9 +123,10 @@ class OffscreenRenderer {
          */
         val msaaSamples: Int = 1,
         /**
-         * Category 10 W4 (P-W4.0): true when this output could not apply facial texture transfer.
-         * The CPU fallback has no camera sampling / landmark UV mapping, so transfer is unavailable
-         * there and the authored texture is rendered instead (never a CPU pixel readback).
+         * Category 10 W4 (P-W4.0/P-W4.3): true when this output could not apply facial texture
+         * transfer. The CPU fallback has no camera sampling / landmark UV mapping, so transfer is
+         * unavailable there and the authored texture is rendered instead (never a CPU pixel
+         * readback), for the primary face and every additional face instance alike.
          */
         val facialTransferUnavailable: Boolean = false
     )
@@ -1048,7 +1049,10 @@ class OffscreenRenderer {
                 renderedNodeCount = 0,
                 sharingReport = getSharingReport(),
                 allocatedOverlayBytes = 0L,
-                msaaSamples = 1
+                msaaSamples = 1,
+                // P-W4.3: the no-visible-face path must still report transfer usage from any
+                // instance (same rule as the main CPU-fallback return below), never just primary.
+                facialTransferUnavailable = facesUseFacialTransfer(effect, additionalInstances)
             )
         }
 
@@ -1401,10 +1405,25 @@ class OffscreenRenderer {
             allocatedOverlayBytes = transientAllocatedBytes,
             // R3.1: the CPU rasterizer has no MSAA; never report fake parity.
             msaaSamples = 1,
-            // Category 10 W4 (P-W4.0): CPU fallback has no camera sampling / landmark UV mapping;
-            // facial transfer is GL/EGL-only and the authored texture is rendered instead.
-            facialTransferUnavailable = effect.materials.values.any { it.facialTransfer != null }
+            // Category 10 W4 (P-W4.0/P-W4.3): CPU fallback has no camera sampling / landmark UV
+            // mapping; facial transfer is GL/EGL-only and the authored texture is rendered instead.
+            facialTransferUnavailable = facesUseFacialTransfer(effect, visibleAdditional)
         )
+    }
+
+    /**
+     * Category 10 W4 (P-W4.3): true when the primary effect or any additional face's effect
+     * declares a facial-transfer material. Additional instances are checked by effect runtime, so
+     * a face can never silently report transfer parity the CPU fallback did not apply.
+     */
+    private fun facesUseFacialTransfer(
+        primaryEffect: CompiledEffect,
+        additional: List<FaceRenderInstance>
+    ): Boolean {
+        if (primaryEffect.materials.values.any { it.facialTransfer != null }) return true
+        return additional.any { instance ->
+            instance.effect.materials.values.any { it.facialTransfer != null }
+        }
     }
 
     /** One node belonging to one face instance, with the face's order in the render list. */

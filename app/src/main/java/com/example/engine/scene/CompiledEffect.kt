@@ -345,10 +345,34 @@ data class CompiledNode(
 data class FacialTransfer(
     val source: String, // "left_eye" | "right_eye" | "mouth"
     val strength: Float = 1f,
-    val feather: Float = 0.15f
+    val feather: Float = 0.15f,
+    /**
+     * Category 10 W4 (P-W4.4): material-specific tier `paramOverrides` keys precomputed once at
+     * compile time (e.g. `mat:<materialId>.transferStrength`), so the render loop resolves tier
+     * strength without building strings or allocating per frame.
+     */
+    val tierStrengthKeys: List<String> = emptyList()
 ) {
     companion object {
         val ALLOWED_SOURCES: Set<String> = setOf("left_eye", "right_eye", "mouth")
+
+        /**
+         * Category 10 W4 (P-W4.4): tier `disablePasses` tokens that disable transfer for the whole
+         * package. The capability id is accepted so an author can write the feature name directly;
+         * setting an effective strength of 0 via `paramOverrides` is the per-material equivalent.
+         */
+        const val DISABLE_TOKEN = "facialTransfer"
+        const val DISABLE_CAPABILITY = "material.facialTransfer@1"
+
+        /** Global tier `paramOverrides` key lowering/raising every transfer material's strength. */
+        const val GLOBAL_STRENGTH_KEY = "facialTransfer.strength"
+
+        /** Material-specific tier `paramOverrides` keys, in precedence order. */
+        fun strengthKeysFor(materialId: String): List<String> = listOf(
+            "mat:$materialId.transferStrength",
+            "$materialId.transferStrength",
+            "mat:$materialId.transfer.strength"
+        )
     }
 }
 

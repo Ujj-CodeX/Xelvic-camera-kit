@@ -158,7 +158,12 @@ class StillPipeline(
         /** Category 10 W1: authoritative states for faces after the primary (capped at 2 total). */
         val additionalFaceStates: List<FaceState> = emptyList(),
         /** Category 10 W1: settled photo reports for the additional faces, in the same order. */
-        val additionalSettledPhotoReports: List<BehaviorRunner.PhotoEvaluationReport> = emptyList()
+        val additionalSettledPhotoReports: List<BehaviorRunner.PhotoEvaluationReport> = emptyList(),
+        /**
+         * Category 10 W4 (P-W4.3): true when the photo backend could not apply facial texture
+         * transfer (CPU fallback renders the authored texture only; transfer is GL/EGL-only).
+         */
+        val facialTransferUnavailable: Boolean = false
     )
 
     /**
@@ -470,7 +475,8 @@ class StillPipeline(
             canOneTapRetake = false,
             memoryTelemetry = memTelemetry,
             additionalFaceStates = authoritativeStates.drop(1),
-            additionalSettledPhotoReports = additionalReports
+            additionalSettledPhotoReports = additionalReports,
+            facialTransferUnavailable = renderOutput.facialTransferUnavailable
         )
     }
 

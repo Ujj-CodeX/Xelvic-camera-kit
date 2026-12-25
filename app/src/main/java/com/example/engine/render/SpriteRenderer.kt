@@ -760,6 +760,9 @@ class SpriteRenderer {
     /** Category 10 W4 (P-W4.0): camera-source texture bound for facial transfer (0 = none). */
     var lastCameraTextureId: Int = 0
         private set
+    /** Category 10 W4 (P-W4.2): true when the last sprite bound landmark-driven transfer. */
+    var lastTransferActive: Boolean = false
+        private set
 
     @JvmOverloads
     fun init(resourceOwner: GlResourceOwner? = null) {
@@ -845,9 +848,14 @@ class SpriteRenderer {
         oitInvViewportX: Float = 0f,
         oitInvViewportY: Float = 0f,
         // Category 10 W4 (P-W4.0): independent camera-source texture for facial transfer (0 = none).
-        cameraTextureId: Int = 0
+        cameraTextureId: Int = 0,
+        // Category 10 W4 (P-W4.2): live landmark frame [centerU, centerV, halfU, halfV].
+        transferFrame: FloatArray? = null,
+        transferStrength: Float = 0f,
+        transferFeather: Float = 0.15f
     ) {
         lastCameraTextureId = cameraTextureId
+        lastTransferActive = false
         val frontFaceMode = FacePoseAdapter.glFrontFaceForCamera(frontFacing)
         lastFrontFaceMode = frontFaceMode
         val instanceCount = node.particleCount.coerceIn(1, 32)
@@ -886,6 +894,8 @@ class SpriteRenderer {
         lastColorUniformScratch[2] = tintB
         lastColorUniformScratch[3] = baseOpacity
 
+        val transferActive = transferFrame != null && cameraTextureId != 0 && transferStrength > 0f
+        if (transferActive) lastTransferActive = true
         if (vao == 0) return
 
         GLES30.glFrontFace(frontFaceMode)
@@ -899,6 +909,26 @@ class SpriteRenderer {
         val uColorLoc = GLES30.glGetUniformLocation(program, "uColor")
         val uHasTexLoc = GLES30.glGetUniformLocation(program, "uHasTexture")
         val uUvRectLoc = GLES30.glGetUniformLocation(program, "uUvRect")
+
+        // Category 10 W4 (P-W4.2): landmark-driven transfer on the sprite's authored region.
+        val uHasTransferLoc = GLES30.glGetUniformLocation(program, "uHasTransfer")
+        val uTransferStrengthLoc = GLES30.glGetUniformLocation(program, "uTransferStrength")
+        val uTransferFeatherLoc = GLES30.glGetUniformLocation(program, "uTransferFeather")
+        val uTransferFrameLoc = GLES30.glGetUniformLocation(program, "uTransferFrame")
+        val uHasCamLoc = GLES30.glGetUniformLocation(program, "uHasCameraTexture")
+        if (uHasTransferLoc >= 0) GLES30.glUniform1i(uHasTransferLoc, if (transferActive) 1 else 0)
+        if (uTransferStrengthLoc >= 0) GLES30.glUniform1f(uTransferStrengthLoc, transferStrength.coerceIn(0f, 1f))
+        if (uTransferFeatherLoc >= 0) GLES30.glUniform1f(uTransferFeatherLoc, transferFeather.coerceIn(0f, 1f))
+        if (uHasCamLoc >= 0) GLES30.glUniform1i(uHasCamLoc, if (cameraTextureId != 0) 1 else 0)
+        if (transferActive && transferFrame != null) {
+            if (uTransferFrameLoc >= 0) {
+                GLES30.glUniform4f(uTransferFrameLoc, transferFrame[0], transferFrame[1], transferFrame[2], transferFrame[3])
+            }
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraTextureId)
+            val uCamLoc = GLES30.glGetUniformLocation(program, "uCameraTexture")
+            if (uCamLoc >= 0) GLES30.glUniform1i(uCamLoc, 5)
+        }
 
         GLES30.glUniform1i(uHasTexLoc, if (textureId != 0) 1 else 0)
         val tileWrap = textureId != 0 &&
@@ -964,6 +994,10 @@ class SpriteRenderer {
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, 6, GLES30.GL_UNSIGNED_SHORT, 0)
         }
         GLES30.glBindVertexArray(0)
+        if (transferActive && transferFrame != null) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
         if (textureId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             if (tileWrap) {

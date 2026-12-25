@@ -5,6 +5,7 @@ import android.opengl.Matrix
 import android.util.Log
 import com.example.engine.debug.FrameTraceSections
 import com.example.engine.debug.FrameTracing
+import com.example.engine.governor.FacialTransferPolicy
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.MultiFaceSupport
@@ -68,6 +69,51 @@ class RenderGraph {
      * by that configured face count. The negotiated high-capacity expansion remains gated off
      * until hardware verification ([AnimationCapacity.HIGH_CAPACITY_VERIFIED]).
      */
+    /**
+     * Category 10 W4 (P-W4.2/P-W4.3): resolves the live landmark frame for a material's facial
+     * transfer on character assets (PNG sprite / GLB model). Returns null when transfer is
+     * inactive, the independent camera source is unavailable, or the face has no landmarks
+     * (authored fallback). The frame is computed from the per-face smoothed landmarks owned by
+     * [regionMask] (same smoother as the transfer mask) and recorded in a per-`faceIndex` table
+     * so two faces never share a frame.
+     */
+    private fun resolveCharacterTransferFrame(
+        mat: CompiledMaterial?,
+        faceState: FaceState,
+        effectiveStrength: Float
+    ): FloatArray? {
+        val transfer = mat?.facialTransfer ?: return null
+        if (activeCameraColorTextureId == 0 || effectiveStrength <= 0f) return null
+        val smoothed = regionMask.smoothedLandmarksFor(faceState) ?: faceState.landmarks
+        val frame = FacialTransferFrame.compute(faceState, transfer.source, smoothed) ?: return null
+        return recordCharacterTransferFrame(faceState.faceIndex, frame)
+    }
+
+    private val characterTransferFrameTable =
+        Array(MultiFaceSupport.MAX_SUPPORTED_FACES) { FloatArray(4) }
+    private val characterTransferFrameValid = BooleanArray(MultiFaceSupport.MAX_SUPPORTED_FACES)
+    private var characterTransferMaxFaceIndex = -1
+
+    private fun recordCharacterTransferFrame(faceIndex: Int, frame: FloatArray): FloatArray {
+        val idx = faceIndex.coerceIn(0, MultiFaceSupport.MAX_SUPPORTED_FACES - 1)
+        val slot = characterTransferFrameTable[idx]
+        slot[0] = frame[0]; slot[1] = frame[1]; slot[2] = frame[2]; slot[3] = frame[3]
+        characterTransferFrameValid[idx] = true
+        if (idx > characterTransferMaxFaceIndex) characterTransferMaxFaceIndex = idx
+        return slot
+    }
+
+    /** Category 10 W4 (P-W4.3): face indices that resolved a character transfer frame this frame. */
+    val lastCharacterTransferFaceIndices: List<Int>
+        get() = (0..characterTransferMaxFaceIndex).filter { characterTransferFrameValid[it] }
+
+    /** Category 10 W4 (P-W4.3): last transfer frame resolved for [faceIndex] this frame, or null. */
+    fun lastCharacterTransferFrameFor(faceIndex: Int): FloatArray? {
+        if (faceIndex !in 0 until MultiFaceSupport.MAX_SUPPORTED_FACES) return null
+        if (!characterTransferFrameValid[faceIndex]) return null
+        return characterTransferFrameTable[faceIndex].clone()
+    }
+
     private fun refreshGlbLoaderCapacity() {
         glbLoader.capacity = AnimationCapacity.negotiate(
             faceInstances = MultiFaceSupport.MAX_SUPPORTED_FACES
@@ -273,6 +319,13 @@ class RenderGraph {
      */
     private var activeCameraColorTextureId: Int = 0
     private var activeCameraColorTextureIsExternalOes: Boolean = false
+
+    /**
+     * Category 10 W4 (P-W4.4): the tier config resolved for the current frame, used to resolve
+     * transfer strength/disablement without per-frame allocation. Set once per render from the
+     * published plan/tier config (capability- and `maxFrameMsP95`-aware), before any face draw.
+     */
+    private var activeFrameTierConfig: TierPolicy.EffectiveTierConfig? = null
 
     /** Category 10 W4 (P-W4.0): true when the transfer source would alias the active scene target. */
     var lastFacialTransferSourceRejected: Boolean = false
@@ -802,6 +855,8 @@ class RenderGraph {
         post.clearExecutedPasses()
         regionMask.clearEvaluatedMasks()
         recolor.clearExecutedRecords()
+        characterTransferFrameValid.fill(false)
+        characterTransferMaxFaceIndex = -1
 
         val isFaceTracked = faceState.isVisible && faceState.fadeWeight >= 0.001f
         val anyFaceTracked = isFaceTracked || additionalInstances.any {
@@ -871,6 +926,8 @@ class RenderGraph {
         // snapshot — TAA, OIT, and the node/pass partitioning. Resolving per-decision is precisely
         // what let the governor's AA and OIT overlays go unapplied on the live path (S1-1/S3-1).
         val effectiveTier = resolveFrameTier(effect, governor, tierConfig)
+        // P-W4.4: transfer strength/disablement follows the same published frame snapshot.
+        activeFrameTierConfig = effectiveTier
 
         // R5: TAA is opt-in on the `$scene` target, canonical graph, perspective scene camera and a
         // temporal frame. Stills pass allowTemporalFrame=false and use the MSAA fallback instead.
@@ -2636,6 +2693,14 @@ class RenderGraph {
                 } else {
                     materials.programUnlit
                 }
+                val spriteTransfer = mat?.facialTransfer
+                // P-W4.4: tier policy may reduce strength or disable transfer (authored fallback).
+                val spriteTransferStrength = FacialTransferPolicy.effectiveStrength(
+                    spriteTransfer, mat?.id, activeFrameTierConfig
+                )
+                val spriteTransferFrame = resolveCharacterTransferFrame(
+                    mat, faceState, spriteTransferStrength
+                )
                 sprites.render(
                     node = node,
                     mvpMatrix = nodeMvp,
@@ -2659,7 +2724,10 @@ class RenderGraph {
                     oitPrevDepthTexId = activeOitPrevDepthTexId,
                     oitInvViewportX = activeOitInvW,
                     oitInvViewportY = activeOitInvH,
-                    cameraTextureId = activeCameraColorTextureId
+                    cameraTextureId = activeCameraColorTextureId,
+                    transferFrame = spriteTransferFrame,
+                    transferStrength = if (spriteTransferFrame != null) spriteTransferStrength else 0f,
+                    transferFeather = spriteTransfer?.feather ?: 0.15f
                 )
             }
             "overlay" -> {
@@ -2693,9 +2761,13 @@ class RenderGraph {
                 // feathered landmark mask of the complete declared region. Falls back to the
                 // authored texture when the independent camera source is unavailable.
                 val transfer = mat?.facialTransfer
+                // P-W4.4: tier policy may reduce strength or disable transfer (authored fallback).
+                val effectiveTransferStrength = FacialTransferPolicy.effectiveStrength(
+                    transfer, mat?.id, activeFrameTierConfig
+                )
                 val transferActive = transfer != null &&
                     activeCameraColorTextureId != 0 &&
-                    transfer.strength > 0f
+                    effectiveTransferStrength > 0f
                 var transferMaskId = 0
                 var transferStrength = 0f
                 var transferFeather = 0.15f
@@ -2709,8 +2781,12 @@ class RenderGraph {
                         ?: RegionMaskPass.BUILTIN_MASKS[regionMaskId]
                         ?: RegionMaskPass.MaskExpr.LandmarkLoop(regionMaskId, 0.008f)
                     val maskExpr = RegionMaskPass.MaskExpr.Feather(baseExpr, transfer.feather)
+                    // P-W4.3: per-face mask key so two faces never share a cached mask target;
+                    // the dynamic weight still resolves through the canonical region mask id.
+                    val canonicalTransferMaskKey = "transfer_$regionMaskId"
+                    val transferMaskKey = FacialTransferFrame.maskIdFor(regionMaskId, faceState.faceIndex)
                     val transferRt = regionMask.evaluateMaskToRtPool(
-                        maskId = "transfer_$regionMaskId",
+                        maskId = transferMaskKey,
                         expr = maskExpr,
                         faceState = faceState,
                         viewportWidth = viewportWidth,
@@ -2718,11 +2794,12 @@ class RenderGraph {
                         rtPool = rtPool,
                         propertySlots = effect.propertySlots,
                         scaleFactor = RtPool.RtScale.HALF.factor,
-                        resourceOwner = resourceOwner
+                        resourceOwner = resourceOwner,
+                        weightKeyId = canonicalTransferMaskKey
                     )
                     if (transferRt.texId != 0) {
                         transferMaskId = transferRt.texId
-                        transferStrength = transfer.strength
+                        transferStrength = effectiveTransferStrength
                         transferFeather = transfer.feather
                     }
                 }
@@ -2903,6 +2980,14 @@ class RenderGraph {
                     val emMapTexId = emMapAsset?.let { textures.getOrLoad(it.localPath, tierTexMaxSize) } ?: 0
 
                     val poseState = poseStateFor(effect, faceState.faceIndex, i, glbModel)
+                    val modelTransfer = mat?.facialTransfer
+                    // P-W4.4: tier policy may reduce strength or disable transfer (authored fallback).
+                    val modelTransferStrength = FacialTransferPolicy.effectiveStrength(
+                        modelTransfer, mat?.id, activeFrameTierConfig
+                    )
+                    val modelTransferFrame = resolveCharacterTransferFrame(
+                        mat, faceState, modelTransferStrength
+                    )
                     modelRenderer.render(
                         model = glbModel,
                         node = node,
@@ -2930,7 +3015,10 @@ class RenderGraph {
                         oitInvViewportX = activeOitInvW,
                         oitInvViewportY = activeOitInvH,
                         poseState = poseState,
-                        cameraTextureId = activeCameraColorTextureId
+                        cameraTextureId = activeCameraColorTextureId,
+                        transferFrame = modelTransferFrame,
+                        transferStrength = if (modelTransferFrame != null) modelTransferStrength else 0f,
+                        transferFeather = modelTransfer?.feather ?: 0.15f
                     )
                 }
             }

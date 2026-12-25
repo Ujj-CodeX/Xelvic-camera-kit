@@ -1211,6 +1211,18 @@ class RegionMaskPass {
     }
 
     /**
+     * Category 10 W4 (P-W4.3): returns the per-face smoothed landmarks from the same
+     * [smootherFor] history that evaluates masks, so a character's transfer frame and its
+     * transfer mask agree and two faces never share filter state. Returns `null` when the face
+     * has no landmarks or is not visible.
+     */
+    fun smoothedLandmarksFor(faceState: FaceState): FloatArray? {
+        val raw = faceState.landmarks ?: return null
+        val tsNs = if (faceState.poseTimestampNs > 0L) faceState.poseTimestampNs else faceState.timestampNs
+        return smootherFor(faceState).smooth(raw, tsNs, faceState.isVisible)
+    }
+
+    /**
      * Evaluates any composable [MaskExpr] tree at normalized view coordinate `(normX, normY)` in `[0..1, 0..1]`
      * with zero heap allocations.
      */
@@ -1663,11 +1675,18 @@ class RegionMaskPass {
         rtPool: RtPool,
         propertySlots: PropertySlots? = null,
         scaleFactor: Float = RtPool.RtScale.HALF.factor,
-        resourceOwner: GlResourceOwner? = null
+        resourceOwner: GlResourceOwner? = null,
+        /**
+         * Category 10 W4 (P-W4.3): mask id used to resolve the dynamic weight from
+         * [propertySlots] (`mask:<weightKeyId>.weight`). Defaults to [maskId]; per-face transfer
+         * masks pass the canonical region id so behaviors keep working across faces.
+         */
+        weightKeyId: String = maskId
     ): RtPool.PooledRenderTarget {
         val cleanId = maskId.removePrefix("\$mask:").trim()
         val rtName = "\$mask:$cleanId"
-        val weight = propertySlots?.getDynamicParam("mask:$cleanId.weight", 1.0f) ?: 1.0f
+        val cleanWeightId = weightKeyId.removePrefix("\$mask:").trim()
+        val weight = propertySlots?.getDynamicParam("mask:$cleanWeightId.weight", 1.0f) ?: 1.0f
         val target = rtPool.acquireNamed(
             name = rtName,
             baseWidth = viewportWidth,
