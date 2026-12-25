@@ -1,0 +1,211 @@
+{
+  "schema": "xfilter/3",
+  "id": "sheru_bhai_chai",
+  "name": "Sheru Bhai - Chai Pe Charcha",
+  "version": "1.0.0",
+  "description": "Photorealistic tiger chai-stall selfie with real eye and mouth texture transfer.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "faces": 1,
+    "features": [
+      "node.sprite@1",
+      "material.unlit@1",
+      "blend.alpha@1",
+      "material.facialTransfer@1",
+      "sprite.captureScreen@1"
+    ]
+  },
+  "assets": [
+    {
+      "id": "sheru_chai",
+      "type": "texture",
+      "path": "assets/sheru_chai.png",
+      "sha256": "ebcd2d1a1377458882ff2031cc5987eaf8df72270fe54d78332fa00b03e0eb60",
+      "bytes": 3050712,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    },
+    {
+      "id": "eye_screen_left",
+      "type": "texture",
+      "path": "assets/eye_screen_left.png",
+      "sha256": "49db3d4b4b92e9cc22e6f7272f50fa814a6a07c63ed3b7a62f06e7fbe3775f8e",
+      "bytes": 34180,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    },
+    {
+      "id": "eye_screen_right",
+      "type": "texture",
+      "path": "assets/eye_screen_right.png",
+      "sha256": "b93998a21ec5ff14db02cc47ec9cb1ee0e9c894a423cc9a22ea2ca69e3dfa93b",
+      "bytes": 35645,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    },
+    {
+      "id": "mouth",
+      "type": "texture",
+      "path": "assets/mouth.png",
+      "sha256": "7cba5c4d71522f36c4a4b2a42018f86ffd05fed7cde6cd97d076181953cd1c4d",
+      "bytes": 64613,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    }
+  ],
+  "materials": {
+    "sheru_chai_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "sheru_chai"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false
+    },
+    "eye_screen_left_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "eye_screen_left"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false,
+      "transfer": {
+        "source": "left_eye",
+        "strength": 1.0,
+        "feather": 0.3
+      }
+    },
+    "eye_screen_right_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "eye_screen_right"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false,
+      "transfer": {
+        "source": "right_eye",
+        "strength": 1.0,
+        "feather": 0.3
+      }
+    },
+    "mouth_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "mouth"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false,
+      "transfer": {
+        "source": "mouth",
+        "strength": 1.0,
+        "feather": 0.34
+      }
+    }
+  },
+  "nodes": [
+    {
+      "id": "sheru_chai",
+      "type": "sprite",
+      "asset": "sheru_chai",
+      "material": "sheru_chai_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 0,
+      "captureScreenRect": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 1.0,
+        "height": 1.0,
+        "aspect": 0.562799043062201
+      }
+    },
+    {
+      "id": "eye_screen_left",
+      "type": "sprite",
+      "asset": "eye_screen_left",
+      "material": "eye_screen_left_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 1,
+      "captureScreenRect": {
+        "x": 0.310308182784272,
+        "y": 0.23086124401913877,
+        "width": 0.15727948990435706,
+        "height": 0.05980861244019139,
+        "aspect": 0.562799043062201
+      }
+    },
+    {
+      "id": "eye_screen_right",
+      "type": "sprite",
+      "asset": "eye_screen_right",
+      "material": "eye_screen_right_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 2,
+      "captureScreenRect": {
+        "x": 0.5717321997874601,
+        "y": 0.23086124401913877,
+        "width": 0.15727948990435706,
+        "height": 0.05980861244019139,
+        "aspect": 0.562799043062201
+      }
+    },
+    {
+      "id": "mouth",
+      "type": "sprite",
+      "asset": "mouth",
+      "material": "mouth_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 3,
+      "captureScreenRect": {
+        "x": 0.4155154091392136,
+        "y": 0.38995215311004783,
+        "width": 0.23804463336875664,
+        "height": 0.06698564593301436,
+        "aspect": 0.562799043062201
+      }
+    }
+  ],
+  "tiers": {
+    "A": {
+      "textureMaxSize": 2048,
+      "disableMsaa": true,
+      "disableTaa": true
+    },
+    "B": {
+      "textureMaxSize": 1024,
+      "disableMsaa": true,
+      "disableTaa": true
+    },
+    "C": {
+      "textureMaxSize": 512,
+      "disableMsaa": true,
+      "disableTaa": true
+    }
+  },
+  "compatibility": {
+    "maxFaces": 1
+  },
+  "budgets": {
+    "maxPackageBytes": 8388608,
+    "maxNodes": 4,
+    "maxTextureDim": 2048
+  },
+  "photo": {
+    "clips": "settle"
+  }
+}

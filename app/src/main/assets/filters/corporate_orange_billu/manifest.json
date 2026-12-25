@@ -1,0 +1,513 @@
+{
+  "schema": "xfilter/3",
+  "id": "corporate_orange_billu",
+  "name": "Corporate Orange Billu",
+  "version": "1.0.0",
+  "description": "A fixed corporate orange cat scene with live feathered eye and mouth transfer.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "faces": 1,
+    "features": [
+      "node.sprite@1",
+      "material.unlit@1",
+      "blend.alpha@1",
+      "material.facialTransfer@1",
+      "sprite.captureScreen@1"
+    ]
+  },
+  "assets": [
+    {
+      "id": "corporate_cat",
+      "type": "texture",
+      "path": "assets/corporate_cat.png",
+      "sha256": "a1ec4e832b8f55ad0552342b35e25ba32616a86cf1197fbf69203afdf39a634c",
+      "bytes": 2520029,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    },
+    {
+      "id": "eye_screen_left",
+      "type": "texture",
+      "path": "assets/eye_screen_left.png",
+      "sha256": "e6932b28d3e800f8dd2b1f657424c6fa0c66a9cdddf15ea3c40401401c8cd5b6",
+      "bytes": 36478,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    },
+    {
+      "id": "eye_screen_right",
+      "type": "texture",
+      "path": "assets/eye_screen_right.png",
+      "sha256": "79422401d8edf0707c4ac0d46d21bb64d94c852eb7a649eaafb11e9b226ae0dc",
+      "bytes": 36697,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    },
+    {
+      "id": "mouth",
+      "type": "texture",
+      "path": "assets/mouth.png",
+      "sha256": "f3629bef6bc928e3c8374e4f877c7fb0608ca1621cb8c13235996a033f7b1430",
+      "bytes": 47394,
+      "colorSpace": "sRGB",
+      "mipmaps": true
+    }
+  ],
+  "materials": {
+    "corporate_cat_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "corporate_cat"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false
+    },
+    "eye_screen_left_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "eye_screen_left"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false,
+      "transfer": {
+        "source": "left_eye",
+        "strength": 1.0,
+        "feather": 0.18,
+        "mapping": "contour",
+        "contour": [
+          [
+            0.84,
+            0.48
+          ],
+          [
+            0.755,
+            0.579498
+          ],
+          [
+            0.67,
+            0.663848
+          ],
+          [
+            0.585,
+            0.720209
+          ],
+          [
+            0.5,
+            0.74
+          ],
+          [
+            0.415,
+            0.720209
+          ],
+          [
+            0.33,
+            0.663848
+          ],
+          [
+            0.245,
+            0.579498
+          ],
+          [
+            0.16,
+            0.48
+          ],
+          [
+            0.245,
+            0.384329
+          ],
+          [
+            0.33,
+            0.303223
+          ],
+          [
+            0.415,
+            0.24903
+          ],
+          [
+            0.5,
+            0.23
+          ],
+          [
+            0.585,
+            0.24903
+          ],
+          [
+            0.67,
+            0.303223
+          ],
+          [
+            0.755,
+            0.384329
+          ]
+        ],
+        "colorMatch": 0.35
+      }
+    },
+    "eye_screen_right_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "eye_screen_right"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false,
+      "transfer": {
+        "source": "right_eye",
+        "strength": 1.0,
+        "feather": 0.18,
+        "mapping": "contour",
+        "contour": [
+          [
+            0.84,
+            0.48
+          ],
+          [
+            0.755,
+            0.579498
+          ],
+          [
+            0.67,
+            0.663848
+          ],
+          [
+            0.585,
+            0.720209
+          ],
+          [
+            0.5,
+            0.74
+          ],
+          [
+            0.415,
+            0.720209
+          ],
+          [
+            0.33,
+            0.663848
+          ],
+          [
+            0.245,
+            0.579498
+          ],
+          [
+            0.16,
+            0.48
+          ],
+          [
+            0.245,
+            0.384329
+          ],
+          [
+            0.33,
+            0.303223
+          ],
+          [
+            0.415,
+            0.24903
+          ],
+          [
+            0.5,
+            0.23
+          ],
+          [
+            0.585,
+            0.24903
+          ],
+          [
+            0.67,
+            0.303223
+          ],
+          [
+            0.755,
+            0.384329
+          ]
+        ],
+        "colorMatch": 0.35
+      }
+    },
+    "mouth_mat": {
+      "template": "unlit@1",
+      "params": {
+        "map": "mouth"
+      },
+      "blend": "alpha",
+      "depthTest": false,
+      "depthWrite": false,
+      "cull": false,
+      "transfer": {
+        "source": "mouth",
+        "strength": 1.0,
+        "feather": 0.2,
+        "mapping": "contour",
+        "contour": [
+          [
+            0.84,
+            0.56
+          ],
+          [
+            0.772,
+            0.665066
+          ],
+          [
+            0.704,
+            0.759847
+          ],
+          [
+            0.636,
+            0.835066
+          ],
+          [
+            0.568,
+            0.883359
+          ],
+          [
+            0.5,
+            0.9
+          ],
+          [
+            0.432,
+            0.883359
+          ],
+          [
+            0.364,
+            0.835066
+          ],
+          [
+            0.296,
+            0.759847
+          ],
+          [
+            0.228,
+            0.665066
+          ],
+          [
+            0.16,
+            0.56
+          ],
+          [
+            0.228,
+            0.492016
+          ],
+          [
+            0.296,
+            0.430698
+          ],
+          [
+            0.364,
+            0.38273
+          ],
+          [
+            0.432,
+            0.35946
+          ],
+          [
+            0.5,
+            0.36
+          ],
+          [
+            0.568,
+            0.35946
+          ],
+          [
+            0.636,
+            0.38273
+          ],
+          [
+            0.704,
+            0.430698
+          ],
+          [
+            0.772,
+            0.492016
+          ]
+        ],
+        "inner": [
+          [
+            0.74,
+            0.56
+          ],
+          [
+            0.692,
+            0.631074
+          ],
+          [
+            0.644,
+            0.695191
+          ],
+          [
+            0.596,
+            0.746074
+          ],
+          [
+            0.548,
+            0.778743
+          ],
+          [
+            0.5,
+            0.79
+          ],
+          [
+            0.452,
+            0.778743
+          ],
+          [
+            0.404,
+            0.746074
+          ],
+          [
+            0.356,
+            0.695191
+          ],
+          [
+            0.308,
+            0.631074
+          ],
+          [
+            0.26,
+            0.56
+          ],
+          [
+            0.308,
+            0.519828
+          ],
+          [
+            0.356,
+            0.483588
+          ],
+          [
+            0.404,
+            0.454828
+          ],
+          [
+            0.452,
+            0.436363
+          ],
+          [
+            0.5,
+            0.43
+          ],
+          [
+            0.548,
+            0.436363
+          ],
+          [
+            0.596,
+            0.454828
+          ],
+          [
+            0.644,
+            0.483588
+          ],
+          [
+            0.692,
+            0.519828
+          ]
+        ],
+        "colorMatch": 0.35
+      }
+    }
+  },
+  "nodes": [
+    {
+      "id": "corporate_cat",
+      "type": "sprite",
+      "asset": "corporate_cat",
+      "material": "corporate_cat_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 0,
+      "captureScreenRect": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 1.0,
+        "height": 1.0,
+        "aspect": 0.562799043062201
+      }
+    },
+    {
+      "id": "eye_screen_left",
+      "type": "sprite",
+      "asset": "eye_screen_left",
+      "material": "eye_screen_left_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 1,
+      "captureScreenRect": {
+        "x": 0.310308182784272,
+        "y": 0.23205741626794257,
+        "width": 0.155154091392136,
+        "height": 0.06220095693779904,
+        "aspect": 0.562799043062201
+      }
+    },
+    {
+      "id": "eye_screen_right",
+      "type": "sprite",
+      "asset": "eye_screen_right",
+      "material": "eye_screen_right_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 2,
+      "captureScreenRect": {
+        "x": 0.5504782146652497,
+        "y": 0.23205741626794257,
+        "width": 0.155154091392136,
+        "height": 0.06220095693779904,
+        "aspect": 0.562799043062201
+      }
+    },
+    {
+      "id": "mouth",
+      "type": "sprite",
+      "asset": "mouth",
+      "material": "mouth_mat",
+      "visible": true,
+      "opacity": 1.0,
+      "renderOrder": 3,
+      "captureScreenRect": {
+        "x": 0.42295430393198724,
+        "y": 0.3253588516746411,
+        "width": 0.1891604675876727,
+        "height": 0.0645933014354067,
+        "aspect": 0.562799043062201
+      }
+    }
+  ],
+  "tiers": {
+    "A": {
+      "textureMaxSize": 2048,
+      "disableMsaa": true,
+      "disableTaa": true
+    },
+    "B": {
+      "textureMaxSize": 1024,
+      "disableMsaa": true,
+      "disableTaa": true
+    },
+    "C": {
+      "textureMaxSize": 512,
+      "disableMsaa": true,
+      "disableTaa": true
+    }
+  },
+  "compatibility": {
+    "maxFaces": 1
+  },
+  "budgets": {
+    "maxPackageBytes": 8388608,
+    "maxNodes": 4,
+    "maxTextureDim": 2048
+  },
+  "photo": {
+    "clips": "settle"
+  }
+}

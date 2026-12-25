@@ -80,12 +80,22 @@ class RenderGraph {
     private fun resolveCharacterTransferFrame(
         mat: CompiledMaterial?,
         faceState: FaceState,
-        effectiveStrength: Float
+        effectiveStrength: Float,
+        captureScreen: Boolean = false
     ): FloatArray? {
         val transfer = mat?.facialTransfer ?: return null
         if (activeCameraColorTextureId == 0 || effectiveStrength <= 0f) return null
         val smoothed = regionMask.smoothedLandmarksFor(faceState) ?: faceState.landmarks
-        val frame = FacialTransferFrame.compute(faceState, transfer.source, smoothed) ?: return null
+        // The canvas defines eye locations in selfie order; in a non-mirrored view swap
+        // the anatomical sources so the on-screen eyes retain their natural ordering.
+        val source = if (captureScreen && !FacialTransferFrame.isViewMirroredInX(faceState)) {
+            when (transfer.source) {
+                FacialTransferFrame.LEFT_EYE -> FacialTransferFrame.RIGHT_EYE
+                FacialTransferFrame.RIGHT_EYE -> FacialTransferFrame.LEFT_EYE
+                else -> transfer.source
+            }
+        } else transfer.source
+        val frame = FacialTransferFrame.compute(faceState, source, smoothed) ?: return null
         return recordCharacterTransferFrame(faceState.faceIndex, frame)
     }
 
@@ -93,6 +103,76 @@ class RenderGraph {
         Array(MultiFaceSupport.MAX_SUPPORTED_FACES) { FloatArray(4) }
     private val characterTransferFrameValid = BooleanArray(MultiFaceSupport.MAX_SUPPORTED_FACES)
     private var characterTransferMaxFaceIndex = -1
+
+    /**
+     * Category 10 W4.6: per-face live contour runtime slots for opt-in deformable transfer.
+     * Allocated once; overwritten every frame from that face's smoothed landmarks. Never shared
+     * between faces (no per-face bleed) and no allocation happens in the render loop.
+     */
+    private val contourTransferSlots =
+        Array(MultiFaceSupport.MAX_SUPPORTED_FACES) { FacialTransferContourFrame() }
+    private val contourTransferSlotValid = BooleanArray(MultiFaceSupport.MAX_SUPPORTED_FACES)
+    private var contourTransferMaxFaceIndex = -1
+
+    /**
+     * Category 10 W4.6: computes the live source contour for [faceState] into its per-face slot.
+     * Returns null when transfer is inactive, landmarks are unavailable (authored fallback) or the
+     * source contour is invalid.
+     */
+    private fun resolveContourTransfer(
+        mat: CompiledMaterial?,
+        plan: com.example.engine.scene.FacialTransferContourPlan?,
+        faceState: FaceState,
+        effectiveStrength: Float,
+        captureScreen: Boolean
+    ): FacialTransferContourFrame? {
+        val transfer = mat?.facialTransfer ?: return null
+        if (plan == null || activeCameraColorTextureId == 0 || effectiveStrength <= 0f) return null
+        val smoothed = regionMask.smoothedLandmarksFor(faceState) ?: faceState.landmarks
+        // Same fixed-canvas anatomical swap as the legacy frame path.
+        val source = if (captureScreen && !FacialTransferFrame.isViewMirroredInX(faceState)) {
+            when (transfer.source) {
+                FacialTransferFrame.LEFT_EYE -> FacialTransferFrame.RIGHT_EYE
+                FacialTransferFrame.RIGHT_EYE -> FacialTransferFrame.LEFT_EYE
+                else -> transfer.source
+            }
+        } else transfer.source
+        val idx = faceState.faceIndex.coerceIn(0, MultiFaceSupport.MAX_SUPPORTED_FACES - 1)
+        val slot = contourTransferSlots[idx]
+        if (!FacialTransferContour.computeInto(
+                frame = slot, plan = plan, faceState = faceState, source = source,
+                landmarksOverride = smoothed, captureScreen = captureScreen
+            )
+        ) {
+            slot.valid = false
+            return null
+        }
+        contourTransferSlotValid[idx] = true
+        if (idx > contourTransferMaxFaceIndex) contourTransferMaxFaceIndex = idx
+        return slot
+    }
+
+    /** Category 10 W4.6: face indices that resolved a live contour transfer frame this frame. */
+    val lastContourTransferFaceIndices: List<Int>
+        get() = (0..contourTransferMaxFaceIndex).filter { contourTransferSlotValid[it] }
+
+    /** Category 10 W4.6: live source outer contour (camera UV) for [faceIndex], or null. */
+    fun lastContourTransferSourceFor(faceIndex: Int): FloatArray? {
+        if (faceIndex !in 0 until MultiFaceSupport.MAX_SUPPORTED_FACES) return null
+        if (!contourTransferSlotValid[faceIndex]) return null
+        val slot = contourTransferSlots[faceIndex]
+        if (!slot.valid || slot.outerCount <= 0) return null
+        return slot.sourceOuter.copyOf(slot.outerCount * 2)
+    }
+
+    /** Category 10 W4.6: live source inner contour (camera UV) for [faceIndex], or null. */
+    fun lastContourTransferInnerFor(faceIndex: Int): FloatArray? {
+        if (faceIndex !in 0 until MultiFaceSupport.MAX_SUPPORTED_FACES) return null
+        if (!contourTransferSlotValid[faceIndex]) return null
+        val slot = contourTransferSlots[faceIndex]
+        if (!slot.valid || slot.innerCount <= 0) return null
+        return slot.sourceInner.copyOf(slot.innerCount * 2)
+    }
 
     private fun recordCharacterTransferFrame(faceIndex: Int, frame: FloatArray): FloatArray {
         val idx = faceIndex.coerceIn(0, MultiFaceSupport.MAX_SUPPORTED_FACES - 1)
@@ -161,6 +241,7 @@ class RenderGraph {
     }
     private val viewProjectionMatrix = FloatArray(16)
     private val nodeMvp = FloatArray(16)
+    private val captureScreenTransferScratch = FloatArray(4)
     private val scratchNodeMat = FloatArray(16)
 
     // Last tier texture cap applied to the cache; used to evict superseded sizes when it falls.
@@ -857,6 +938,8 @@ class RenderGraph {
         recolor.clearExecutedRecords()
         characterTransferFrameValid.fill(false)
         characterTransferMaxFaceIndex = -1
+        contourTransferSlotValid.fill(false)
+        contourTransferMaxFaceIndex = -1
 
         val isFaceTracked = faceState.isVisible && faceState.fadeWeight >= 0.001f
         val anyFaceTracked = isFaceTracked || additionalInstances.any {
@@ -867,10 +950,10 @@ class RenderGraph {
         if (!anyFaceTracked) {
             for (i in 0 until nodeLimit) {
                 val n = effect.nodes[i]
-                if (i < evaluator.isNodeVisible.size &&
-                    evaluator.isNodeVisible[i] &&
-                    isNodeOnActiveCameraLayer(n, effect) &&
-                    (n.type == "post" || n.type == "overlay")
+                if (isNodeOnActiveCameraLayer(n, effect) &&
+                    ((n.captureScreenRect != null && n.baseVisible) ||
+                     (i < evaluator.isNodeVisible.size && evaluator.isNodeVisible[i] &&
+                      (n.type == "post" || n.type == "overlay")))
                 ) {
                     hasVisibleGlobalPostOrOverlay = true
                     break
@@ -1073,7 +1156,7 @@ class RenderGraph {
         var overlayCount = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
-            if (!evaluator.isNodeVisible[i]) continue
+            if (node.captureScreenRect == null && !evaluator.isNodeVisible[i]) continue
             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
             if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
@@ -1091,7 +1174,7 @@ class RenderGraph {
                     overlayIndices[overlayCount++] = i
                 }
                 else -> {
-                    if (isFaceTracked) {
+                    if (isFaceTracked || node.captureScreenRect != null) {
                         val mat = ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
                         when {
                             mat?.blend == "opaque" -> opaqueIndices[opaqueCount++] = i
@@ -2360,6 +2443,7 @@ class RenderGraph {
         var maskCount = 0
         for (i in 0 until bound) {
             val node = nodes[i]
+            if (node.captureScreenRect != null) continue // capture canvas is global, not per face
             if (!isStageRenderableNode(node.type)) continue
             if (!instance.evaluator.isNodeVisible[i]) continue
             if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
@@ -2651,10 +2735,16 @@ class RenderGraph {
     ) {
         val node = effect.nodes[i]
         val worldOffset = i * 16
-        Matrix.multiplyMM(nodeMvp, 0, viewProjectionMatrix, 0, evaluator.worldMatrices, worldOffset)
+        val screenRect = node.captureScreenRect
+        if (screenRect != null) {
+            screenRect.writeMvp(nodeMvp, viewportWidth, viewportHeight)
+        } else {
+            Matrix.multiplyMM(nodeMvp, 0, viewProjectionMatrix, 0, evaluator.worldMatrices, worldOffset)
+        }
         val mat = ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
         val matOpacity = resolveMaterialOpacity(mat, effect)
-        val opacity = (effect.propertySlots.opacity[i] * effect.propertySlots.visible[i] * matOpacity).coerceIn(0f, 1f)
+        val opacity = (if (screenRect != null) node.baseOpacity * matOpacity
+            else effect.propertySlots.opacity[i] * effect.propertySlots.visible[i] * matOpacity).coerceIn(0f, 1f)
 
         val oitActive = activeOitPass in 0 until OitPolicy.MAX_LAYERS
         val renderTimeSec = lastFrameContext.renderTimeSec
@@ -2672,6 +2762,7 @@ class RenderGraph {
                 val assetId = node.spriteAssetId ?: mat?.mapAssetId
                 val asset = assetId?.let { effect.assets[it] }
                 val texId = asset?.let { textures.getOrLoad(it.localPath, tierTexMaxSize) } ?: 0
+                if (screenRect != null && texId == 0) return
                 val texEntry = asset?.let {
                     textures.getEntry(it.localPath, tierTexMaxSize) ?: textures.getEntryForPath(it.localPath)
                 }
@@ -2698,16 +2789,39 @@ class RenderGraph {
                 val spriteTransferStrength = FacialTransferPolicy.effectiveStrength(
                     spriteTransfer, mat?.id, activeFrameTierConfig
                 )
-                val spriteTransferFrame = resolveCharacterTransferFrame(
-                    mat, faceState, spriteTransferStrength
-                )
+                val spriteContourPlan = spriteTransfer?.contourPlan
+                val screenTrackingOk = screenRect == null ||
+                    (faceState.isVisible && faceState.fadeWeight >= 0.001f)
+                var rawTransferFrame: FloatArray? = null
+                var spriteContourFrame: FacialTransferContourFrame? = null
+                if (screenTrackingOk && spriteTransferStrength > 0f) {
+                    if (spriteContourPlan != null) {
+                        // W4.6 opt-in contour mode: deformable geometry, no bounding-box frame.
+                        spriteContourFrame = resolveContourTransfer(
+                            mat, spriteContourPlan, faceState, spriteTransferStrength, screenRect != null
+                        )
+                    } else {
+                        rawTransferFrame = resolveCharacterTransferFrame(
+                            mat, faceState, spriteTransferStrength, screenRect != null
+                        )
+                    }
+                }
+                // A fixed canvas has no mirrored head transform. Preserve camera-copy orientation.
+                val spriteTransferFrame = if (screenRect != null && rawTransferFrame != null) {
+                    rawTransferFrame.copyInto(captureScreenTransferScratch)
+                    captureScreenTransferScratch[2] = kotlin.math.abs(captureScreenTransferScratch[2])
+                    captureScreenTransferScratch
+                } else rawTransferFrame
+                // Authored crop is already part of the canvas: omit it when tracking is unavailable.
+                if (screenRect != null && spriteTransfer != null &&
+                    spriteTransferFrame == null && spriteContourFrame == null) return
                 sprites.render(
                     node = node,
                     mvpMatrix = nodeMvp,
                     textureId = texId,
                     opacity = opacity,
                     program = unlitProgram,
-                    frontFacing = faceState.isFrontCamera,
+                    frontFacing = faceState.isFrontCamera && screenRect == null,
                     renderTimeSec = renderTimeSec,
                     colorTint = mat?.color,
                     explicitFrameIndex = explicitFrameIndex,
@@ -2726,8 +2840,11 @@ class RenderGraph {
                     oitInvViewportY = activeOitInvH,
                     cameraTextureId = activeCameraColorTextureId,
                     transferFrame = spriteTransferFrame,
-                    transferStrength = if (spriteTransferFrame != null) spriteTransferStrength else 0f,
-                    transferFeather = spriteTransfer?.feather ?: 0.15f
+                    transferStrength = if (spriteTransferFrame != null || spriteContourFrame != null)
+                        spriteTransferStrength * (if (screenRect != null) faceState.fadeWeight.coerceIn(0f, 1f) else 1f)
+                        else 0f,
+                    transferFeather = spriteTransfer?.feather ?: 0.15f,
+                    transferContour = spriteContourFrame
                 )
             }
             "overlay" -> {
@@ -2985,9 +3102,13 @@ class RenderGraph {
                     val modelTransferStrength = FacialTransferPolicy.effectiveStrength(
                         modelTransfer, mat?.id, activeFrameTierConfig
                     )
-                    val modelTransferFrame = resolveCharacterTransferFrame(
-                        mat, faceState, modelTransferStrength
-                    )
+                    val modelContourPlan = modelTransfer?.contourPlan
+                    val modelContourFrame = if (modelContourPlan != null) {
+                        resolveContourTransfer(mat, modelContourPlan, faceState, modelTransferStrength, false)
+                    } else null
+                    val modelTransferFrame = if (modelContourPlan == null) {
+                        resolveCharacterTransferFrame(mat, faceState, modelTransferStrength)
+                    } else null
                     modelRenderer.render(
                         model = glbModel,
                         node = node,
@@ -3017,8 +3138,9 @@ class RenderGraph {
                         poseState = poseState,
                         cameraTextureId = activeCameraColorTextureId,
                         transferFrame = modelTransferFrame,
-                        transferStrength = if (modelTransferFrame != null) modelTransferStrength else 0f,
-                        transferFeather = modelTransfer?.feather ?: 0.15f
+                        transferStrength = if (modelTransferFrame != null || modelContourFrame != null) modelTransferStrength else 0f,
+                        transferFeather = modelTransfer?.feather ?: 0.15f,
+                        transferContour = modelContourFrame
                     )
                 }
             }

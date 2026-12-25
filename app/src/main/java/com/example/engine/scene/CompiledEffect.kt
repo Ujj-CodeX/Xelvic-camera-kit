@@ -199,7 +199,8 @@ data class CompiledNode(
      * BUG-04: opt-in rigid-attachment damping. `null` means no damping (the historical behaviour);
      * only a root `model`/`sprite` node that declares an `attachment` block compiles one.
      */
-    val attachment: RigidAttachment? = null
+    val attachment: RigidAttachment? = null,
+    val captureScreenRect: CaptureScreenRect? = null
 ) {
     companion object {
         const val ROTATION_FOLLOW_FULL = "full"
@@ -342,6 +343,39 @@ data class CompiledNode(
  * Category 10 W4 (P-W4.0): selective facial texture transfer configuration on a material.
  * [source] selects the complete region: `left_eye`, `right_eye` or `mouth`.
  */
+/**
+ * Category 10 W4.6: opt-in deformable 2D contour geometry for a transfer material.
+ *
+ * [outer] / [inner] are closed destination polygons in the target's authored local UV (top-left
+ * origin, `[u, v]` pairs) matching the landmark-loop ordering of the declared `source`
+ * (`left_eye`/`right_eye`: 16 points; `mouth`: 20 outer + optional 20 inner aperture points).
+ * [centerU]/[centerV] and [innerCenterU]/[innerCenterV] are the authored polygon centroids;
+ * [scale] is the characteristic half-extent used to normalize contour-distance feathering.
+ * Every field is immutable and compiled once; per-frame source contours live in the runtime frame.
+ */
+data class FacialTransferContourPlan(
+    val outer: FloatArray,
+    val inner: FloatArray?,
+    val centerU: Float,
+    val centerV: Float,
+    val innerCenterU: Float,
+    val innerCenterV: Float,
+    val scale: Float,
+    val colorMatch: Float
+) {
+    val outerCount: Int get() = outer.size / 2
+    val innerCount: Int get() = (inner?.size ?: 0) / 2
+}
+
+/**
+ * Category 10 W4 (P-W4.0): selective facial texture transfer configuration on a material.
+ * [source] selects the complete region: `left_eye`, `right_eye` or `mouth`.
+ *
+ * Category 10 W4.6: [mapping] is opt-in — `"frame"` (default) preserves the legacy W4.0–W4.5
+ * bounding-box + elliptical transfer byte-for-byte; `"contour"` uses the compiled [contourPlan]
+ * with landmark-driven deformable geometry, contour-distance feathering and boundary colour
+ * matching.
+ */
 data class FacialTransfer(
     val source: String, // "left_eye" | "right_eye" | "mouth"
     val strength: Float = 1f,
@@ -351,7 +385,11 @@ data class FacialTransfer(
      * compile time (e.g. `mat:<materialId>.transferStrength`), so the render loop resolves tier
      * strength without building strings or allocating per frame.
      */
-    val tierStrengthKeys: List<String> = emptyList()
+    val tierStrengthKeys: List<String> = emptyList(),
+    /** Category 10 W4.6: `"frame"` (legacy default) or `"contour"` (opt-in deformable mapping). */
+    val mapping: String = "frame",
+    /** Category 10 W4.6: compiled destination contour geometry; non-null only for `"contour"`. */
+    val contourPlan: FacialTransferContourPlan? = null
 ) {
     companion object {
         val ALLOWED_SOURCES: Set<String> = setOf("left_eye", "right_eye", "mouth")
@@ -366,6 +404,14 @@ data class FacialTransfer(
 
         /** Global tier `paramOverrides` key lowering/raising every transfer material's strength. */
         const val GLOBAL_STRENGTH_KEY = "facialTransfer.strength"
+
+        /** Category 10 W4.6: supported `transfer.mapping` values. */
+        const val MAPPING_FRAME = "frame"
+        const val MAPPING_CONTOUR = "contour"
+        /** Category 10 W4.6: maximum destination contour points (mouth outer/inner = 20). */
+        const val MAX_CONTOUR_POINTS = 20
+        /** Category 10 W4.6: default subtle boundary colour match factor. */
+        const val DEFAULT_COLOR_MATCH = 0.35f
 
         /** Material-specific tier `paramOverrides` keys, in precedence order. */
         fun strengthKeysFor(materialId: String): List<String> = listOf(

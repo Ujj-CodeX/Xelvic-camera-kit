@@ -970,6 +970,51 @@ def validate_asset_signature(filepath):
             return False, f"ASTC '{os.path.basename(filepath)}': {err}"
     return True, ""
 
+def capture_screen_error(manifest):
+    """Mirror the static capture-canvas contract; old manifests are untouched."""
+    import math
+    nodes = manifest.get("nodes") or []
+    if not any(isinstance(n, dict) and "captureScreenRect" in n for n in nodes):
+        return None
+    req = manifest.get("requires") or {}
+    if "sprite.captureScreen@1" not in (req.get("features") or []):
+        return "captureScreenRect requires sprite.captureScreen@1"
+    if req.get("faces", 1) != 1 or (manifest.get("compatibility") or {}).get("maxFaces", 1) != 1:
+        return "captureScreenRect requires one face"
+    if manifest.get("passes") or "renderGraph" in manifest or manifest.get("behaviors"):
+        return "captureScreenRect requires a static canonical graph"
+    aspect = None
+    orders = set()
+    for i, n in enumerate(nodes):
+        r = n.get("captureScreenRect")
+        if not isinstance(r, dict):
+            return "Capture canvas cannot mix anchored nodes"
+        vals = [r.get(k) for k in ("x", "y", "width", "height", "aspect")]
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in vals):
+            return "Invalid captureScreenRect"
+        x, y, w, h, a = vals
+        if not (x >= 0 and y >= 0 and w > 0 and h > 0 and x+w <= 1.000001 and y+h <= 1.000001 and 0.1 <= a <= 10):
+            return "Invalid captureScreenRect"
+        if aspect is not None and aspect != a:
+            return "Capture sprites require one canvas aspect"
+        aspect = a
+        order = n.get("renderOrder", i)
+        if order in orders:
+            return "Capture sprites need unique renderOrder"
+        orders.add(order)
+        if n.get("type") != "sprite" or n.get("anchor") or n.get("parent"):
+            return "captureScreenRect requires root sprite nodes"
+        for key in ("transform", "size", "stretch", "stretchMode", "flip", "flipH",
+                    "flipV", "flipHorizontal", "flipVertical", "flipbook", "particles",
+                    "attachment", "alignToCamera", "pivotPreset"):
+            if key in n:
+                return "captureScreenRect cannot combine with " + key
+        m = (manifest.get("materials") or {}).get(n.get("material"))
+        if not isinstance(m, dict) or m.get("template") != "unlit@1" or m.get("blend") != "alpha" or m.get("depthTest", True) or m.get("depthWrite", True):
+            return "captureScreenRect requires unlit alpha material with depth disabled"
+    return None
+
+
 def validate_package(package_dir):
     if not os.path.isdir(package_dir):
         print(f"Error: {package_dir} is not a valid directory")
@@ -999,6 +1044,11 @@ def validate_package(package_dir):
         if "id" not in manifest or "name" not in manifest:
             print("Error: manifest.json missing required 'id' or 'name'")
             return 1
+
+    capture_error = capture_screen_error(manifest)
+    if capture_error:
+        print("Error: " + capture_error)
+        return 1
 
     # Validate assets
     assets = manifest.get("assets", [])

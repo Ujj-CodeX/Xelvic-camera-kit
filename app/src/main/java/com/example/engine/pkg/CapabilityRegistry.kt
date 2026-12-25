@@ -17,6 +17,7 @@ object CapabilityRegistry {
         "runtime@3",
         "node.group@1",
         "node.sprite@1",
+        "sprite.captureScreen@1",
         "node.model@1",
         "node.faceMesh@1",
         // Phase 4: implemented Face Mesh geometry controls. Skull/Ear geometry and UV1 are NOT

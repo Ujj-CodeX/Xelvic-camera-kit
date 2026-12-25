@@ -12,6 +12,106 @@ class MaterialRegistry {
     companion object {
         private const val TAG = "MaterialRegistry"
 
+        /**
+         * Category 10 W4.6: opt-in contour-driven deformable 2D transfer geometry shared by the
+         * unlit, lambert and PBR fragment shaders. Destination contour triangles are mapped to
+         * live source landmark contour triangles (piecewise-linear warp); the mask follows the
+         * destination contour distance instead of an ellipse, with subtle boundary colour
+         * matching against the authored colour. Compiled uniform arrays are static per draw.
+         */
+        internal const val TRANSFER_CONTOUR_GLSL = """
+            uniform int uTransferMode;
+            uniform int uTransferContourCount;
+            uniform int uTransferInnerCount;
+            uniform vec2 uTransferDestContour[20];
+            uniform vec2 uTransferSrcContour[20];
+            uniform vec2 uTransferDestInner[20];
+            uniform vec2 uTransferSrcInner[20];
+            uniform vec2 uTransferDestCenter;
+            uniform vec2 uTransferSrcCenter;
+            uniform vec2 uTransferDestInnerCenter;
+            uniform vec2 uTransferSrcInnerCenter;
+            uniform float uTransferDestScale;
+            uniform float uTransferColorMatch;
+            float transferCross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
+            bool transferBary(vec2 p, vec2 a, vec2 b, vec2 c, out vec3 w) {
+                float area = transferCross2(b - a, c - a);
+                if (abs(area) < 1e-8) { w = vec3(0.0); return false; }
+                float wb = transferCross2(p - a, c - a) / area;
+                float wc = transferCross2(b - a, p - a) / area;
+                float wa = 1.0 - wb - wc;
+                w = vec3(wa, wb, wc);
+                return wa >= -0.0002 && wb >= -0.0002 && wc >= -0.0002;
+            }
+            float transferSegDist(vec2 p, vec2 a, vec2 b) {
+                vec2 ab = b - a;
+                float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-9), 0.0, 1.0);
+                return length(p - (a + ab * t));
+            }
+            bool transferContourSample(vec2 p, out vec2 srcUV, out float edgeDist) {
+                srcUV = vec2(0.0);
+                edgeDist = 0.0;
+                int n = uTransferContourCount;
+                if (n <= 0) return false;
+                bool inside = false;
+                if (uTransferInnerCount > 0) {
+                    int m = uTransferInnerCount;
+                    for (int i = 0; i < 20; i++) {
+                        if (i >= m) break;
+                        int j = i + 1;
+                        if (j >= m) j = 0;
+                        vec3 w;
+                        if (transferBary(p, uTransferDestInnerCenter, uTransferDestInner[i], uTransferDestInner[j], w)) {
+                            srcUV = w.x * uTransferSrcInnerCenter + w.y * uTransferSrcInner[i] + w.z * uTransferSrcInner[j];
+                            inside = true;
+                            break;
+                        }
+                    }
+                    if (!inside) {
+                        for (int i = 0; i < 20; i++) {
+                            if (i >= n) break;
+                            int j = i + 1;
+                            if (j >= n) j = 0;
+                            vec3 w;
+                            if (transferBary(p, uTransferDestContour[i], uTransferDestContour[j], uTransferDestInner[j], w)) {
+                                srcUV = w.x * uTransferSrcContour[i] + w.y * uTransferSrcContour[j] + w.z * uTransferSrcInner[j];
+                                inside = true;
+                                break;
+                            }
+                            if (transferBary(p, uTransferDestContour[i], uTransferDestInner[j], uTransferDestInner[i], w)) {
+                                srcUV = w.x * uTransferSrcContour[i] + w.y * uTransferSrcInner[j] + w.z * uTransferSrcInner[i];
+                                inside = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!inside) {
+                    for (int i = 0; i < 20; i++) {
+                        if (i >= n) break;
+                        int j = i + 1;
+                        if (j >= n) j = 0;
+                        vec3 w;
+                        if (transferBary(p, uTransferDestCenter, uTransferDestContour[i], uTransferDestContour[j], w)) {
+                            srcUV = w.x * uTransferSrcCenter + w.y * uTransferSrcContour[i] + w.z * uTransferSrcContour[j];
+                            inside = true;
+                            break;
+                        }
+                    }
+                }
+                if (!inside) return false;
+                float md = 1.0e9;
+                for (int i = 0; i < 20; i++) {
+                    if (i >= n) break;
+                    int j = i + 1;
+                    if (j >= n) j = 0;
+                    md = min(md, transferSegDist(p, uTransferDestContour[i], uTransferDestContour[j]));
+                }
+                edgeDist = md;
+                return true;
+            }
+        """
+
         // Unlit Shaders (with optional uUvRect flipbook window: (u0, v0, uScale, vScale))
         internal const val VS_UNLIT = """#version 300 es
             layout(location = 0) in vec3 aPosition;
@@ -41,23 +141,35 @@ class MaterialRegistry {
             uniform float uTransferStrength;
             uniform float uTransferFeather;
             uniform vec4 uTransferFrame;
+            """ + TRANSFER_CONTOUR_GLSL + """
             out vec4 fragColor;
             void main() {
                 vec4 tex = (uHasTexture == 1) ? texture(uTexture, vTexCoord) : vec4(1.0);
                 // Premultiplied alpha
                 vec4 col = tex * uColor;
                 vec3 outRgb = col.rgb * col.a;
-                // Category 10 W4 (P-W4.2): landmark-driven transfer over the authored region
-                // (destination local UV is the sprite's own quad UV; source UV comes from the
-                // live landmark frame).
+                // Category 10 W4 (P-W4.2/P-W4.6): landmark-driven transfer over the authored region.
                 if (uHasTransfer == 1 && uHasCameraTexture == 1 && uTransferStrength > 0.0001) {
-                    vec2 d = (vLocalUv - 0.5) * 2.0;
-                    float r = length(d);
-                    float f = clamp(uTransferFeather, 0.0, 0.95);
-                    float m = (1.0 - smoothstep(1.0 - f, 1.0, r)) * clamp(uTransferStrength, 0.0, 1.0);
-                    vec2 srcUV = clamp(uTransferFrame.xy + d * uTransferFrame.zw, 0.0, 1.0);
-                    vec3 cam = texture(uCameraTexture, srcUV).rgb;
-                    outRgb = mix(outRgb, cam * col.a, m);
+                    if (uTransferMode == 1) {
+                        vec2 cSrc;
+                        float cDist;
+                        if (transferContourSample(vLocalUv, cSrc, cDist)) {
+                            float cw = max(0.0005, clamp(uTransferFeather, 0.0, 1.0) * max(uTransferDestScale, 0.0005));
+                            float cm = smoothstep(0.0, cw, cDist) * clamp(uTransferStrength, 0.0, 1.0);
+                            vec3 cam = texture(uCameraTexture, clamp(cSrc, 0.0, 1.0)).rgb;
+                            float edgeF = 1.0 - smoothstep(0.0, cw, cDist);
+                            cam = mix(cam, clamp(col.rgb, 0.0, 1.0), clamp(uTransferColorMatch, 0.0, 1.0) * edgeF);
+                            outRgb = mix(outRgb, cam * col.a, cm);
+                        }
+                    } else {
+                        vec2 d = (vLocalUv - 0.5) * 2.0;
+                        float r = length(d);
+                        float f = clamp(uTransferFeather, 0.0, 0.95);
+                        float m = (1.0 - smoothstep(1.0 - f, 1.0, r)) * clamp(uTransferStrength, 0.0, 1.0);
+                        vec2 srcUV = clamp(uTransferFrame.xy + d * uTransferFrame.zw, 0.0, 1.0);
+                        vec3 cam = texture(uCameraTexture, srcUV).rgb;
+                        outRgb = mix(outRgb, cam * col.a, m);
+                    }
                 }
                 fragColor = vec4(outRgb, col.a);
             }
@@ -120,6 +232,7 @@ class MaterialRegistry {
             uniform float uTransferStrength;
             uniform float uTransferFeather;
             uniform vec4 uTransferFrame;
+            """ + TRANSFER_CONTOUR_GLSL + """
             out vec4 fragColor;
             void main() {
                 vec4 tex = (uHasTexture == 1) ? texture(uTexture, vTexCoord) : vec4(1.0);
@@ -167,15 +280,28 @@ class MaterialRegistry {
                 float specPeak = max(specAndRim.r, max(specAndRim.g, specAndRim.b));
                 float outAlpha = clamp(baseA + specPeak * (1.0 - baseA) * 0.85, 0.0, 1.0);
                 vec3 premulRgb = clamp(col.rgb * lighting * baseA + specAndRim * mix(baseA, 1.0, 0.85), 0.0, 1.0);
-                // Category 10 W4 (P-W4.2): landmark-driven transfer over the authored region.
+                // Category 10 W4 (P-W4.2/P-W4.6): landmark-driven transfer over the authored region.
                 if (uHasTransfer == 1 && uHasCameraTexture == 1 && uTransferStrength > 0.0001) {
-                    vec2 d = (vTexCoord - 0.5) * 2.0;
-                    float r = length(d);
-                    float f = clamp(uTransferFeather, 0.0, 0.95);
-                    float m = (1.0 - smoothstep(1.0 - f, 1.0, r)) * clamp(uTransferStrength, 0.0, 1.0);
-                    vec2 srcUV = clamp(uTransferFrame.xy + d * uTransferFrame.zw, 0.0, 1.0);
-                    vec3 cam = texture(uCameraTexture, srcUV).rgb;
-                    premulRgb = mix(premulRgb, cam * baseA, m);
+                    if (uTransferMode == 1) {
+                        vec2 cSrc;
+                        float cDist;
+                        if (transferContourSample(vTexCoord, cSrc, cDist)) {
+                            float cw = max(0.0005, clamp(uTransferFeather, 0.0, 1.0) * max(uTransferDestScale, 0.0005));
+                            float cm = smoothstep(0.0, cw, cDist) * clamp(uTransferStrength, 0.0, 1.0);
+                            vec3 cam = texture(uCameraTexture, clamp(cSrc, 0.0, 1.0)).rgb;
+                            float edgeF = 1.0 - smoothstep(0.0, cw, cDist);
+                            cam = mix(cam, clamp(col.rgb, 0.0, 1.0), clamp(uTransferColorMatch, 0.0, 1.0) * edgeF);
+                            premulRgb = mix(premulRgb, cam * baseA, cm);
+                        }
+                    } else {
+                        vec2 d = (vTexCoord - 0.5) * 2.0;
+                        float r = length(d);
+                        float f = clamp(uTransferFeather, 0.0, 0.95);
+                        float m = (1.0 - smoothstep(1.0 - f, 1.0, r)) * clamp(uTransferStrength, 0.0, 1.0);
+                        vec2 srcUV = clamp(uTransferFrame.xy + d * uTransferFrame.zw, 0.0, 1.0);
+                        vec3 cam = texture(uCameraTexture, srcUV).rgb;
+                        premulRgb = mix(premulRgb, cam * baseA, m);
+                    }
                 }
                 fragColor = vec4(premulRgb, outAlpha);
             }
@@ -251,6 +377,7 @@ class MaterialRegistry {
             uniform float uTransferStrength;
             uniform float uTransferFeather;
             uniform vec4 uTransferFrame;
+            """ + TRANSFER_CONTOUR_GLSL + """
             out vec4 fragColor;
 
             const float PI = 3.14159265359;
@@ -410,16 +537,28 @@ class MaterialRegistry {
                 // ACES filmic tone-mapping curve in linear space followed by sRGB gamma encoding
                 vec3 mapped = (linearColor * (2.51 * linearColor + 0.03)) / (linearColor * (2.43 * linearColor + 0.59) + 0.14);
                 vec3 srgbOut = pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
-                // Category 10 W4 (P-W4.2): landmark-driven transfer over the authored region.
+                // Category 10 W4 (P-W4.2/P-W4.6): landmark-driven transfer over the authored region.
                 float tfM = 0.0;
                 vec3 tfRgb = vec3(0.0);
                 if (uHasTransfer == 1 && uHasCameraTexture == 1 && uTransferStrength > 0.0001) {
-                    vec2 td = (vTexCoord - 0.5) * 2.0;
-                    float tr = length(td);
-                    float tf = clamp(uTransferFeather, 0.0, 0.95);
-                    tfM = (1.0 - smoothstep(1.0 - tf, 1.0, tr)) * clamp(uTransferStrength, 0.0, 1.0);
-                    vec2 tSrc = clamp(uTransferFrame.xy + td * uTransferFrame.zw, 0.0, 1.0);
-                    tfRgb = texture(uCameraTexture, tSrc).rgb;
+                    if (uTransferMode == 1) {
+                        vec2 cSrc;
+                        float cDist;
+                        if (transferContourSample(vTexCoord, cSrc, cDist)) {
+                            float cw = max(0.0005, clamp(uTransferFeather, 0.0, 1.0) * max(uTransferDestScale, 0.0005));
+                            tfM = smoothstep(0.0, cw, cDist) * clamp(uTransferStrength, 0.0, 1.0);
+                            float edgeF = 1.0 - smoothstep(0.0, cw, cDist);
+                            tfRgb = texture(uCameraTexture, clamp(cSrc, 0.0, 1.0)).rgb;
+                            tfRgb = mix(tfRgb, clamp(srgbOut, 0.0, 1.0), clamp(uTransferColorMatch, 0.0, 1.0) * edgeF);
+                        }
+                    } else {
+                        vec2 td = (vTexCoord - 0.5) * 2.0;
+                        float tr = length(td);
+                        float tf = clamp(uTransferFeather, 0.0, 0.95);
+                        tfM = (1.0 - smoothstep(1.0 - tf, 1.0, tr)) * clamp(uTransferStrength, 0.0, 1.0);
+                        vec2 tSrc = clamp(uTransferFrame.xy + td * uTransferFrame.zw, 0.0, 1.0);
+                        tfRgb = texture(uCameraTexture, tSrc).rgb;
+                    }
                 }
                 if (baseA < 0.999) {
                     vec3 specOnlyLin = ambientSpecIbl + LoSpec;

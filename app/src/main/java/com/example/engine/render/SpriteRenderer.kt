@@ -852,7 +852,9 @@ class SpriteRenderer {
         // Category 10 W4 (P-W4.2): live landmark frame [centerU, centerV, halfU, halfV].
         transferFrame: FloatArray? = null,
         transferStrength: Float = 0f,
-        transferFeather: Float = 0.15f
+        transferFeather: Float = 0.15f,
+        // Category 10 W4.6: opt-in live landmark-driven deformable contour geometry.
+        transferContour: FacialTransferContourFrame? = null
     ) {
         lastCameraTextureId = cameraTextureId
         lastTransferActive = false
@@ -894,7 +896,9 @@ class SpriteRenderer {
         lastColorUniformScratch[2] = tintB
         lastColorUniformScratch[3] = baseOpacity
 
-        val transferActive = transferFrame != null && cameraTextureId != 0 && transferStrength > 0f
+        val contourActive = transferContour != null && transferContour.valid && transferContour.plan != null
+        val transferActive = (transferFrame != null || contourActive) &&
+            cameraTextureId != 0 && transferStrength > 0f
         if (transferActive) lastTransferActive = true
         if (vao == 0) return
 
@@ -920,8 +924,10 @@ class SpriteRenderer {
         if (uTransferStrengthLoc >= 0) GLES30.glUniform1f(uTransferStrengthLoc, transferStrength.coerceIn(0f, 1f))
         if (uTransferFeatherLoc >= 0) GLES30.glUniform1f(uTransferFeatherLoc, transferFeather.coerceIn(0f, 1f))
         if (uHasCamLoc >= 0) GLES30.glUniform1i(uHasCamLoc, if (cameraTextureId != 0) 1 else 0)
-        if (transferActive && transferFrame != null) {
-            if (uTransferFrameLoc >= 0) {
+        // W4.6: upload contour mode/flags for every draw so a reused program cannot leak mode 1.
+        FacialTransferContourBinder.bind(program, if (transferActive) transferContour else null)
+        if (transferActive) {
+            if (transferFrame != null && uTransferFrameLoc >= 0) {
                 GLES30.glUniform4f(uTransferFrameLoc, transferFrame[0], transferFrame[1], transferFrame[2], transferFrame[3])
             }
             GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
@@ -994,7 +1000,7 @@ class SpriteRenderer {
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, 6, GLES30.GL_UNSIGNED_SHORT, 0)
         }
         GLES30.glBindVertexArray(0)
-        if (transferActive && transferFrame != null) {
+        if (transferActive) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         }

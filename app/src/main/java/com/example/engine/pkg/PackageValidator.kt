@@ -353,8 +353,57 @@ object PackageValidator {
                             "Material '$mKey' transfer.feather must be a finite number in 0..1"
                         )
                     }
+                    // Category 10 W4.6: opt-in deformable contour mapping (additive, fail-closed).
+                    val mappingRaw = if (tObj.has("mapping")) tObj.opt("mapping") else "frame"
+                    val mappingStr = (mappingRaw as? String)?.trim()?.lowercase()
+                    if (mappingStr != "frame" && mappingStr != "contour") {
+                        return ValidationResult.fail(
+                            "Material '$mKey' transfer.mapping must be 'frame' or 'contour'"
+                        )
+                    }
+                    val hasContourFields = tObj.has("contour") || tObj.has("inner") || tObj.has("colorMatch")
+                    if (mappingStr == "frame" && hasContourFields) {
+                        return ValidationResult.fail(
+                            "Material '$mKey' transfer.contour/inner/colorMatch require transfer.mapping 'contour'"
+                        )
+                    }
+                    if (mappingStr == "contour") {
+                        val expectedOuter = if (source == "mouth") 20 else 16
+                        val contourErr = validateTransferContourField(tObj, "contour", expectedOuter)
+                        if (contourErr != null) {
+                            return ValidationResult.fail("Material '$mKey' transfer.$contourErr")
+                        }
+                        if (tObj.has("inner")) {
+                            if (source != "mouth") {
+                                return ValidationResult.fail(
+                                    "Material '$mKey' transfer.inner is only supported for source 'mouth'"
+                                )
+                            }
+                            val innerErr = validateTransferContourField(tObj, "inner", 20)
+                            if (innerErr != null) {
+                                return ValidationResult.fail("Material '$mKey' transfer.$innerErr")
+                            }
+                        }
+                        if (tObj.has("colorMatch")) {
+                            if (tObj.opt("colorMatch") !is Number) {
+                                return ValidationResult.fail(
+                                    "Material '$mKey' transfer.colorMatch must be a number in 0..1"
+                                )
+                            }
+                            val cm = tObj.optDouble("colorMatch", 0.35)
+                            if (!cm.isFinite() || cm < 0.0 || cm > 1.0) {
+                                return ValidationResult.fail(
+                                    "Material '$mKey' transfer.colorMatch must be a finite number in 0..1"
+                                )
+                            }
+                        }
+                    }
                 }
             }
+        }
+
+        com.example.engine.scene.CaptureScreenRect.validationError(manifestJson)?.let {
+            return ValidationResult.fail(it)
         }
 
         // Validate nodes
@@ -890,6 +939,31 @@ object PackageValidator {
             }
         }
         return stageNodes * faces + screenNodes
+    }
+
+    /**
+     * Category 10 W4.6: validates `transfer.contour` / `transfer.inner` as an exact-length array
+     * of finite `[u, v]` points in 0..1. Returns an error string without the `transfer.` prefix,
+     * or null when valid.
+     */
+    private fun validateTransferContourField(tObj: JSONObject, key: String, expected: Int): String? {
+        val raw = tObj.opt(key)
+        if (raw == null || raw == JSONObject.NULL) return "$key is required for mapping 'contour'"
+        val arr = raw as? JSONArray ?: return "$key must be an array of [u, v] points"
+        if (arr.length() != expected) {
+            return "$key must contain exactly $expected [u, v] points"
+        }
+        for (i in 0 until expected) {
+            val pt = arr.opt(i) as? JSONArray ?: return "$key[$i] must be a [u, v] pair"
+            if (pt.length() != 2) return "$key[$i] must be a [u, v] pair"
+            val u = (pt.opt(0) as? Number)?.toDouble()
+            val v = (pt.opt(1) as? Number)?.toDouble()
+            if (u == null || v == null || !u.isFinite() || !v.isFinite() ||
+                u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) {
+                return "$key[$i] coordinates must be finite numbers in 0..1"
+            }
+        }
+        return null
     }
 
     /**

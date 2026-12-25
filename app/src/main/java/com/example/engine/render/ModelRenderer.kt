@@ -200,7 +200,9 @@ class ModelRenderer {
         // declared eye/mouth region, strength and feather (null = transfer inactive).
         transferFrame: FloatArray? = null,
         transferStrength: Float = 0f,
-        transferFeather: Float = 0.15f
+        transferFeather: Float = 0.15f,
+        // Category 10 W4.6: opt-in live landmark-driven deformable contour geometry.
+        transferContour: FacialTransferContourFrame? = null
     ) {
         lastCameraTextureId = cameraTextureId
         lastTransferActive = false
@@ -485,8 +487,10 @@ class ModelRenderer {
             val uAlphaModeLoc = GLES30.glGetUniformLocation(prog, "uAlphaMode")
             val uAlphaCutoffLoc = GLES30.glGetUniformLocation(prog, "uAlphaCutoff")
 
-            // Category 10 W4 (P-W4.2): landmark-driven transfer on the character's authored region.
-            val transferActive = transferFrame != null && cameraTextureId != 0 && transferStrength > 0f
+            // Category 10 W4 (P-W4.2/P-W4.6): landmark-driven transfer on the character's authored region.
+            val contourActive = transferContour != null && transferContour.valid && transferContour.plan != null
+            val transferActive = (transferFrame != null || contourActive) &&
+                cameraTextureId != 0 && transferStrength > 0f
             if (transferActive) lastTransferActive = true
             val uHasTransferLoc = GLES30.glGetUniformLocation(prog, "uHasTransfer")
             val uTransferStrengthLoc = GLES30.glGetUniformLocation(prog, "uTransferStrength")
@@ -497,8 +501,9 @@ class ModelRenderer {
             if (uTransferStrengthLoc != -1) GLES30.glUniform1f(uTransferStrengthLoc, transferStrength.coerceIn(0f, 1f))
             if (uTransferFeatherLoc != -1) GLES30.glUniform1f(uTransferFeatherLoc, transferFeather.coerceIn(0f, 1f))
             if (uHasCamLoc != -1) GLES30.glUniform1i(uHasCamLoc, if (cameraTextureId != 0) 1 else 0)
-            if (transferActive && transferFrame != null) {
-                if (uTransferFrameLoc != -1) {
+            FacialTransferContourBinder.bind(prog, if (transferActive) transferContour else null)
+            if (transferActive) {
+                if (transferFrame != null && uTransferFrameLoc != -1) {
                     GLES30.glUniform4f(uTransferFrameLoc, transferFrame[0], transferFrame[1], transferFrame[2], transferFrame[3])
                 }
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
@@ -630,7 +635,7 @@ class ModelRenderer {
             GLES30.glBindVertexArray(mesh.vao)
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, mesh.indexType, 0)
             GLES30.glBindVertexArray(0)
-            if (transferActive && transferFrame != null) {
+            if (transferActive) {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
             }

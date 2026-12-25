@@ -386,6 +386,14 @@ object SoftwareGl {
         p.uniforms[name] = values
     }
 
+    /** Records a vec2 array uniform upload by its name (first count pairs). */
+    fun setUniform2Array(loc: Int, count: Int, values: FloatArray, offset: Int) {
+        val p = programs[currentProgram] ?: return
+        val name = p.uniformNameByLoc[loc] ?: return
+        val n = (count * 2).coerceAtMost(values.size - offset).coerceAtLeast(0)
+        p.uniforms[name] = values.copyOfRange(offset, offset + n)
+    }
+
     /** Captures the current program, texture bindings and uniform values at an indexed draw. */
     fun recordElementDraw() {
         val p = programs[currentProgram]
@@ -629,6 +637,7 @@ class SoftwareGles20Shadow() {
         @JvmStatic @Implementation fun glUniform1f(location: Int, v0: Float) { SoftwareGl.setUniform(location, floatArrayOf(v0)) }
         @JvmStatic @Implementation fun glUniform1i(location: Int, v0: Int) { SoftwareGl.setUniform(location, floatArrayOf(v0.toFloat())) }
         @JvmStatic @Implementation fun glUniform2f(location: Int, v0: Float, v1: Float) { SoftwareGl.setUniform(location, floatArrayOf(v0, v1)) }
+        @JvmStatic @Implementation fun glUniform2fv(location: Int, count: Int, value: FloatArray, offset: Int) { SoftwareGl.setUniform2Array(location, count, value, offset) }
         @JvmStatic @Implementation fun glUniform4f(location: Int, v0: Float, v1: Float, v2: Float, v3: Float) { SoftwareGl.setUniform(location, floatArrayOf(v0, v1, v2, v3)) }
         @JvmStatic @Implementation fun glUniformMatrix4fv(location: Int, count: Int, transpose: Boolean, value: FloatArray, offset: Int) {}
         @JvmStatic @Implementation fun glUniform3f(location: Int, v0: Float, v1: Float, v2: Float) {}

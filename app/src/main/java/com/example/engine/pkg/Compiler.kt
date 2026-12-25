@@ -858,6 +858,7 @@ object Compiler {
                         if (it == "contain") "contain" else "cover"
                     },
                     overlaySafeArea = n.optBoolean("safeArea", false),
+                    captureScreenRect = CaptureScreenRect.parse(n),
                     spriteRows = spriteRows,
                     spriteCols = spriteCols,
                     spriteFps = spriteFps,
@@ -1503,7 +1504,8 @@ object Compiler {
             }
         val usesFaceSignals = slotMap.keys.any { it.startsWith("face.") }
         val requiresPose = hasAnchors || hasFaceMesh || hasSprings || usesPoseSignals ||
-            requiresIris || hasRecolorNodes || hasFaceTrackedPost || hasRegionMasks || usesFaceSignals
+            requiresIris || hasRecolorNodes || hasFaceTrackedPost || hasRegionMasks || usesFaceSignals ||
+            nodesList.any { it.captureScreenRect != null }
 
         if (requiresIris || hasRecolorNodes) {
             requestedBlendshapes.add("eyeBlinkLeft")
@@ -1623,12 +1625,146 @@ object Compiler {
         if (!feather.isFinite() || feather < 0f || feather > 1f) {
             throw IllegalArgumentException("Material transfer.feather must be a finite number in 0..1")
         }
+        val mappingRaw = if (tObj.has("mapping")) tObj.opt("mapping") else FacialTransfer.MAPPING_FRAME
+        val mappingStr = (mappingRaw as? String)?.trim()?.lowercase()
+            ?: throw IllegalArgumentException("Material transfer.mapping must be 'frame' or 'contour'")
+        if (mappingStr != FacialTransfer.MAPPING_FRAME && mappingStr != FacialTransfer.MAPPING_CONTOUR) {
+            throw IllegalArgumentException("Material transfer.mapping must be 'frame' or 'contour'")
+        }
+        val hasContourFields = tObj.has("contour") || tObj.has("inner") || tObj.has("colorMatch")
+        if (mappingStr == FacialTransfer.MAPPING_FRAME && hasContourFields) {
+            throw IllegalArgumentException(
+                "Material transfer.contour/inner/colorMatch require transfer.mapping 'contour'"
+            )
+        }
+        val contourPlan = if (mappingStr == FacialTransfer.MAPPING_CONTOUR) {
+            parseFacialTransferContour(tObj, source)
+        } else null
         return FacialTransfer(
             source = source,
             strength = strength,
             feather = feather,
-            tierStrengthKeys = FacialTransfer.strengthKeysFor(materialId)
+            tierStrengthKeys = FacialTransfer.strengthKeysFor(materialId),
+            mapping = mappingStr,
+            contourPlan = contourPlan
         )
+    }
+
+    /** Category 10 W4.6: parses the opt-in destination contour geometry fail-closed. */
+    private fun parseFacialTransferContour(
+        tObj: JSONObject,
+        source: String
+    ): FacialTransferContourPlan {
+        val outerExpected = if (source == "mouth") 20 else 16
+        val contourRaw = tObj.opt("contour")
+        val contourArr = contourRaw as? JSONArray
+            ?: throw IllegalArgumentException("Material transfer.contour must be an array of [u, v] points")
+        val outer = parseContourPoints(contourArr, outerExpected, "contour")
+        if (polygonExtent(outer) <= 0.0001f) {
+            throw IllegalArgumentException("Material transfer.contour must have non-zero area")
+        }
+        var inner: FloatArray? = null
+        var innerCenterU = 0f
+        var innerCenterV = 0f
+        if (tObj.has("inner")) {
+            if (source != "mouth") {
+                throw IllegalArgumentException("Material transfer.inner is only supported for source 'mouth'")
+            }
+            val innerArr = tObj.opt("inner") as? JSONArray
+                ?: throw IllegalArgumentException("Material transfer.inner must be an array of [u, v] points")
+            inner = parseContourPoints(innerArr, 20, "inner")
+            if (polygonExtent(inner) <= 0.0001f) {
+                throw IllegalArgumentException("Material transfer.inner must have non-zero area")
+            }
+            innerCenterU = polygonCenter(inner, 0)
+            innerCenterV = polygonCenter(inner, 1)
+        }
+        val colorMatch = tObj.optDouble("colorMatch", FacialTransfer.DEFAULT_COLOR_MATCH.toDouble()).toFloat()
+        if (!colorMatch.isFinite() || colorMatch < 0f || colorMatch > 1f) {
+            throw IllegalArgumentException("Material transfer.colorMatch must be a finite number in 0..1")
+        }
+        val scale = polygonHalfExtent(outer)
+        return FacialTransferContourPlan(
+            outer = outer,
+            inner = inner,
+            centerU = polygonCenter(outer, 0),
+            centerV = polygonCenter(outer, 1),
+            innerCenterU = innerCenterU,
+            innerCenterV = innerCenterV,
+            scale = scale,
+            colorMatch = colorMatch
+        )
+    }
+
+    private fun parseContourPoints(arr: JSONArray, expected: Int, label: String): FloatArray {
+        if (arr.length() != expected) {
+            throw IllegalArgumentException(
+                "Material transfer.$label must contain exactly $expected [u, v] points"
+            )
+        }
+        val out = FloatArray(expected * 2)
+        for (i in 0 until expected) {
+            val point = arr.opt(i) as? JSONArray
+                ?: throw IllegalArgumentException("Material transfer.$label[$i] must be a [u, v] pair")
+            if (point.length() != 2) {
+                throw IllegalArgumentException("Material transfer.$label[$i] must be a [u, v] pair")
+            }
+            val u = (point.opt(0) as? Number)?.toFloat()
+            val v = (point.opt(1) as? Number)?.toFloat()
+            if (u == null || v == null || !u.isFinite() || !v.isFinite() ||
+                u < 0f || u > 1f || v < 0f || v > 1f) {
+                throw IllegalArgumentException(
+                    "Material transfer.$label[$i] coordinates must be finite numbers in 0..1"
+                )
+            }
+            out[i * 2] = u
+            out[i * 2 + 1] = v
+        }
+        return out
+    }
+
+    private fun polygonCenter(pts: FloatArray, axis: Int): Float {
+        val n = pts.size / 2
+        var sum = 0f
+        for (i in 0 until n) sum += pts[i * 2 + axis]
+        return if (n > 0) sum / n else 0f
+    }
+
+    /** Half of the smaller polygon bounding-box edge; normalizes contour feather distance. */
+    private fun polygonHalfExtent(pts: FloatArray): Float {
+        var minU = Float.MAX_VALUE
+        var minV = Float.MAX_VALUE
+        var maxU = -Float.MAX_VALUE
+        var maxV = -Float.MAX_VALUE
+        val n = pts.size / 2
+        for (i in 0 until n) {
+            val u = pts[i * 2]
+            val v = pts[i * 2 + 1]
+            if (u < minU) minU = u
+            if (u > maxU) maxU = u
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+        val halfU = (maxU - minU) * 0.5f
+        val halfV = (maxV - minV) * 0.5f
+        return minOf(halfU, halfV).coerceAtLeast(0.0001f)
+    }
+
+    private fun polygonExtent(pts: FloatArray): Float {
+        var minU = Float.MAX_VALUE
+        var minV = Float.MAX_VALUE
+        var maxU = -Float.MAX_VALUE
+        var maxV = -Float.MAX_VALUE
+        val n = pts.size / 2
+        for (i in 0 until n) {
+            val u = pts[i * 2]
+            val v = pts[i * 2 + 1]
+            if (u < minU) minU = u
+            if (u > maxU) maxU = u
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+        return minOf(maxU - minU, maxV - minV)
     }
 
     private fun parsePath(path: String): Pair<String, String> {

@@ -1033,6 +1033,47 @@ class OffscreenRenderer {
         cpuPostApplicationCount = 0
         photoStageOrderScratch.add("BASE_PHOTO")
 
+        // CPU has no W4 transfer. Render the independent authored capture canvas, not a face quad.
+        if (effect.nodes.any { it.captureScreenRect != null }) {
+            val effectiveTier = tierConfig ?: TierPolicy.resolveEffectiveTier(
+                effect, TierPolicy.tierFromActiveTier(effect.activeTier), tierMaxTexSize
+            )
+            val canvas = Canvas(outputBmp)
+            val mvp = FloatArray(16)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            var drawn = 0
+            var bytes = 0L
+            photoStageOrderScratch.add("TRANSPARENT_NODES")
+            for (node in effect.nodes.sortedBy { it.renderOrder }) {
+                val rect = node.captureScreenRect ?: continue
+                if (!node.baseVisible) continue
+                val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
+                if (mat?.facialTransfer != null) continue // authored island is already in base artwork
+                val asset = (node.spriteAssetId ?: mat?.mapAssetId)?.let { effect.assets[it] } ?: continue
+                val bitmap = decodeSampledBitmap(asset.localPath, effectiveTier.textureMaxSize) ?: continue
+                try {
+                    rect.writeMvp(mvp, width, height)
+                    val left = (mvp[12] - mvp[0] * 0.5f + 1f) * width * 0.5f
+                    val top = (1f - mvp[13] - mvp[5] * 0.5f) * height * 0.5f
+                    val right = left + mvp[0] * width * 0.5f
+                    val bottom = top + mvp[5] * height * 0.5f
+                    paint.alpha = (node.baseOpacity * (mat?.opacity ?: 1f) * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawBitmap(bitmap, null, android.graphics.RectF(left, top, right, bottom), paint)
+                    bytes += bitmap.allocationByteCount.toLong()
+                    drawn++
+                    renderedNodeIdsScratch.add(node.id)
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            return OffscreenRenderOutput(
+                bitmap = outputBmp, backendUsed = RenderBackend.CPU_FALLBACK,
+                renderedNodeCount = drawn, sharingReport = getSharingReport(),
+                allocatedOverlayBytes = bytes, facialTransferUnavailable =
+                    facesUseFacialTransfer(effect, additionalInstances)
+            )
+        }
+
         val visibleAdditional = additionalInstances
             .asSequence()
             .filter { it.faceState.isVisible && it.faceState.fadeWeight >= 0.001f }

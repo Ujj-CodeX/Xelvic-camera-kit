@@ -1,14 +1,16 @@
-# Xelvic Category 10 — W4 Delivery Record (P-W4.0 + P-W4.1 + P-W4.2 + P-W4.3 + P-W4.4 + P-W4.5)
+# Xelvic Category 10 — W4 Delivery Record (P-W4.0 … P-W4.5 + W4.6)
 
 - **Date:** 2026-12-25
 - **Scope:** `docs/category10_w4_facial_texture_transfer_plan.md` **P-W4.0** (capability, contract,
   camera-source plumbing), **P-W4.1** (face-mesh transfer shader), **P-W4.2** (PNG/GLB
   character-asset transfer), **P-W4.3** (per-face isolation and live/photo/video parity),
-  **P-W4.4** (performance budgets and device-tier policy) and **P-W4.5** (verification and device
-  gates).
-- **Status:** P-W4.0–P-W4.5 headless half delivered and focused headless checks green. Device gates
-  are documented in `docs/category10_w4_device_gates.md` and **not yet executed**. No full JVM
-  suite.
+  **P-W4.4** (performance budgets and device-tier policy), **P-W4.5** (verification and device
+  gates) and **W4.6** (opt-in contour-driven deformable facial transfer and anatomical blending,
+  including Corporate Orange Billu recalibration).
+- **Status:** P-W4.0–P-W4.5 headless half and W4.6 delivered; focused headless checks, package
+  validation and `assembleDebug` green. Device gates are documented in
+  `docs/category10_w4_device_gates.md` / below and **not executed**. No full JVM suite, no device
+  claims.
 - **Plan updates applied before implementation:** dynamic landmark-driven source UV mapping,
   both PNG 2D and GLB 3D character targets, complete eye/mouth regions with feathered blending,
   independent camera-source textures (no framebuffer feedback), and explicit CPU fallback
@@ -80,6 +82,19 @@
 | Device gate checklist documented: fixtures, device matrix (GPU/Adreno/Mali/PowerVR, tiers A/B/C + low-end, front/rear, live/still/video, one/two faces), gate table `W4-G1`…`W4-G13` with pass criteria, headless coverage mapping, step-by-step device procedure and evidence/result template | `docs/category10_w4_device_gates.md` (new) |
 | Existing W1 multi-face, W2 animation, Category 8 R0–R7, `StillPipelineStep9UnitTest`, `Phase5GlbMorphSkinningUnitTest` all re-run green; contract edge (`Category9Phase4PrecisionLintUnitTest`) and snapshot parity remain green in earlier focused runs | — |
 
+## Delivered W4.6 — contour-driven deformable transfer & anatomical blending
+
+| Change | File |
+|---|---|
+| Additive opt-in transfer contract: `transfer.mapping` (`"frame"` default or `"contour"`), `contour` (exact 16-point eye / 20-point mouth destination polygon in local UV), optional `inner` (20-point mouth aperture contour), `colorMatch` (0..1, default 0.35). Validator and compiler fail closed on unknown mapping, missing/wrong-length/out-of-range points, inner on non-mouth, non-numeric/out-of-range colorMatch, and contour fields without `mapping:"contour"`. Absent/legacy blocks compile to `mapping="frame"` / `contourPlan=null` unchanged | `app/src/main/java/com/example/engine/scene/CompiledEffect.kt` (`FacialTransfer`, new `FacialTransferContourPlan`), `pkg/PackageValidator.kt`, `pkg/Compiler.kt` |
+| New `FacialTransferContour` / `FacialTransferContourFrame` / `FacialTransferContourBinder`: per-face preallocated runtime computes live source contour UVs from the already-smoothed landmarks (same bidirectional landmark→view projection and pose delta as W4.2/W4.3); source/destination contour correspondence follows eye/mouth anatomical loops including inner lip aperture; fixed-canvas (`captureScreen`) front-mirror vs non-mirrored half-turn correspondence and ordinary anchored-sprite single-stage mirror reflection are handled explicitly; no new ML model, RT, readback or per-frame allocation | `app/src/main/java/com/example/engine/render/FacialTransferContour.kt` |
+| Shaders: `FS_UNLIT`, `FS_LAMBERT`, `FS_PBR` gain shared `TRANSFER_CONTOUR_GLSL` — destination contour triangles (outer fan and outer/inner ring) are mapped piecewise-linearly to live source contour triangles, preserving outer/inner lips, Cupid's bow, corners, eye lids/iris interior and blink/jaw/smile/pout deformation; mask uses inward contour distance (`smoothstep` over `feather * destScale`, no ellipse/oval); subtle boundary colour matching blends the camera sample toward authored colour by edge proximity; legacy `uTransferMode == 0` branch is byte-for-byte the W4.0–W4.5 frame/ellipse path | `app/src/main/java/com/example/engine/render/MaterialRegistry.kt` |
+| `SpriteRenderer.render` and `ModelRenderer.render` accept optional `transferContour`; bind contour arrays/centres/counts/scale/colour-match, bind the independent camera source on unit 5 and always write `uTransferMode` so program reuse cannot leak mode; contour inactive clears mode/flags (authored texture fallback) | `app/src/main/java/com/example/engine/render/SpriteRenderer.kt`, `ModelRenderer.kt` |
+| `RenderGraph` keeps per-face preallocated contour runtime slots (`MAX_SUPPORTED_FACES`) reset each frame; resolves contours only when the independent camera source exists and tier-resolved strength > 0; exposes `lastContourTransferFaceIndices`, `lastContourTransferSourceFor`, `lastContourTransferInnerFor`; tier override/disable and tracking loss fall back to authored texture (captureScreen overlays keep fixed-canvas hiding/fallback); preview/photo/video share the same path and per-face isolation is preserved | `app/src/main/java/com/example/engine/render/RenderGraph.kt` |
+| Corporate Orange Billu recalibrated **without replacing approved artwork**: eye/mouth materials opt into `mapping:"contour"` with authored 16-point eye contours (nested inside the eye art), 20-point mouth outer contour below the nose plus 20-point inner aperture contour, feather 0.18/0.20 and `colorMatch` 0.35; all four original assets and capture rectangles unchanged | `app/src/main/assets/filters/corporate_orange_billu/manifest.json` |
+| Software-GLES test harness records `glUniform2fv` array uploads so contour uniform forwarding can be asserted headlessly | `app/src/test/java/com/example/SoftwareGlTestHarness.kt` |
+| Focused tests: `Category10W4ContourTransferUnitTest` (new, 8) — opt-in manifest validate/compile + Billu recalibration/artwork presence; invalid contour blocks fail closed; eye contour blink closure + stable destination anchors + head-motion invariance; mouth outer/inner contours, Cupid's bow, corners, jaw opening, smile, pout; preview mirror vs captureScreen fixed-canvas correspondence; per-face contour isolation + Tier C disable + tracking-loss authored fallback; temporal smoothing stability/determinism; sprite renderer contour uniform forwarding and legacy frame mode compatibility | `app/src/test/java/com/example/Category10W4ContourTransferUnitTest.kt` |
+
 ## Verification performed (focused, headless)
 
 | Check | Result |
@@ -89,8 +104,12 @@
 | Gradle `Category10W4CharacterTransferUnitTest` (P-W4.2) | **4/4 passed** |
 | Gradle `Category10W4MultiFaceParityUnitTest` (P-W4.3) | **7/7 passed** |
 | Gradle `Category10W4PerformanceTierPolicyUnitTest` (P-W4.4) | **5/5 passed** |
-| Gradle `Category10W4VerificationGatesUnitTest` (new, P-W4.5) | **5/5 passed** |
-| **Combined P-W4.5 acceptance run** — W4 (31), W1 (12), W2 (32), Category 8 R0–R7 (96), `StillPipelineStep9UnitTest` (9), `Phase5GlbMorphSkinningUnitTest` (9) | **189/189 passed** (35 classes) |
+| Gradle `Category10W4VerificationGatesUnitTest` (P-W4.5) | **5/5 passed** |
+| Gradle `Category10W4ContourTransferUnitTest` (new, W4.6) | **8/8 passed** |
+| W4.6 focused run — `Category10W4*` (39), `Category10CaptureScreenSpriteUnitTest` (2), `Category9Phase4PrecisionLintUnitTest` (3), `Category10W1MultiFaceRenderUnitTest` (5) | **49/49 passed** (10 classes) |
+| `python tools/validate_package.py app/src/main/assets/filters/corporate_orange_billu` | **validated** (4 assets, 2,640,598 bytes) |
+| `:app:assembleDebug --offline` | **BUILD SUCCESSFUL** |
+| **Combined P-W4.5 acceptance run** — W4 (31), W1 (12), W2 (32), Category 8 R0–R7 (96), `StillPipelineStep9UnitTest` (9), `Phase5GlbMorphSkinningUnitTest` (9) | **189/189 passed** (35 classes; pre-W4.6 state) |
 | Gradle `Category9Bug05ScaledPostViewportUnitTest`, `Category9Phase4BeautyCoverageUnitTest` (software-GL harness regression after test-only harness additions) | **11/11 passed** |
 | Gradle `Category10W1MultiFaceRenderUnitTest` | **5/5 passed** |
 | Gradle `Category10W1StillMultiFaceUnitTest` | **5/5 passed** |
@@ -127,11 +146,20 @@ device run:
 - P-W4.4 device gates: frame-time p95 budget unchanged within noise with transfer active; Tier C
   override visually confirms reduced strength / authored-texture fallback on a low-end GPU;
   no GPU allocation/RSS growth from the tier policy (no new RT; camera source already resident).
+- W4.6 device gates (Corporate Orange Billu and generic contour packages): visual check that the
+  Billu cat eyes/mouth follow the user's actual eyelid/lip contours with no stretched/pasted oval
+  boundary, fur/nose/whiskers preserved, Cupid's bow/corners/teeth/smile/pout/jaw opening and
+  complete blink closure visible; temporal stability under live tracking and head motion (no
+  destination-feature drift); front/rear mirror, crop, still photo and recorded video parity;
+  Tier C authored fallback and tracking-loss fallback; GPU profiler/Systrace confirms no new RT and
+  acceptable frame pacing on the target device (previous Tier A ~54 FPS).
 
 ## Not claimed
 
-Direction/alignment beyond the frame-math contract is verified by headless tests only — no
-device/GL visual capture; P-W4.4 performance is verified by policy/fallback/RT-invariance tests and
-code review (no headless frame-time profiling run); P-W4.5's device gates are documented but not
-executed; CPU fallback remains authored-texture only (`facialTransferUnavailable`); no device or
-performance measurement claim is made.
+Contour deformation, blink/mouth expression tracking, temporal/head-motion behaviour, mirror/crop
+correspondence, uniform forwarding and legacy compatibility are verified by headless unit tests and
+structural shader compile only — **no device-verified visual parity or performance is claimed**.
+P-W4.4 performance is verified by policy/fallback/RT-invariance tests and code review (no headless
+frame-time profiling run); P-W4.5 and W4.6 device gates are documented but not executed; CPU
+fallback remains authored-texture only (`facialTransferUnavailable`); no device or performance
+measurement claim is made.
