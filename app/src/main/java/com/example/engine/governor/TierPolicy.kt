@@ -29,7 +29,14 @@ object TierPolicy {
          * unlike MSAA/TAA there is no package-level `tiers[].disableOit` field, because OIT is
          * declared on the camera (`cameras[].oitLayers`) rather than the tier.
          */
-        val disableOit: Boolean = false
+        val disableOit: Boolean = false,
+        /**
+         * WS-4: post-node scales injected by the capability-scoped device overlay for effects that
+         * are device-gated (currently `blur`). Never populated from a manifest tier, so a package
+         * can never enable a device-gated scale on a capable device. Consumed by
+         * [resolveDeviceGatedPostScale]; part of the immutable QualityPlan config (D4).
+         */
+        val deviceGatedPassScales: Map<String, Float> = emptyMap()
     )
 
     private val TIER_ORDER = listOf(
@@ -170,6 +177,39 @@ object TierPolicy {
             ?: overrides[effectName]
             ?: return 1.0f
         return snapPostScale(raw)
+    }
+
+    /**
+     * WS-4: resolves a device-gated post scale (currently `blur`) from the overlay-injected map
+     * only. Authored tier `passScaleOverrides` are deliberately not consulted, so blur scaling
+     * stays confined to devices where the capability overlay selected it.
+     */
+    fun resolveDeviceGatedPostScale(
+        nodeId: String,
+        effectName: String,
+        tierConfig: EffectiveTierConfig?
+    ): Float {
+        val overrides = tierConfig?.deviceGatedPassScales ?: return 1.0f
+        val raw = overrides[nodeId]
+            ?: overrides["post:$nodeId"]
+            ?: overrides[effectName]
+            ?: return 1.0f
+        return snapPostScale(raw)
+    }
+
+    /** WS-4: normalises a compiled post effect name (`post.bilateral@1` style suffix removed). */
+    fun normalizePostEffectName(raw: String): String = raw.trim().removeSuffix("@1")
+
+    /**
+     * WS-4: the most aggressive scale the capability overlay may impose on an allow-listed post
+     * effect, or null when the effect is not in the overlay's scalable allow-list. Matches the P4.1
+     * snapping: half-res for skin-softening, quarter-res for soft focus. `blur` is handled
+     * separately as device-gated and is intentionally not returned here.
+     */
+    fun capabilityPostScaleCap(rawEffectName: String): Float? = when (normalizePostEffectName(rawEffectName)) {
+        "skinSoften", "bilateral" -> 0.5f
+        "softFocus" -> 0.25f
+        else -> null
     }
 
     /**

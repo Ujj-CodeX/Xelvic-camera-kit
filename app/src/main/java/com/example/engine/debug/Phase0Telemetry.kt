@@ -67,7 +67,21 @@ class Phase0Telemetry(
      * `UNAVAILABLE`, not `0`. A wired provider returning `0` is a valid estimate meaning "no such
      * targets are allocated".
      */
-    private val renderOwnerTargetBytes: (() -> Long)? = null
+    private val renderOwnerTargetBytes: (() -> Long)? = null,
+    /**
+     * WS-3: time bound applied to every rolling telemetry window alongside its sample capacity. A
+     * fixed 120-frame window is ~2 s at 60 FPS but ~12 s at 10 FPS, so at low frame rates a report
+     * described the previous filter as much as the current one. A sample older than this is dropped
+     * before the next percentile query. Documented window semantics: percentiles are nearest-rank
+     * over at most `cpuCapacity` samples within the last [statsWindowMs] of frames.
+     */
+    private val statsWindowMs: Long = DEFAULT_STATS_WINDOW_MS,
+    /**
+     * WS-6: read-only snapshot of the tracker/provider counters for the current epoch (target and
+     * measured cadence, camera analysis arrival rate, defer/in-flight counters). `null` when no
+     * session is wired: the report must print `n/a`, never a fabricated 0.
+     */
+    private val trackerTelemetryProvider: (() -> TrackerTelemetry?)? = null
 ) {
 
     /** Whether the periodic logcat report is active. */
@@ -77,22 +91,47 @@ class Phase0Telemetry(
     private var lastLogNs: Long = Long.MIN_VALUE
     private var perfettoConfigLogged: Boolean = false
 
-    val gpu = GpuFrameTimer(gpuTimerBackend)
+    private val statsWindowNs: Long = statsWindowMs.coerceAtLeast(0L) * 1_000_000L
+
+    val gpu = GpuFrameTimer(gpuTimerBackend, statsWindowNs = statsWindowNs)
     val memory = ProcessMemorySampler(memoryBackend, engineRenderTargetBytes, engineTextureBytes)
     val activation = ActivationTimer(clock)
     val pacing = FramePacingMonitor()
 
-    private val cpuFrameStats = RollingStats(cpuCapacity)
+    private val cpuFrameStats = TimedRollingStats(cpuCapacity, statsWindowNs)
 
     /**
      * Back-buffer acquisition wait, excluded from [cpuFrameMsP50]. This is a display-pipeline cost,
      * not engine work — on the reference device it is the frame's largest single component.
      */
-    private val bufferAcquireStats = RollingStats(cpuCapacity)
+    private val bufferAcquireStats = TimedRollingStats(cpuCapacity, statsWindowNs)
 
     /** Synchronous still-photo readback (glFinish), excluded from [cpuFrameMsP50]. Rare. */
-    private val snapshotReadbackStats = RollingStats(cpuCapacity)
+    private val snapshotReadbackStats = TimedRollingStats(cpuCapacity, statsWindowNs)
+
+    /**
+     * WS-3: best-effort present/queue wait — the wall-clock gap between the end of one `onDrawFrame`
+     * and the start of the next, i.e. time the GL thread spent outside the frame (typically blocked
+     * in `eglSwapBuffers`/`queueBuffer`). Measured by the view; `NaN` on the first frame or after a
+     * pause gap, so it is only recorded when a real sample exists.
+     */
+    private val presentWaitStats = TimedRollingStats(cpuCapacity, statsWindowNs)
+
+    /** WS-6: result age at render (ms) while tracking, and the tracker's stage latencies. */
+    private val resultAgeStats = TimedRollingStats(cpuCapacity, statsWindowNs)
+    private val conversionStats = TimedRollingStats(cpuCapacity, statsWindowNs)
+    private val inferenceStats = TimedRollingStats(cpuCapacity, statsWindowNs)
     private val attributionInputs = AttributionInputs()
+
+    /** WS-3/O-04: telemetry epoch — incremented on every Lens/package change. */
+    @Volatile
+    var epochId: Long = 0L
+        private set
+
+    /** Package id the current [epochId] describes, or `null` before the first Lens. */
+    @Volatile
+    var epochPackage: String? = null
+        private set
 
     /** Measured CPU frame-processing time (FPT) for the most recent frame, in ms. */
     var lastCpuFrameMs: Float = Float.NaN
@@ -135,16 +174,34 @@ class Phase0Telemetry(
 
     val attributor = BottleneckAttributor()
 
-    /** Opens the frame's trace section and GPU timer. Cheap and non-blocking. */
+    /**
+     * Opens the frame's trace section. Cheap and non-blocking, and deliberately makes **no GL call**:
+     * the first GL call of the frame is what dequeues the back buffer, so it must happen inside the
+     * caller's timed acquisition interval ([beginGpuFrame] → depth clear), not here.
+     */
+    @Synchronized
     fun onFrameStart(nowNs: Long = clock()) {
         tracing.begin(FrameTraceSections.FRAME)
-        gpu.beginFrame()
+    }
+
+    /**
+     * WS-3: opens the GPU timer for this frame. Call it as the first GL operation of the frame,
+     * inside the timed back-buffer acquisition interval: [GpuFrameTimer.beginFrame] drains earlier
+     * query results and creates/begins a query (`glGenQueries`/`glBeginQuery`), which is the first
+     * GL call and therefore what triggers the driver's dequeue. Previously this ran before the timed
+     * interval, so `bufferAcquireMs` read ~0.01 ms while the trace showed `dequeueBuffer` p50 13 ms
+     * nested inside the frame.
+     */
+    @Synchronized
+    fun beginGpuFrame(nowNs: Long = clock()) {
+        gpu.beginFrame(nowNs)
     }
 
     /**
      * Closes the frame: records pacing, the CPU frame-processing time, samples memory at its own
      * cadence, files the GPU timer for a later frame to read, and refreshes attribution.
      */
+    @Synchronized
     fun onFrameEnd(
         frameIntervalMs: Float,
         cpuFrameMs: Float,
@@ -156,7 +213,10 @@ class Phase0Telemetry(
         // Appended rather than inserted: existing positional call sites must keep binding.
         bufferAcquireMs: Float = Float.NaN,
         snapshotReadbackMs: Float = Float.NaN,
-        nowNs: Long = clock()
+        nowNs: Long = clock(),
+        presentWaitMs: Float = Float.NaN,
+        conversionMs: Float = Float.NaN,
+        inferenceMs: Float = Float.NaN
     ) {
         frameCount++
         lastThermalStatus = thermalStatus
@@ -180,15 +240,21 @@ class Phase0Telemetry(
 
         if (cpuFrameMs.isFinite()) {
             lastCpuFrameMs = cpuFrameMs
-            cpuFrameStats.add(cpuFrameMs)
+            cpuFrameStats.add(cpuFrameMs, nowNs)
         }
-        if (bufferAcquireMs.isFinite()) bufferAcquireStats.add(bufferAcquireMs)
+        if (bufferAcquireMs.isFinite()) bufferAcquireStats.add(bufferAcquireMs, nowNs)
+        if (presentWaitMs.isFinite()) presentWaitStats.add(presentWaitMs, nowNs)
         // Recorded only when a snapshot actually happened: this is a rare blocking event, and folding
         // its zeros into the window would report a p50 that describes nothing.
         if (snapshotReadbackMs.isFinite() && snapshotReadbackMs > 0f) {
-            snapshotReadbackStats.add(snapshotReadbackMs)
+            snapshotReadbackStats.add(snapshotReadbackMs, nowNs)
         }
-        pacing.recordFrame(frameIntervalMs, vsyncTimestampNs)
+        // WS-6: tracker-stage latencies and result age are recorded only when the caller actually
+        // measured them (NaN otherwise), so "not tracking" never drags a percentile toward zero.
+        if (trackerAgeMs.isFinite()) resultAgeStats.add(trackerAgeMs, nowNs)
+        if (conversionMs.isFinite()) conversionStats.add(conversionMs, nowNs)
+        if (inferenceMs.isFinite()) inferenceStats.add(inferenceMs, nowNs)
+        pacing.recordFrame(frameIntervalMs, vsyncTimestampNs, nowNs)
         gpu.endFrame()
         memory.maybeSample(nowNs)
 
@@ -208,11 +274,20 @@ class Phase0Telemetry(
             // the life of the process, so MEMORY_RECLAIM could never be produced in production.
             attributionInputs.reclaimAvailability = memory.pageScanAvailability
             attributionInputs.encoderDrainMs = encoderDrainMs
-            attributionInputs.trackerAgeMs = trackerAgeMs
-            // Same 120-sample window as the frame interval. `UNAVAILABLE` when no finite wait was
+            // WS-6: result age p95 over the window (not a single frame's sample), NaN when no
+            // tracking frame has been recorded. The attributor only fires TRACKER_WAIT on a finite
+            // value above its threshold, so a missing sample can never be read as 0.
+            attributionInputs.trackerAgeMs = if (resultAgeStats.isEmpty) Float.NaN else resultAgeStats.p95()
+            // Same time-bounded window as the frame interval. `UNAVAILABLE` when no finite wait was
             // recorded, so an old call site cannot make the attributor treat a missing wait as 0.
             attributionInputs.bufferAcquireMs = bufferAcquireStats.p95()
             attributionInputs.bufferAcquireAvailability = if (bufferAcquireStats.isEmpty) {
+                MetricAvailability.UNAVAILABLE
+            } else {
+                MetricAvailability.MEASURED
+            }
+            attributionInputs.presentWaitMs = presentWaitStats.p95()
+            attributionInputs.presentWaitAvailability = if (presentWaitStats.isEmpty) {
                 MetricAvailability.UNAVAILABLE
             } else {
                 MetricAvailability.MEASURED
@@ -274,14 +349,38 @@ class Phase0Telemetry(
     /** Still-photo readback percentiles. Rare; excluded from [cpuFrameMsP50]. */
     fun snapshotReadbackMsP95(): Float = snapshotReadbackStats.p95()
 
+    /** WS-3: best-effort present/queue wait percentiles (time outside `onDrawFrame`). */
+    fun presentWaitMsP50(): Float = presentWaitStats.p50()
+    fun presentWaitMsP95(): Float = presentWaitStats.p95()
+
+    /** WS-6: tracker stage latency and result-age percentiles (ms). */
+    fun resultAgeMsP50(): Float = resultAgeStats.p50()
+    fun resultAgeMsP95(): Float = resultAgeStats.p95()
+    fun conversionMsP50(): Float = conversionStats.p50()
+    fun conversionMsP95(): Float = conversionStats.p95()
+    fun inferenceMsP50(): Float = inferenceStats.p50()
+    fun inferenceMsP95(): Float = inferenceStats.p95()
+
+    private fun trackerTelemetryOrNull(): TrackerTelemetry? = try {
+        trackerTelemetryProvider?.invoke()
+    } catch (_: Throwable) {
+        null
+    }
+
     /**
      * Per-metric availability, so a reader can tell a measured figure from a modelled one and from a
      * capability this device does not have.
      */
+    @Synchronized
     fun availabilityReport(): List<Pair<String, MetricAvailability>> = listOf(
         "cpuFrameMs" to if (cpuFrameStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
         "bufferAcquireMs" to if (bufferAcquireStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
+        "presentWaitMs" to if (presentWaitStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
         "snapshotReadbackMs" to if (snapshotReadbackStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
+        "resultAgeMs" to if (resultAgeStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
+        "conversionMs" to if (conversionStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
+        "inferenceMs" to if (inferenceStats.isEmpty) MetricAvailability.UNAVAILABLE else MetricAvailability.MEASURED,
+        "trackerTelemetry" to if (trackerTelemetryOrNull() != null) MetricAvailability.MEASURED else MetricAvailability.UNAVAILABLE,
         "gpuFrameMs" to gpu.availability,
         "displayCadence" to pacing.cadenceAvailability,
         "latMs" to activation.availability,
@@ -313,15 +412,24 @@ class Phase0Telemetry(
         if (availability == null || availability == MetricAvailability.UNAVAILABLE) "n/a" else value
 
     /** Single-line-per-metric report. Allocates; intended for a HUD/CSV boundary, not the frame loop. */
-    fun report(): String = buildString(1024) {
+    @Synchronized
+    fun report(): String = buildString(1536) {
         val availability = availabilityReport().toMap()
-        appendLine("Phase 0 telemetry (monotonic FrameClock domain)")
+        appendLine(
+            "Phase 0 telemetry (monotonic FrameClock domain) epoch=$epochId " +
+                "lens=${epochPackage ?: "none"} windowMs=$statsWindowMs"
+        )
         for ((name, state) in availabilityReport()) {
             appendLine("  availability $name = ${state.name}")
         }
         appendLine("  frames=${frameCount} traceSections=${tracing.sectionsEmitted}")
         appendLine("  cpuFrameMs p50=${measured(availability["cpuFrameMs"], fmt(cpuFrameMsP50()))} p95=${measured(availability["cpuFrameMs"], fmt(cpuFrameMsP95()))}")
         appendLine("  bufferAcquireMs p50=${measured(availability["bufferAcquireMs"], fmt(bufferAcquireMsP50()))} p95=${measured(availability["bufferAcquireMs"], fmt(bufferAcquireMsP95()))} snapshotReadbackMs p95=${measured(availability["snapshotReadbackMs"], fmt(snapshotReadbackMsP95()))} (both excluded from cpuFrameMs)")
+        appendLine(
+            "  presentWaitMs p50=${measured(availability["presentWaitMs"], fmt(presentWaitMsP50()))} " +
+                "p95=${measured(availability["presentWaitMs"], fmt(presentWaitMsP95()))} " +
+                "(time between onDrawFrame return and next frame start; best-effort swap/queue wait)"
+        )
         appendLine("  gpuFrameMs p50=${measured(availability["gpuFrameMs"], fmt(gpu.gpuFrameMsP50()))} p95=${measured(availability["gpuFrameMs"], fmt(gpu.gpuFrameMsP95()))} samples=${gpu.sampleCount} disjointDiscards=${gpu.disjointDiscardCount}")
         appendLine("  frameIntervalMs p50=${fmt(pacing.frameIntervalP50())} p95=${fmt(pacing.frameIntervalP95())} p99=${fmt(pacing.frameIntervalP99())}")
         appendLine("  displayHz=${measured(availability["displayCadence"], fmt(pacing.displayHz))} cadenceMs=${measured(availability["displayCadence"], fmt(pacing.cadenceMs))} missedVsyncRatio=${measured(availability["displayCadence"], fmt(pacing.missedVsyncRatio))}")
@@ -360,13 +468,53 @@ class Phase0Telemetry(
                 measured(availability["renderOwnerTargetBytes"], lastRenderOwnerTargetBytes.toString())
         )
         appendLine("  pgscanKswapdDelta=${measured(availability["pageScanReclaim"], memory.pgscanKswapdDelta.toString())} pgscanDirectDelta=${measured(availability["pageScanReclaim"], memory.pgscanDirectDelta.toString())} underReclaim=${measured(availability["pageScanReclaim"], memory.isUnderMemoryReclaim.toString())}")
+        // WS-6: tracker instrumentation — what the camera delivered, what the tracker completed,
+        // stage latencies and provider defer/in-flight counters, all for the current epoch.
+        val tracker = trackerTelemetryOrNull()
+        val trackerAvail = availability["trackerTelemetry"]
+        appendLine(
+            "  tracker targetHz=${measured(trackerAvail, tracker?.targetCadenceHz?.toString() ?: "n/a")} " +
+                "measuredHz=${measured(trackerAvail, fmtOpt(tracker?.measuredTrackerRateHz))} " +
+                "cameraArrivalHz=${measured(trackerAvail, fmtOpt(tracker?.cameraArrivalRateHz))} " +
+                "providerCadenceDeferred=${measured(trackerAvail, tracker?.providerCadenceDeferredCount?.toString() ?: "n/a")} " +
+                "skippedBeforeConversion=${measured(trackerAvail, tracker?.framesSkippedBeforeConversionCount?.toString() ?: "n/a")} " +
+                "sessionCadenceThrottled=${measured(trackerAvail, tracker?.sessionCadenceThrottledCount?.toString() ?: "n/a")} " +
+                "framesDropped=${measured(trackerAvail, tracker?.framesDroppedCount?.toString() ?: "n/a")} " +
+                "inferenceInFlight=${measured(trackerAvail, tracker?.inferenceInFlight?.toString() ?: "n/a")}"
+        )
+        appendLine(
+            "  trackerLatencyMs resultAge p50=${measured(availability["resultAgeMs"], fmt(resultAgeMsP50()))} " +
+                "p95=${measured(availability["resultAgeMs"], fmt(resultAgeMsP95()))} " +
+                "conversion p50=${measured(availability["conversionMs"], fmt(conversionMsP50()))} " +
+                "p95=${measured(availability["conversionMs"], fmt(conversionMsP95()))} " +
+                "inference p50=${measured(availability["inferenceMs"], fmt(inferenceMsP50()))} " +
+                "p95=${measured(availability["inferenceMs"], fmt(inferenceMsP95()))}"
+        )
         appendLine("  bottleneck=${attributor.current.name} evidence=${attributor.evidence}")
     }
 
+    /**
+     * WS-3/O-04: starts a new telemetry epoch for a Lens/package change — rolling windows are cleared
+     * so one filter's samples never mix with the next, and the epoch id/package tag every report.
+     * Thread-safe: the view calls this from the main thread while the GL thread records frames.
+     */
+    @Synchronized
+    fun beginEpoch(packageId: String?, nowNs: Long = clock()) {
+        resetSession()
+        epochId++
+        epochPackage = packageId
+    }
+
+    @Synchronized
     fun resetSession() {
         cpuFrameStats.reset()
         bufferAcquireStats.reset()
         snapshotReadbackStats.reset()
+        presentWaitStats.reset()
+        resultAgeStats.reset()
+        conversionStats.reset()
+        inferenceStats.reset()
+        gpu.resetStats()
         memory.reset()
         pacing.reset()
         activation.reset()
@@ -397,10 +545,43 @@ class Phase0Telemetry(
     private fun fmt(value: Float): String =
         if (value.isFinite()) String.format(java.util.Locale.US, "%.2f", value) else "n/a"
 
+    private fun fmtOpt(value: Float?): String =
+        if (value != null && value.isFinite()) String.format(java.util.Locale.US, "%.2f", value) else "n/a"
+
     companion object {
         const val TAG = "XelvicPhase0"
 
         /** Report cadence. Dense enough to track a soak, far too sparse to matter per frame. */
         const val DEFAULT_LOG_INTERVAL_MS = 2_000L
+
+        /**
+         * WS-3 default time bound for rolling telemetry windows: 1.5 s, so a 2 s report describes the
+         * last ~1.5 s of frames at any frame rate instead of the last 120 frames (~12 s at 10 FPS).
+         */
+        const val DEFAULT_STATS_WINDOW_MS = 1_500L
     }
 }
+
+/**
+ * WS-6 — tracker/provider telemetry snapshot read at report time. All fields are read-only
+ * observations from [com.example.engine.capture.CameraSession] and the active provider; none is a
+ * policy input.
+ */
+data class TrackerTelemetry(
+    /** Governor target tracker cadence (15..30 Hz). */
+    val targetCadenceHz: Int,
+    /** Completed tracker results per second, measured over the session's rate window. */
+    val measuredTrackerRateHz: Float,
+    /** Camera analysis frames delivered to the session per second (pre-throttle arrival rate). */
+    val cameraArrivalRateHz: Float,
+    /** Provider cadence-gate deferrals (frames staged but held back by the provider's 0.85 gate). */
+    val providerCadenceDeferredCount: Int,
+    /** Provider frames skipped before conversion (skip-conversion-if-pending-fresh). */
+    val framesSkippedBeforeConversionCount: Int,
+    /** Session pre-filter throttles (0.50 of the target period). */
+    val sessionCadenceThrottledCount: Int,
+    /** Provider frames dropped because a pending frame was replaced. */
+    val framesDroppedCount: Int,
+    /** Whether the provider currently has an inference in flight (single-in-flight gate). */
+    val inferenceInFlight: Boolean
+)

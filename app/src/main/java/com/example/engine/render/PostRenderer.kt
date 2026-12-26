@@ -100,8 +100,19 @@ class PostRenderer {
          */
         val SCALABLE_POST_EFFECTS: Set<String> = setOf("skinSoften", "bilateral", "softFocus")
 
+        /**
+         * WS-4: effects that may only be scaled through the capability-scoped device overlay
+         * (entry/low capability, GPU-bound, see `PerformanceGovernor.applyRenderCostOverlays`).
+         * Never driven by authored tier overrides and never scaled on capable devices; blur stays
+         * device-gated until visual parity is signed off.
+         */
+        val DEVICE_GATED_SCALABLE_POST_EFFECTS: Set<String> = setOf("blur")
+
         fun isScalablePostEffect(effectName: String): Boolean =
             normalizeEffectName(effectName) in SCALABLE_POST_EFFECTS
+
+        fun isDeviceGatedScalablePostEffect(effectName: String): Boolean =
+            normalizeEffectName(effectName) in DEVICE_GATED_SCALABLE_POST_EFFECTS
 
         private val SKIN_SOFTEN_PARAM_SPECS = mapOf(
             "amount" to ParamSpec(defaultValue = 0.35f, minValue = 0.0f, maxValue = 1.0f),
@@ -1819,7 +1830,7 @@ class PostRenderer {
             // P4.1: resolve the scale and select a genuinely usable reduced-resolution target.
             // The plan is recorded even headless; the GL branch below only uses it when a full-res
             // source texture and the ping-pong chain are available.
-            val requestedScale = if (isScalablePostEffect(effectName)) {
+            val requestedScale = if (isScalablePostEffect(effectName) || isDeviceGatedScalablePostEffect(effectName)) {
                 TierPolicy.snapPostScale(postScales.getOrElse(k) { 1f })
             } else {
                 1f

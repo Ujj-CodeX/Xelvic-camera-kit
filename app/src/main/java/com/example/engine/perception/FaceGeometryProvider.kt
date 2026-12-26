@@ -54,6 +54,18 @@ interface FaceGeometryProvider {
         get() = false
     val framesSkippedBeforeConversionCount: Int
         get() = 0
+
+    /** WS-6: frames held back by the provider's own cadence gate. */
+    val providerCadenceDeferredCount: Int
+        get() = 0
+
+    /** WS-6: frames dropped because a pending frame was replaced. */
+    val framesDroppedCount: Int
+        get() = 0
+
+    /** WS-6: whether an inference is currently in flight (single-in-flight gate). */
+    val inferenceInFlight: Boolean
+        get() = false
     val conversionMode: ConversionMode
         get() = ConversionMode.FAST
 

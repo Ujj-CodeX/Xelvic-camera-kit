@@ -48,6 +48,14 @@ class Category9Phase3ThermalPolicyUnitTest {
         t += PerformanceGovernor.DWELL_WINDOW_MS + 100L
         repeat(20) { gov.recordFrameDuration(durationMs = 14f, nowMs = t) }
         t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+        // WS-2: the graded MODERATE path takes the tracker step only on demonstrated CPU
+        // contention; HEAVY/FLOOR/SUSPEND paths are unaffected by attribution.
+        gov.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = Float.NaN,
+            atMs = t,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
         gov.recordFrameDuration(durationMs = 14f, nowMs = t)
     }
 

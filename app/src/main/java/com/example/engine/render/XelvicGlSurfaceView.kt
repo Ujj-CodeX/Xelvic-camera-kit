@@ -20,6 +20,7 @@ import com.example.engine.debug.Bottleneck
 import com.example.engine.debug.GlTimerQueryBackend
 import com.example.engine.debug.MetricAvailability
 import com.example.engine.debug.Phase0Telemetry
+import com.example.engine.debug.TrackerTelemetry
 import com.example.engine.debug.LatencyProbe
 import com.example.engine.governor.DeviceProfile
 import com.example.engine.governor.PerformanceGovernor
@@ -54,6 +55,12 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
 
         /** Bounded wait for GL cleanup to run before the EGL context is destroyed. */
         private const val GL_RELEASE_WAIT_MS = 500L
+
+        /**
+         * WS-3: an inter-frame gap above this is a pause/resume or a stalled thread, not a swap wait,
+         * and must not be recorded as a present-wait sample.
+         */
+        private const val PRESENT_WAIT_MAX_MS = 1_000f
     }
 
     var signalPipeline: SignalPipeline? = null
@@ -148,10 +155,32 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                 // ladder restarting at 24 Hz after it had reached 20 Hz, which reads as a bug rather
                 // than as a Lens switch re-entering the ladder with the pressure latch preserved.
                 Log.i(TAG, "Lens switch $previousPackageId -> ${value?.packageId}: resetting governor session")
-                governor.reset(nowMs = FrameClock.elapsedRealtimeNs() / 1_000_000L)
+                val switchNowNs = FrameClock.elapsedRealtimeNs()
+                // WS-2: thread-safe session handoff. Clears package-specific state, carries bounded
+                // device-load urgency when the previous Lens was overloaded, and starts the 3 s
+                // filter-switch warm-up (single compile hitch ignored, sustained slowness not).
+                governor.resetForLensSwitch(
+                    nowMs = switchNowNs / 1_000_000L,
+                    packageId = value?.packageId
+                )
+                // WS-3/O-04: telemetry-only epoch boundary. Clears the rolling windows so one
+                // filter's samples never mix with the next, and tags every report with the epoch
+                // and package id. Nothing here reaches the governor or the renderer.
+                phase0Telemetry.beginEpoch(value?.packageId, switchNowNs)
                 // Category 9 Phase 0 LAT: arm at selection, where the user's wait actually begins.
-                phase0Telemetry.activation.markPackageReady(FrameClock.elapsedRealtimeNs())
+                phase0Telemetry.activation.markPackageReady(switchNowNs)
+                // WS-7: the switch path itself starts the documented 3 s warm-up on the governor and
+                // the latency probe, at the same instant as the activation arm (same generation), so
+                // the probe no longer depends on a later CameraSession callback to begin warming.
+                cameraSession?.triggerWarmup(
+                    isGpuDelegateSwitch = false,
+                    reason = "filterSwitch:${value?.packageId ?: "none"}",
+                    nowElapsedNs = switchNowNs
+                )
             }
+            // WS-2: which render-cost knobs this Lens actually uses, so the ladder skips inert
+            // AA/OIT steps instead of spending a dwell on them.
+            governor.setRenderCostApplicability(renderCostApplicabilityFor(value))
             // P2.4: a Lens switch changes both the model and its declared cap.
             refreshRtBudgetTelemetry()
         }
@@ -192,8 +221,44 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // print `n/a` in the report.
         renderOwnerTargetBytes = {
             renderGraph.ownerTargetBytes + compositionSurface.estimatedMsaaBytes
-        }
+        },
+        // WS-6 (instrumentation only): exposes the actual camera arrival rate, completed tracker
+        // rate, provider defer/in-flight counters and stage latencies in the 2 s report.
+        trackerTelemetryProvider = { trackerTelemetrySnapshot() }
     )
+
+    private fun trackerTelemetrySnapshot(): TrackerTelemetry? {
+        val session = cameraSession ?: return null
+        return TrackerTelemetry(
+            targetCadenceHz = governor.targetTrackerCadenceHz,
+            measuredTrackerRateHz = session.measuredTrackerRateHz,
+            cameraArrivalRateHz = session.measuredCameraArrivalRateHz,
+            providerCadenceDeferredCount = session.providerCadenceDeferredCount,
+            framesSkippedBeforeConversionCount = session.providerFramesSkippedBeforeConversionCount,
+            sessionCadenceThrottledCount = session.sessionCadenceThrottledCount,
+            framesDroppedCount = session.providerFramesDroppedCount,
+            inferenceInFlight = session.providerInferenceInFlight
+        )
+    }
+
+    /** End of the previous `onDrawFrame` (System.nanoTime) for the present/queue wait estimate. */
+    private var lastDrawEndNano: Long = 0L
+
+    /**
+     * WS-2: which render-cost knobs the Lens actually requests. TAA/MSAA come from the `$scene`
+     * target's anti-aliasing mode; OIT comes from the scene camera's `oitLayers`. A package with
+     * none of them gets inert AA/OIT ladder steps skipped.
+     */
+    private fun renderCostApplicabilityFor(effect: CompiledEffect?): PerformanceGovernor.RenderCostApplicability {
+        if (effect == null) {
+            return PerformanceGovernor.RenderCostApplicability(hasTaa = false, hasMsaa = false, hasOit = false)
+        }
+        val sceneTarget = effect.renderResources.renderTargets[CompiledRenderResources.SCENE_TARGET]
+        val hasTaa = sceneTarget?.antiAliasing == AntiAliasingMode.TAA
+        val hasMsaa = MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = false, taaActive = false) > 1
+        val hasOit = effect.renderResources.sceneCamera.oitLayers.isNotEmpty()
+        return PerformanceGovernor.RenderCostApplicability(hasTaa = hasTaa, hasMsaa = hasMsaa, hasOit = hasOit)
+    }
 
     /** Package the LAT probe is currently armed for; a change re-arms it. */
     private var latArmedPackageId: String? = null
@@ -899,8 +964,21 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // close the new measurement — that produced the sub-millisecond LATs on device.
         val frameLensGeneration = phase0Telemetry.activation.generation
 
-        // Category 9 Phase 0: open the frame's trace section and GPU timer. Telemetry only — nothing
-        // recorded here is read by the governor, so this cannot change rendering output.
+        // WS-3: best-effort present/queue wait. GLSurfaceView calls `eglSwapBuffers` after
+        // `onDrawFrame` returns, so the wall-clock gap between the previous return and this frame's
+        // start is the time the GL thread spent outside the frame — typically blocked in
+        // swap/queueBuffer waiting on the GPU. Gaps over PRESENT_WAIT_MAX_MS mean a pause/resume,
+        // not a swap wait, and are dropped (NaN) rather than recorded as a huge sample.
+        val presentWaitMs = if (lastDrawEndNano > 0L && drawStartNano >= lastDrawEndNano) {
+            val gapMs = (drawStartNano - lastDrawEndNano) / 1_000_000f
+            if (gapMs <= PRESENT_WAIT_MAX_MS) gapMs else Float.NaN
+        } else {
+            Float.NaN
+        }
+
+        // Category 9 Phase 0: open the frame's trace section. Telemetry only — nothing recorded
+        // here is read by the governor, so this cannot change rendering output. No GL call is made
+        // here: the GPU timer opens below, inside the timed acquisition interval.
         phase0Telemetry.onFrameStart(nowElapsedNs)
 
         // Frame-to-frame interval, from the observed GL delta and the Choreographer vsync spacing.
@@ -936,13 +1014,15 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
 
         // Clear depth buffer before Pass 1 + Passes 2–7.
         //
-        // This is the frame's first framebuffer-touching GL call, so it is where the driver acquires
-        // the next back buffer. Measured on device that acquisition is the frame's single largest cost
-        // and it is not engine work: Perfetto shows `dequeueBuffer` as a direct child of `Xelvic#frame`
-        // in 1432/1432 frames, mean 9.62 ms, 66 % of the section, with 61.8 % of dequeues blocking
-        // between 8 and 16.69 ms. It is timed here, subtracted from `cpuFrameMs` below, and reported in
-        // its own right as `bufferAcquireMs`.
+        // WS-3: the timed acquisition interval must enclose the frame's *first* GL call, because that
+        // is what dequeues the next back buffer. The GPU timer opens first (`glGenQueries` /
+        // `glBeginQuery`, or the query-drain poll) and the depth clear follows; both sit inside this
+        // interval. Previously the GPU timer opened in `onFrameStart()` — before this block — so the
+        // dequeuing call was outside the measurement and `bufferAcquireMs` read ~0.01 ms while the
+        // trace showed `dequeueBuffer` p50 13 ms nested inside `Xelvic#frame`. The interval is
+        // subtracted from `cpuFrameMs` below and reported in its own right as `bufferAcquireMs`.
         val preBufferAcquireNano = System.nanoTime()
+        phase0Telemetry.beginGpuFrame(nowElapsedNs)
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         val bufferAcquireMs = (System.nanoTime() - preBufferAcquireNano) / 1_000_000f
 
@@ -971,8 +1051,17 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
             pendingSnapshotCallback.getAndSet(null)?.invoke(null)
         } else {
-        // Spread any queued background preload GPU uploads across frames (1 upload per frame)
-        preloader?.stepGlUploads(renderGraph, renderGraph.textures, maxUploadsPerFrame = 1)
+        // Spread any queued background preload GPU uploads across frames (1 upload per frame).
+        // WS-7: during the filter-switch warm-up window only the newly selected Lens's own pending
+        // resources are drained; preloaded neighbour packages wait so their uploads stay off the
+        // switch frames.
+        val warmupPrioritizePkg = if (governor.isInWarmup(nowElapsedNs / 1_000_000L)) activeEffect?.packageId else null
+        preloader?.stepGlUploads(
+            renderGraph,
+            renderGraph.textures,
+            maxUploadsPerFrame = 1,
+            prioritizePackageId = warmupPrioritizePkg
+        )
 
         if (pipeline != null && effect != null) {
             // 1. Single-face fast path: return the primary FaceState directly with no List
@@ -1098,10 +1187,21 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // instead of suppressing demotion forever. Both use the elapsed-realtime clock the governor's
         // `nowMs` uses.
         governor.setDisplayCadenceMs(phase0Telemetry.pacing.cadenceMs)
+        // WS-2: pass the full bottleneck cause (freshness and session epoch are enforced inside the
+        // governor). `lastAttributionNs` is Long.MIN_VALUE before the first verdict, which the
+        // governor treats as stale/unavailable → conservative legacy fallback.
+        val attributionBottleneck = phase0Telemetry.attributor.current
         governor.reportFrameAttribution(
-            displayCapped = phase0Telemetry.attributor.current == Bottleneck.DISPLAY_CAPPED,
+            displayCapped = attributionBottleneck == Bottleneck.DISPLAY_CAPPED,
             cadenceMs = phase0Telemetry.pacing.cadenceMs,
-            atMs = phase0Telemetry.lastAttributionNs / 1_000_000L
+            atMs = phase0Telemetry.lastAttributionNs / 1_000_000L,
+            loadCause = when (attributionBottleneck) {
+                Bottleneck.GPU_BOUND -> PerformanceGovernor.LoadCause.GPU_BOUND
+                Bottleneck.CPU_BOUND -> PerformanceGovernor.LoadCause.CPU_BOUND
+                Bottleneck.TRACKER_WAIT -> PerformanceGovernor.LoadCause.TRACKER_WAIT
+                Bottleneck.PRESENT_LIMITED -> PerformanceGovernor.LoadCause.PRESENT_LIMITED
+                else -> PerformanceGovernor.LoadCause.UNKNOWN
+            }
         )
         governor.recordFrameDuration(
             durationMs = frameIntervalMs,
@@ -1132,8 +1232,17 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             vsyncTimestampNs = latestChoreographerFrameTimeNs,
             thermalStatus = governor.thermalStatus,
             memoryPressured = governor.thermalMonitor.isMemoryPressured,
-            nowNs = nowElapsedNs
+            nowNs = nowElapsedNs,
+            // WS-3: present/queue wait, measured outside onDrawFrame (see top of this method).
+            presentWaitMs = presentWaitMs,
+            // WS-6: result age only while tracking; stage latencies only when positive, so an
+            // unmeasured/zero default never drags a percentile toward zero.
+            trackerAgeMs = if (currentFaceState?.lifecycle == FaceLifecycle.State.TRACKING) resultAgeMs else Float.NaN,
+            conversionMs = if (convMs.isFinite() && convMs > 0f) convMs else Float.NaN,
+            inferenceMs = if (infMs.isFinite() && infMs > 0f) infMs else Float.NaN
         )
+        // End of this frame; the next frame's start minus this instant is its present/queue wait.
+        lastDrawEndNano = System.nanoTime()
     }
 
     /**

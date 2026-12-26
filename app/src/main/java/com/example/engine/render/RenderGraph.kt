@@ -1811,10 +1811,14 @@ class RenderGraph {
             }
             val node = effect.nodes[idx]
             val effectName = PostRenderer.normalizeEffectName(node.postEffect ?: "")
-            scales[i] = if (PostRenderer.isScalablePostEffect(effectName)) {
-                TierPolicy.resolvePostScale(node.id, effectName, tierConfig)
-            } else {
-                1f
+            scales[i] = when {
+                PostRenderer.isScalablePostEffect(effectName) ->
+                    TierPolicy.resolvePostScale(node.id, effectName, tierConfig)
+                // WS-4: device-gated effects (blur) read only the overlay-injected map, so an
+                // authored tier override can never scale them on a capable device.
+                PostRenderer.isDeviceGatedScalablePostEffect(effectName) ->
+                    TierPolicy.resolveDeviceGatedPostScale(node.id, effectName, tierConfig)
+                else -> 1f
             }
         }
         return scales

@@ -78,6 +78,13 @@ class GovernorPreloadStep6UnitTest {
         assertEquals("Must not degrade before 1.5s sustained high p95", 30, gov.targetTrackerCadenceHz)
 
         // At 15_050 ms (>= 1500ms of >40ms p95): first degradation step triggers!
+        // WS-2: measured CPU contention selects the tracker-cadence step.
+        gov.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = Float.NaN,
+            atMs = 15_050L,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
         gov.recordFrameDuration(durationMs = 42.0f, nowMs = 15_050L)
         assertEquals("First degradation must reduce tracker cadence from 30Hz to 24Hz", 24, gov.targetTrackerCadenceHz)
 
@@ -116,6 +123,14 @@ class GovernorPreloadStep6UnitTest {
             }
             // Advance past 1.5-second demotion hysteresis
             t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+            // WS-2: this test walks the tracker-first ladder, which requires demonstrated CPU
+            // contention (tracker cadence is never reduced on a missing/stale attribution).
+            gov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = t,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             gov.recordFrameDuration(durationMs = 45.0f, nowMs = t)
         }
 
@@ -203,6 +218,13 @@ class GovernorPreloadStep6UnitTest {
         t += PerformanceGovernor.DWELL_WINDOW_MS + 100L
         gov.recordFrameDuration(durationMs = 14.0f, nowMs = t)
         t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+        // WS-2: the graded thermal ladder takes the tracker step only on demonstrated CPU contention.
+        gov.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = Float.NaN,
+            atMs = t,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
         gov.recordFrameDuration(durationMs = 14.0f, nowMs = t)
 
         assertEquals("Elevated thermal status must trigger governor degradation", 24, gov.targetTrackerCadenceHz)
@@ -687,6 +709,13 @@ class GovernorPreloadStep6UnitTest {
                 governor.recordFrameDuration(durationMs = 45.0f, nowMs = t)
             }
             t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+            // WS-2: demonstrated CPU contention for the tracker-first ladder order.
+            governor.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = t,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             governor.recordFrameDuration(durationMs = 45.0f, nowMs = t)
         }
 
@@ -784,6 +813,13 @@ class GovernorPreloadStep6UnitTest {
                 high.recordFrameDuration(durationMs = 45.0f, nowMs = t)
             }
             t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+            // WS-2: demonstrated CPU contention for the tracker-first ladder order.
+            high.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = t,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             high.recordFrameDuration(durationMs = 45.0f, nowMs = t)
         }
 

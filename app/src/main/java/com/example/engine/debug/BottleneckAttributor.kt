@@ -97,12 +97,19 @@ class BottleneckAttributor {
         // Present/buffer starvation. Deliberately last: the CPU, GPU, encoder and tracker checks above
         // win whenever they have evidence, so a dominant back-buffer wait can never mask a genuine
         // compute/GPU overload. Both the frame interval and this wait are p95s over the same
-        // 120-sample window in Phase0Telemetry, so the share is a like-for-like comparison.
+        // time-bounded window in Phase0Telemetry, so the share is a like-for-like comparison.
+        // Two distinct present-path waits qualify: the dequeue wait before the first GL call
+        // (`bufferAcquireMs`) and the swap/queue wait after `onDrawFrame` returns (`presentWaitMs`,
+        // best-effort). Either one over half the frame means the present path is the limit.
         val buffer = input.bufferAcquireMs
-        if (input.bufferAcquireAvailability == MetricAvailability.MEASURED &&
+        val dequeueLimited = input.bufferAcquireAvailability == MetricAvailability.MEASURED &&
             buffer.isFinite() && buffer > 0f &&
             buffer >= frame * PRESENT_LIMIT_SHARE
-        ) {
+        val present = input.presentWaitMs
+        val swapLimited = input.presentWaitAvailability == MetricAvailability.MEASURED &&
+            present.isFinite() && present > 0f &&
+            present >= frame * PRESENT_LIMIT_SHARE
+        if (dequeueLimited || swapLimited) {
             return Bottleneck.PRESENT_LIMITED
         }
 
@@ -138,10 +145,12 @@ class BottleneckAttributor {
         }
 
         Bottleneck.GPU_BOUND ->
-            "gpu ${fmt(input.gpuMs)}ms > ${GPU_BOUND_MS.toInt()}ms (reference GPU-bound threshold)"
+            "gpu ${fmt(input.gpuMs)}ms > ${GPU_BOUND_MS.toInt()}ms (reference GPU-bound threshold) " +
+                "(cpu=${fmt(input.cpuDrawMs)}ms present=${fmt(input.presentWaitMs)}ms)"
 
         Bottleneck.CPU_BOUND ->
-            "cpuDraw ${fmt(input.cpuDrawMs)}ms > ${(CPU_SHARE * 100).toInt()}% of frame ${fmt(input.frameIntervalMs)}ms"
+            "cpuDraw ${fmt(input.cpuDrawMs)}ms > ${(CPU_SHARE * 100).toInt()}% of frame ${fmt(input.frameIntervalMs)}ms " +
+                "(gpu=${fmt(input.gpuMs)}ms present=${fmt(input.presentWaitMs)}ms)"
 
         Bottleneck.ENCODER_BOUND ->
             "encoderDrain ${fmt(input.encoderDrainMs)}ms > ${(ENCODER_SHARE * 100).toInt()}% of frame ${fmt(input.frameIntervalMs)}ms"
@@ -150,19 +159,21 @@ class BottleneckAttributor {
             "tracker age ${fmt(input.trackerAgeMs)}ms > ${TRACKER_AGE_MS.toInt()}ms"
 
         Bottleneck.PRESENT_LIMITED ->
-            "buffer acquire ${fmt(input.bufferAcquireMs)}ms is " +
+            "buffer acquire ${fmt(input.bufferAcquireMs)}ms / present wait ${fmt(input.presentWaitMs)}ms is " +
                 "${(PRESENT_LIMIT_SHARE * 100).toInt()}%+ of frame ${fmt(input.frameIntervalMs)}ms " +
                 "(cpu=${fmt(input.cpuDrawMs)}ms gpu=${fmt(input.gpuMs)}ms)"
 
         Bottleneck.DISPLAY_CAPPED ->
             "frame ${fmt(input.frameIntervalMs)}ms at panel cadence ${fmt(input.cadenceMs)}ms with no engine cost accounting for it"
 
-        Bottleneck.UNKNOWN -> buildString(96) {
+        Bottleneck.UNKNOWN -> buildString(128) {
             append("frame ").append(fmt(input.frameIntervalMs)).append("ms; ")
             if (!input.gpuMs.isFinite()) append("gpuTime=UNAVAILABLE ")
             if (!input.cadenceMs.isFinite()) append("cadence=UNAVAILABLE ")
-            if (!input.encoderDrainMs.isFinite()) append("encoderDrain=UNAVAILABLE")
-        }.trim()
+            if (!input.encoderDrainMs.isFinite()) append("encoderDrain=UNAVAILABLE ")
+            append("cpu=").append(fmt(input.cpuDrawMs)).append("ms ")
+            append("present=").append(fmt(input.presentWaitMs)).append("ms")
+        }
     }
 
     private fun fmt(value: Float): String =
@@ -253,6 +264,14 @@ class AttributionInputs {
     var bufferAcquireMs: Float = Float.NaN
     var bufferAcquireAvailability: MetricAvailability = MetricAvailability.UNAVAILABLE
 
+    /**
+     * Best-effort present/queue wait p95: the wall-clock gap between the end of one `onDrawFrame` and
+     * the start of the next, i.e. time the GL thread spent outside the frame (typically blocked in
+     * `eglSwapBuffers`/`queueBuffer`). `NaN`/`UNAVAILABLE` means it was not measured, never zero.
+     */
+    var presentWaitMs: Float = Float.NaN
+    var presentWaitAvailability: MetricAvailability = MetricAvailability.UNAVAILABLE
+
     fun reset() {
         frameIntervalMs = Float.NaN
         cpuDrawMs = Float.NaN
@@ -266,5 +285,7 @@ class AttributionInputs {
         trackerAgeMs = Float.NaN
         bufferAcquireMs = Float.NaN
         bufferAcquireAvailability = MetricAvailability.UNAVAILABLE
+        presentWaitMs = Float.NaN
+        presentWaitAvailability = MetricAvailability.UNAVAILABLE
     }
 }

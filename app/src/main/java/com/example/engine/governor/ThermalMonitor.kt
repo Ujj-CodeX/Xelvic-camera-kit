@@ -48,24 +48,50 @@ class ThermalMonitor(private val context: Context? = null) : ComponentCallbacks2
         const val RECOVERY_AVAILABLE_FRACTION = 0.08f
 
         /**
-         * Classifies whether the current physical device is low-end based on RAM and CPU cores.
-         * Low-end devices start at the lowest tier (C) and promote after headroom;
-         * high-end devices start at the highest tier (A).
+         * WS-1: 4 GB-class RAM boundary, in bytes of **usable** total RAM (`MemoryInfo.totalMem`).
+         * Android reserves part of a 4 GB device, so it reports roughly 3.6–3.9 GB; a 6 GB device
+         * reports > 5 GB. The old 3.6e9 threshold sat 48 MB below the POCO's 3,648,552,960 bytes and
+         * classified that entry device as capable.
+         */
+        const val LOW_END_TOTAL_RAM_MAX_BYTES = 4_000_000_000L
+
+        /**
+         * Pure entry-device classification (WS-1). Returns true when the device should **start** at
+         * Tier B instead of Tier A.
+         *
+         * This is initial quality-tier selection only — it never lowers the capability ceiling and
+         * never permanently prohibits Tier A: an entry device starts at B and may promote to A on
+         * sustained headroom. Only a positively matched weak-GPU profile
+         * ([DeviceProfile.GpuClass.LOW]) lowers the ceiling.
+         *
+         * RAM is compared against the 4 GB-class byte boundary independently of core count, so an
+         * 8-core entry SoC is not masked by its core count.
+         */
+        fun isEntryDevice(totalRamBytes: Long, cores: Int, isLowRamDevice: Boolean): Boolean {
+            if (isLowRamDevice) return true
+            if (totalRamBytes in 1..LOW_END_TOTAL_RAM_MAX_BYTES) return true
+            return cores <= 4
+        }
+
+        /**
+         * Classifies whether the current physical device is entry-class based on RAM and CPU cores.
+         * Entry devices start at Tier B (not C) and promote after headroom; capable devices start at
+         * Tier A. The capability ceiling is Tier A for both classes.
          */
         fun detectLowEndDevice(context: Context?): Boolean {
             if (context == null) return false
             return try {
+                var isLowRamDevice = false
+                var totalRamBytes = -1L
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 if (am != null) {
-                    if (am.isLowRamDevice) return true
+                    isLowRamDevice = am.isLowRamDevice
                     val memInfo = ActivityManager.MemoryInfo()
                     am.getMemoryInfo(memInfo)
-                    val totalRamBytes = memInfo.totalMem
-                    // Treat devices with <= 3.5 GB RAM or <= 4 cores as low-end
-                    if (totalRamBytes in 1..(3_600_000_000L)) return true
+                    totalRamBytes = memInfo.totalMem
                 }
                 val cores = Runtime.getRuntime().availableProcessors()
-                cores <= 4
+                isEntryDevice(totalRamBytes, cores, isLowRamDevice)
             } catch (e: Exception) {
                 false
             }

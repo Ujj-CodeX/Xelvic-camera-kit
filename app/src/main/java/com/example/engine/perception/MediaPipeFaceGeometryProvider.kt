@@ -1168,10 +1168,11 @@ class MediaPipeFaceGeometryProvider @JvmOverloads constructor(
     private val totalImageProxyClosedCounter = AtomicInteger(0)
     private val activeHeldImageProxyCounter = AtomicInteger(0)
 
-    val framesDroppedCount: Int get() = framesDroppedCounter.get()
+    override val framesDroppedCount: Int get() = framesDroppedCounter.get()
     val pendingReplacedCount: Int get() = pendingReplacedCounter.get()
     val overlappedConversionCount: Int get() = overlappedConversionCounter.get()
-    val providerCadenceDeferredCount: Int get() = providerCadenceDeferredCounter.get()
+    override val providerCadenceDeferredCount: Int get() = providerCadenceDeferredCounter.get()
+    override val inferenceInFlight: Boolean get() = isInferenceInFlight.get()
     override val framesSkippedBeforeConversionCount: Int get() = framesSkippedBeforeConversionCounter.get()
     val watchdogResetCount: Int get() = watchdogResetCounter.get()
     val staleCallbackIgnoredCount: Int get() = staleCallbackIgnoredCounter.get()

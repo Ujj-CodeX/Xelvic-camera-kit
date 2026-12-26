@@ -234,6 +234,14 @@ class GovernorWarmupAndFloorUnitTest {
             reason = "delegateSwitch:GPU"
         )
         assertEquals(warmupStartMs + 5_000L, govSustained.warmupUntilMs)
+        // WS-2: measured CPU contention is required for the cadence step; keep it fresh for the
+        // 2 s loop below.
+        govSustained.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = Float.NaN,
+            atMs = warmupStartMs,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
 
         // Feed sustained 120ms frames for 2.0 seconds inside the 5s warm-up window:
         // Only the very first >100ms frame is ignored; subsequent consecutive >100ms frames enter frameWindow
@@ -461,6 +469,14 @@ class GovernorWarmupAndFloorUnitTest {
                 highEndGov.recordFrameDuration(durationMs = 45.0f, nowMs = tMs)
             }
             tMs += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+            // WS-2: tracker steps require demonstrated CPU/tracker contention; this test walks the
+            // tracker-first ladder under frame overload.
+            highEndGov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = tMs,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             highEndGov.recordFrameDuration(durationMs = 45.0f, nowMs = tMs)
         }
 
@@ -582,6 +598,13 @@ class GovernorWarmupAndFloorUnitTest {
             gov.recordFrameDuration(durationMs = 44.5f, nowMs = tMs, isContinuousRender = true)
         }
         tMs += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+        // WS-2: demonstrated CPU contention is what selects the tracker-cadence step.
+        gov.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = Float.NaN,
+            atMs = tMs,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
         gov.recordFrameDuration(durationMs = 44.5f, nowMs = tMs, isContinuousRender = true)
 
         assertEquals(24, gov.targetTrackerCadenceHz)

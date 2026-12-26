@@ -19,8 +19,15 @@ import java.util.Locale
  * string it has never seen. `UNKNOWN` changes nothing, which is the project's standing policy for
  * a signal it cannot interpret (`latMs`, `UNAVAILABLE`, `residentRamMb`: absent over fabricated).
  *
- * [GpuClass.MID] exists so a later refinement can act on it; nothing consumes it today —
- * [PerformanceGovernor.applyDeviceProfile] acts only on [GpuClass.LOW].
+ * [GpuClass.ENTRY] (WS-1) is a positively matched entry-tier modern GPU (Adreno 6xx low tokens,
+ * Mali-G5x/G31). It selects the **initial** quality tier (Tier B) only and never lowers the ceiling:
+ * Tier A stays attainable on evidence. [GpuClass.LOW] is a genuinely weak pre-2018 GPU family and
+ * lowers the capability ceiling one-way to Tier B. [GpuClass.MID] exists so a later refinement can
+ * act on it; nothing consumes it today.
+ *
+ * The family tables match exact model tokens rather than broad prefixes: "adreno (tm) 6" and
+ * "mali-g" previously swept entry GPUs into [GpuClass.HIGH]. Anything not explicitly listed is
+ * [GpuClass.UNKNOWN].
  *
  * ### The startup probe is deliberately not here
  *
@@ -47,6 +54,12 @@ data class DeviceProfile(
 
         /** A recognised weak GPU family. Lowers the capability ceiling to Tier B. */
         LOW,
+
+        /**
+         * A recognised entry-tier modern GPU. Selects starting Tier B when the device otherwise
+         * started at A; does **not** lower the capability ceiling — Tier A remains attainable.
+         */
+        ENTRY,
 
         /** No usable signal. Changes nothing — never guess a device is weak. */
         UNKNOWN
@@ -83,17 +96,35 @@ data class DeviceProfile(
         )
 
         /**
-         * Recognised modern families. Only used to distinguish a known-capable GPU from an unknown
-         * one for reporting; both leave the ceiling untouched.
+         * Positively matched entry-tier modern GPU tokens (WS-1): Adreno 6xx low tiers and
+         * Mali-G5x/G31. Exact model tokens, never a family prefix. These select starting Tier B
+         * only; they never lower the capability ceiling.
+         */
+        private val ENTRY_RENDERER_FAMILIES = listOf(
+            "adreno (tm) 610", "adreno (tm) 612", "adreno (tm) 613",
+            "adreno (tm) 616", "adreno (tm) 619",
+            "mali-g31", "mali-g51", "mali-g52", "mali-g57"
+        )
+
+        /**
+         * Recognised capable modern families. Exact model tokens rather than broad prefixes
+         * ("adreno (tm) 6", "mali-g" previously swept entry GPUs into HIGH). Only used to
+         * distinguish a known-capable GPU from an unknown one for reporting; both leave the ceiling
+         * untouched.
          */
         private val HIGH_RENDERER_FAMILIES = listOf(
-            "adreno (tm) 6", "adreno (tm) 7", "adreno (tm) 8",
-            "mali-g", "powervr rogue ge9", "powervr rogue gt", "apple gpu", "xclipse"
+            "adreno (tm) 640", "adreno (tm) 642", "adreno (tm) 650", "adreno (tm) 660",
+            "adreno (tm) 662", "adreno (tm) 670", "adreno (tm) 675", "adreno (tm) 680",
+            "adreno (tm) 685", "adreno (tm) 690", "adreno (tm) 7", "adreno (tm) 8",
+            "mali-g76", "mali-g77", "mali-g78", "mali-g610", "mali-g615", "mali-g620",
+            "mali-g710", "mali-g715", "mali-g720", "immortalis",
+            "powervr rogue ge9", "powervr rogue gt", "apple gpu", "xclipse"
         )
 
         /**
          * Classifies a renderer/vendor pair. Never guesses: only a recognised weak family yields
-         * [GpuClass.LOW], and only a recognised modern family yields [GpuClass.HIGH].
+         * [GpuClass.LOW], only a recognised entry family yields [GpuClass.ENTRY], and only a
+         * recognised capable family yields [GpuClass.HIGH].
          */
         fun classify(
             renderer: String?,
@@ -106,6 +137,7 @@ data class DeviceProfile(
             }
             val gpuClass = when {
                 LOW_RENDERER_FAMILIES.any { text.contains(it) } -> GpuClass.LOW
+                ENTRY_RENDERER_FAMILIES.any { text.contains(it) } -> GpuClass.ENTRY
                 HIGH_RENDERER_FAMILIES.any { text.contains(it) } -> GpuClass.HIGH
                 else -> GpuClass.UNKNOWN
             }

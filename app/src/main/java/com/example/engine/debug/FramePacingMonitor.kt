@@ -18,9 +18,13 @@ package com.example.engine.debug
  *  - **Cadence is [MetricAvailability.ESTIMATED]** until at least two distinct vsync timestamps have
  *    been observed, because a single interval cannot distinguish a dropped frame from a slower panel.
  */
-class FramePacingMonitor(capacity: Int = 120) {
+class FramePacingMonitor(
+    capacity: Int = 120,
+    /** WS-3: interval percentiles are bounded in time as well as samples. */
+    statsWindowNs: Long = 1_500_000_000L
+) {
 
-    private val intervals = RollingStats(capacity)
+    private val intervals = TimedRollingStats(capacity, statsWindowNs)
 
     /**
      * Per-frame miss flags for the same window the interval percentiles use. A **cumulative** miss
@@ -54,9 +58,10 @@ class FramePacingMonitor(capacity: Int = 120) {
      *
      * @param frameIntervalMs interval actually elapsed between the two vsyncs the frame spans.
      * @param vsyncTimestampNs the raw vsync timestamp, used only to estimate the panel period.
+     * @param nowNs elapsed-realtime timestamp used to age samples out of the time-bounded window.
      */
-    fun recordFrame(frameIntervalMs: Float, vsyncTimestampNs: Long) {
-        intervals.add(frameIntervalMs)
+    fun recordFrame(frameIntervalMs: Float, vsyncTimestampNs: Long, nowNs: Long = vsyncTimestampNs) {
+        intervals.add(frameIntervalMs, if (nowNs > 0L) nowNs else 0L)
         frameCount++
 
         if (vsyncTimestampNs > 0L && vsyncTimestampNs != lastVsyncNs) {

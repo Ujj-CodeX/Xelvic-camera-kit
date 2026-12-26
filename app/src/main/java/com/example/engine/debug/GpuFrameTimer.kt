@@ -23,10 +23,12 @@ package com.example.engine.debug
 class GpuFrameTimer(
     private val backend: GpuTimerBackend,
     private val statsCapacity: Int = 120,
-    private val pendingCapacity: Int = 4
+    private val pendingCapacity: Int = 4,
+    /** WS-3: the GPU p95 window is bounded in time as well as samples (see [TimedRollingStats]). */
+    statsWindowNs: Long = DEFAULT_STATS_WINDOW_NS
 ) {
 
-    private val stats = RollingStats(statsCapacity)
+    private val stats = TimedRollingStats(statsCapacity, statsWindowNs)
 
     /** In-flight query names (0 == empty slot). A query is "in flight" once ended, until read. */
     private val pending = IntArray(pendingCapacity)
@@ -70,9 +72,9 @@ class GpuFrameTimer(
      * Opens a GPU timer for this frame. Also drains any completed results from earlier frames — this
      * is the only place results are read, which is what keeps the read off the critical path.
      */
-    fun beginFrame() {
+    fun beginFrame(nowNs: Long = Long.MIN_VALUE) {
         if (!isSupported) return
-        poll()
+        poll(nowNs)
         if (activeQuery != 0) return
         val id = try {
             backend.genQuery()
@@ -114,7 +116,7 @@ class GpuFrameTimer(
      * Reads every completed pending result without waiting: `isResultAvailable` first, and only the
      * completed ones are read back. Disjoint results are discarded in bulk.
      */
-    fun poll() {
+    fun poll(nowNs: Long = Long.MIN_VALUE) {
         if (!isSupported) return
         if (isDisjoint()) {
             discardPending()
@@ -140,7 +142,9 @@ class GpuFrameTimer(
             if (ns >= 0L) {
                 val ms = ns / 1_000_000.0f
                 lastGpuFrameMs = ms
-                stats.add(ms)
+                // No timestamp supplied (headless callers/tests): record at 0 so the window behaves
+                // as a pure sample-count window until a clock is threaded through.
+                stats.add(ms, if (nowNs == Long.MIN_VALUE) 0L else nowNs)
                 sampleCount++
             }
         }
@@ -179,6 +183,16 @@ class GpuFrameTimer(
     /** Queries closed but not yet read — the results in flight. Diagnostic/test seam. */
     val pendingResultCount: Int get() = pendingCount
 
+    /**
+     * WS-3 epoch boundary: clears the rolling sample window and its availability. In-flight queries
+     * are left alone so the GL state machine is untouched by a telemetry epoch change.
+     */
+    fun resetStats() {
+        stats.reset()
+        sampleCount = 0L
+        lastGpuFrameMs = Float.NaN
+    }
+
     fun gpuFrameMsP50(): Float = stats.p50()
     fun gpuFrameMsP95(): Float = stats.p95()
 
@@ -191,6 +205,11 @@ class GpuFrameTimer(
         pendingCount = 0
         for (i in pending.indices) pending[i] = 0
         stats.reset()
+    }
+
+    companion object {
+        /** Default time bound for the GPU frame-time window (matches Phase0Telemetry). */
+        const val DEFAULT_STATS_WINDOW_NS = 1_500_000_000L
     }
 }
 

@@ -264,14 +264,17 @@ fun CameraScreen(
         // Prefetch at the governor's live tier cap instead of the 1024 default.
         filterRepository.textureCapProvider = { cameraController.governor.maxTextureSize }
         // D7: warm-up ends when the active effect's resources are prepared, not by clock alone.
+        // WS-7: readiness is scoped to the context generation the shaders were warmed for, so a
+        // GPU stage left over from a previous EGL context cannot end the warm-up early.
         cameraController.governor.warmupResourceReady = {
             val activeId = filterRepository.activeEffect.value?.packageId
             if (activeId == null) {
                 true
             } else {
-                val stages = filterRepository.preloader.getCompletedStages(activeId)
-                PackagePreloader.Stage.GPU_RESOURCES_BUILT in stages &&
-                    PackagePreloader.Stage.SHADERS_WARMED in stages
+                filterRepository.preloader.isWarmupReady(
+                    activeId,
+                    filterRepository.preloader.warmedContextGeneration
+                )
             }
         }
     }

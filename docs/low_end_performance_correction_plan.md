@@ -461,63 +461,84 @@ requires another's code to be written first except where noted.
 ### WS-1 (P0) — Capability classification for entry-tier devices (fixes D-01)
 
 - **Problem:** 3.65 GB / 8-core / Adreno 6xx device runs Tier A; Tier B/C overrides never execute.
-- **Proposed change (design only):**
-  - Align `detectLowEndDevice` with byte-accurate RAM accounting: compare `totalMem` to the intended
-    class boundary (e.g. ≤ 4 GB-class usable RAM or the documented 3.75–4.0 GB band) and do not let an
-    8-core count mask a low-RAM/entry SoC; fix the KDoc (C vs B).
-  - Extend `DeviceProfile` with an entry-tier GPU family (e.g. Adreno 6xx low tiers by exact renderer
-    token, Mali-G57-class) or SoC-class signal, positively matched and evidence-gated; keep UNKNOWN
-    as no-op; keep `applyDeviceProfile` one-way (lower ceiling only). Note lowering `ceilingTier` to B
-    already makes `reset()` derive `currentTier = ceilingTier = B` (lines 996-1000), so the starting
-    tier follows without changing the capability/runtime separation (D6).
+- **Proposed change (implemented — see `low_end_performance_correction_delivery.md`):**
+  - Align `detectLowEndDevice` with byte-accurate RAM accounting: compare `totalMem` to the 4 GB-class
+    usable-RAM boundary (`LOW_END_TOTAL_RAM_MAX_BYTES = 4_000_000_000`, covering the 3.6–3.9 GB a 4 GB
+    device reports) independently of core count, so an 8-core entry SoC is not masked by its core count;
+    fix the KDoc (entry devices start at Tier B, not C).
+  - **Separate the capability ceiling from initial quality-tier selection.** RAM/core entry
+    classification and a positively matched entry-tier GPU family (`GpuClass.ENTRY`, exact tokens such
+    as Adreno 610/612/613/616/619 and Mali-G31/G51/G52/G57) only select **starting** Tier B (with the
+    entry starting analysis size / texture cap). They never lower `ceilingTier`, so Tier A remains
+    attainable by promotion on sustained headroom. `reset()` re-derives the runtime tier from the
+    starting tier as before, and promotion can climb from B to A.
+  - Correct the overly broad GPU-family tables: replace family prefixes (`"adreno (tm) 6"`, `"mali-g"`)
+    with exact model tokens. Capable families (`HIGH`: Adreno 640/642/650/660/662/670/675/680/685/690,
+    Adreno 7xx/8xx, Mali-G76/G77/G78/G610/G615/G620/G710/G715/G720, Immortalis, PowerVR Rogue GE9/GT,
+    Apple GPU, Xclipse) are reporting-only; anything unrecognised stays `UNKNOWN` (no-op).
+  - Keep the one-way capability safeguard: only a positively matched weak pre-2018 GPU family
+    (`GpuClass.LOW`: Mali-400/450/T7xx/T8xx, Adreno 304–506, PowerVR Rogue GE8) lowers `ceilingTier`
+    to Tier B, once, never upward; an `ENTRY` or `HIGH` profile can never raise it. Nothing rewrites
+    the runtime tier or a published plan mid-session (D6).
   - Align the runtime class with the Category 9 `device_class` taxonomy (entry/mid/flagship) so capture
     metadata and runtime policy share one definition.
 - **Non-goals:** no change on flagship/mid devices; no raising of any ceiling; no change to `minTier`
-  content floor; no change to tier override semantics; `xfilter/3` untouched.
-- **Acceptance criteria:**
-  - Unit: 3,648,552,960-byte / 8-core / Adreno-6xx fixture classifies entry; 12 GB flagship stays A;
-    unknown renderer stays UNKNOWN; ceiling lowering is one-way; `reset()` logs `tier=B` and
-    `maxAttainableTier()==B` for entry; content floor `minTier:"A"` still composes with the documented
-    cap note. Existing governor/capability tests updated for the new class with explicit contract notes.
-  - Device: POCO reset logs `tier=B cadence=30Hz`; `ref_natural_beauty`, `botanical_blush`, `ref_beauty`,
-    `cartoon_puff_lite` run with their authored Tier B scales (trace + tier line); flagship capture
+  content floor; no change to tier override semantics; `xfilter/3` untouched; no rendering change.
+- **Acceptance criteria (updated for the ceiling/starting-tier separation):**
+  - Unit: the 3,648,552,960-byte / 8-core fixture classifies entry (`isEntryDevice == true`) and the
+    inclusive 4,000,000,000-byte boundary is entry while 4,000,000,001 bytes / 8 cores is not; a 12 GB
+    flagship stays A; Adreno 613 / Mali-G57 classify `ENTRY`, Adreno 640 / Mali-G76 classify `HIGH`,
+    broad-prefix matches such as Adreno 615 / Mali-G71 classify `UNKNOWN` (never HIGH), and weak
+    families classify `LOW`; an entry device starts at Tier B with `ceilingTier == A` and
+    `maxAttainableTier() == A`, and promotes to Tier A on sustained headroom; `applyDeviceProfile(ENTRY)`
+    lowers only the starting tier (no retroactive runtime-tier rewrite) and leaves the ceiling at A;
+    ceiling lowering by `LOW` is one-way and `ENTRY`/`HIGH` cannot raise it; content floor
+    `minTier:"A"` still wins over the entry starting tier; the documented cap note appears only for a
+    `LOW`-capped ceiling; capable-device capability is unchanged for HIGH/UNKNOWN profiles.
+  - Device: POCO reset logs `tier=B cadence=30Hz`; `maxAttainableTier()==A` and sustained headroom
+    promotes the device to Tier A; while at Tier B `ref_natural_beauty`, `botanical_blush`, `ref_beauty`
+    and `cartoon_puff_lite` run with their authored Tier B scales (trace + tier line); flagship capture
     remains Tier A with no scale change; steady FPS on those filters improves vs this baseline.
 
 ### WS-2 (P0) — Governor session model and GPU-aware ladder (fixes D-02, D-03, D-07)
 
+- **Status:** **implemented** — see `low_end_performance_correction_delivery.md` §0a.
 - **Problem:** resets wipe the ladder every switch; GPU-bound overload triggers only CPU tracker
   cadence; inert steps gate the useful step; 40 ms budget permits ~25 FPS.
-- **Proposed change (design only):**
-  - Separate "session reset on content change" from "load state": keep the Phase 0/Phase 3 device
-    latches (thermal/memory) preserved exactly as now, but on a Lens switch do not clear the frame
-    window/dwell for an overload that is still present — or, equivalently, carry a bounded minimum
-    urgency across the switch and start the documented 3 s **warm-up** (single isolated >100 ms hitch
-    ignored; sustained slowness not hidden). Reset content-scoped state (package frame budget, package
-    minTier, published plan, display-cap evidence, transition reason) under a session generation id so
-    S3-4 still prevents stale backoff/transition text across Lens switches.
-  - Make overload response **bottleneck-aware**: when attribution is `GPU_BOUND`, select only steps
-    that reduce GPU work for the current path (new GPU-shed overlay from WS-4/WS-5, tier demotion,
-    texture cap, AA/OIT only when those targets exist); move tracker cadence/analysis-size steps to
-    tracker-cost or CPU-contention causes. Never demote tracker cadence first for a GPU-bound frame.
-  - Make each step observable/applicable: skip steps whose knob has no effect for the current package
-    (no TAA/MSAA/OIT targets, no analysis-size room) so dwell time is not spent on no-ops; keep the
-    existing order for thermal SEVERE/FLOOR/SUSPEND paths (Phase 3 contract untouched).
-  - Replace the frame-count p95 window with a window that is bounded in both frames and time (e.g.
-    max(last 60 frames, last 1.5 s)) so 10–15 FPS filters behave like 60 FPS ones.
-  - Decide and version the frame budget policy: at 60 Hz, an explicit overload threshold at or below
-    the 30 FPS boundary (e.g. ≥ cadence×1.5 or ≥ cadence×1.9) as a governor constant with tests;
-    preserve `maxFrameP95Ms` package override semantics (P2.4) and display-capped suppression.
-  - Execute `reset()` synchronously on the GL render thread (or hand off via a pending-session generation
-    checked in `evaluate`/`publishQualityPlan`) so main-thread reset cannot race GL/analysis reads.
+- **Implemented change:**
+  - Separate "session reset on content change" from "load state": `resetForLensSwitch` keeps the
+    Phase 0/Phase 3 device latches (thermal/memory) preserved exactly as before, clears all
+    package-scoped state (frame budget, `packageMinTier`, published plan, attribution, transition
+    reason) under a bumped session generation, satisfies the dwell at the switch, carries a **bounded**
+    one-shot urgency credit (3 s expiry) when the previous Lens was overloaded, and starts the
+    documented 3 s **warm-up** (single isolated >100 ms hitch ignored; sustained slowness not hidden).
+  - Bottleneck-aware arbitration via fresh `LoadCause` attribution: `CPU_BOUND`/`TRACKER_WAIT`
+    (and the opt-in tracker-cost path) select tracker steps first; `GPU_BOUND` selects only
+    applicable GPU-relief steps (AA → OIT → tier → texture → occluders → preview). Stale,
+    previous-epoch or absent attribution is `UNKNOWN` and falls back to the applicable render-cost
+    ladder **without** touching tracker cadence: tracker steps require demonstrated tracker/CPU
+    contention, never merely missing or stale attribution.
+  - Applicability: `RenderCostApplicability` (set by the view from `$scene` anti-aliasing and
+    `sceneCamera.oitLayers`) makes inert TAA/MSAA/OIT steps skipped; thermal SEVERE/FLOOR/SUSPEND
+    paths are untouched (Phase 3 contract).
+  - Frame budget: `OVERLOAD_CADENCE_MULTIPLIER = 1.9f` caps the measured-cadence budget at
+    `cadence × 1.9` (31.67 ms at 60 Hz, inside the 33.33 ms 30 FPS boundary); no-cadence stays
+    40 / 34 ms; package `maxFrameMsP95` and display-capped suppression are preserved. (The governor's
+    own frame window stays a 60-frame window; the telemetry windows are time-bounded by WS-3.)
+  - Thread-safe handoff: governor mutators are synchronized on the governor monitor and the
+    cross-thread tier/cadence/size fields are `@Volatile` (D-07); attribution is generation-scoped.
 - **Non-goals:** no change to the 15 Hz floor / 30 Hz ceiling values, promotion backoff schedule,
   warm-up resource-ready probe (D7), display-capped suppression, or Phase 3 severe/floor ordering; no
   change to thermal/memory latch clearing rules.
-- **Acceptance criteria:**
+- **Acceptance criteria (updated):**
   - Headless (fake clock): a 12-switch tour with 1–5 s dwells yields ≥1 applicable GPU-relief step on
-    each heavy filter within 2.5 s of entry (warm-up/dwell budget documented); no step targets an inert
-    knob; `GPU_BOUND` never triggers Step 1a before a GPU knob; `botanical_blush`-class 32 ms frames are
-    evaluated against the new budget (or explicitly exempted by product decision); promotion backoff
-    and S3-4 no-leak tests pass; reset-visibility test (generation handoff) passes.
+    each heavy filter within 2.5 s of entry — clean-session entry acts ~1.5 s after sustained overload
+    (dwell satisfied at the switch, demote hysteresis preserved); carried-urgency entry acts within
+    ~one frame window; healthy filters are never demoted and urgency expires after 3 s; no step
+    targets an inert knob; `GPU_BOUND` never triggers Step 1a before a GPU knob; stale/previous-epoch
+    attribution falls back to the legacy order; `botanical_blush`-class 32 ms frames are evaluated
+    against the new 60 Hz budget; display-capped suppression, demote-delay hysteresis, promotion
+    backoff, S3-4 no-leak and concurrent reset/record tests pass.
   - Device: replay of the 12-switch sequence shows governor transitions aligned to heavy filters
     (logged steps applicable to the active path), no stale demotion after returning to a light filter,
     no oscillation across 60 s, tier/log output explains each transition; frame-p95 improvement on
@@ -555,21 +576,24 @@ requires another's code to be written first except where noted.
 
 ### WS-4 (P1) — Post-processing GPU cost at the tier that runs (fixes O-01; depends on WS-1 for Tier B coverage)
 
+- **Status:** **implemented** — see `low_end_performance_correction_delivery.md` §0b. Visual sign-off
+  and device performance gates remain outstanding; blur scaling stays device-gated until then.
 - **Problem:** Tier A full-resolution chains (`ref_natural_beauty` 10.1 FPS, `rainbow_daydream` 14.3
   FPS, `botanical_blush` 31.5 FPS, `ref_beauty` ~30 FPS, `light_lens` 87 ms tail) and full-res `blur`.
-- **Proposed change (design only):**
-  - Extend the P4.1 scalable allow-list to `blur` for the canonical post path (same 0.5/0.25 snap,
-    same composite) after side-by-side visual sign-off on `rainbow_daydream`; no schema change.
-  - Bring the authored scale/detail trade to the tier that runs: either WS-1 puts the device on Tier B
-    (covers `ref_natural_beauty`, `botanical_blush`, `ref_beauty`, `cartoon_puff_lite`), and/or the
-    governor gains a capability-scoped (not simply Tier A) render-cost overlay that can cap allow-listed
-    post scales at 0.5/0.25 when the active capability class is entry/low and the frame is GPU-bound.
-    Overlay lives in `applyRenderCostOverlays` so it is part of the immutable `QualityPlan` (D4) and
-    visible to preview/photo/offscreen alike.
-  - Author scale overrides for `light_lens` (currently none in any tier) in a separate reviewable
-    package step; do not alter its default look at Tier A on capable devices.
-  - Keep non-allow-listed effects full-res; review whether `colorGrade`/`warp`/`vignette` pass merging
-    can reduce full-screen passes without changing output (visual-diff gate).
+- **Implemented change:**
+  - The governor's `applyRenderCostOverlays(effect, config)` carries a capability-scoped post-scale
+    overlay: when the device capability is entry/low (RAM/core entry, `ENTRY` GPU starting tier, or a
+    lowered ceiling) **and** attribution is fresh `GPU_BOUND`, allow-listed post passes are capped at
+    0.5 (`bilateral`/`skinSoften`) and 0.25 (`softFocus`), never raising an authored lower scale.
+    Overlay lives in the immutable `QualityPlan` config (D4), visible to preview/photo/offscreen alike;
+    capable devices (A start/ceiling) and non-allow-listed effects are untouched.
+  - `blur` is added as a device-gated scalable effect: its scale lives in an overlay-only
+    `deviceGatedPassScales` map (never authored by packages) and is honored only through that map,
+    with a governor kill switch (`deviceGatedBlurScalingEnabled`). It is capped at 0.5 only on
+    entry/low capability + fresh `GPU_BOUND`; capable devices keep full-res blur even if a manifest
+    authors a blur override. Wider blur enablement waits for visual parity sign-off.
+  - `light_lens` and other packages receive the bilateral/softFocus caps automatically on entry
+    devices; no manifest/schema change. Non-allow-listed effects stay full-res.
 - **Non-goals:** no change to high-end Tier A output; no expansion beyond vetted allow-list; no change
   to `passScaleOverrides` parsing/testing; P4.6a mask-skip logic untouched; BUG-05 viewport/composite
   contracts preserved.
@@ -637,18 +661,22 @@ requires another's code to be written first except where noted.
 
 ### WS-7 (P2) — Switch-time transition and UI responsiveness (fixes D-06 / D-02 warm-up half)
 
+- **Status:** **implemented** — see `low_end_performance_correction_delivery.md` §0c. The UI/HWUI
+  priority re-evaluation remains deferred until WS-5 GPU relief; no queue-wait workaround was added.
 - **Problem:** worst QueueBuffer stalls (HWUI 189.8/177.5/136.2 ms; GL 100.7 ms) and RenderInspector
   warnings cluster in the first frames of `ref_natural_beauty` and heavy-filter switches; filter switch
   does not start warm-up despite the KDoc.
-- **Proposed change (design only):**
-  - Have the filter-switch path start the documented 3 s warm-up on governor + latency probe
-    (`CameraSession.triggerWarmup(reason = "filterSwitch:<id>")`) rather than relying on `reset()` to
-    zero it; keep single isolated >100 ms hitch handling.
-  - Ensure shader compile/texture upload for a newly selected Lens stays off the user-interaction
-    critical path as far as the existing preloader permits (one staged upload per frame already exists;
-    review whether it can be paused during a switch hitch/TEMP or moved to preload before selection).
-  - Re-evaluate UI/HWUI priority vs GL render thread only after WS-4/WS-5 GPU relief; do not add a
-    workaround that merely hides the queue wait.
+- **Implemented change:**
+  - The `activeEffect` package-change path starts the documented 3 s warm-up on the governor and the
+    latency probe via `CameraSession.triggerWarmup(reason = "filterSwitch:<id>")` at the same instant
+    and activation generation as the LAT arm; single isolated >100 ms hitch handling is unchanged.
+  - First-frame texture upload is bounded: `TextureCache.getOrLoad` uploads only the requested staged
+    key instead of draining the whole staged queue. During the warm-up window
+    `PackagePreloader.stepGlUploads(prioritizePackageId = <selected>)` drains only the selected Lens's
+    pending GPU tasks; preloaded neighbour uploads wait until warm-up ends.
+  - Warm-up readiness (D7) is generation-scoped: `PackagePreloader.isWarmupReady` requires the GPU
+    stages to belong to the current warmed context generation.
+  - UI/HWUI priority vs the GL render thread is left untouched (re-evaluate only after WS-5 GPU relief).
 - **Non-goals:** no change to LAT<650 ms semantics, activation timer generation guard, S3-4 reset
   contract, or SurfaceView buffer queue configuration.
 - **Acceptance criteria:**
@@ -682,8 +710,9 @@ Evaluated on the POCO 23076PC4BI (or equivalent `device_class=entry`) and one ca
 
 ## 9. Open decisions (product/owner, not defects)
 
-1. **Frame budget policy:** should 26–39 ms p95 (25–33 FPS) count as overload at 60 Hz, or is the
-   40 ms `MAX_P95_MS` contract intentionally permissive? WS-2 needs an explicit value and test update.
+1. **Frame budget policy (decided in WS-2):** 26–31 ms p95 (32–38 FPS) is not overload; with a
+   measured cadence the sustained-overload threshold is `cadence × 1.9` (31.67 ms at 60 Hz, inside
+   the 33.33 ms 30 FPS boundary). With no measured cadence the legacy 40 / 34 ms contract is kept.
 2. **Tier A scaling sign-off:** P4.1 intentionally left Tier A at 1.0 pending visual sign-off. The
    choice between (a) fixing device classification to Tier B, (b) capability-scoped Tier A scale
    overlay for allow-listed effects, and (c) authoring new Tier A overrides is a product/visual call.

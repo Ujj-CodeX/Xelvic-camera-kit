@@ -356,69 +356,86 @@ class TextureCache @JvmOverloads constructor(
         while (uploaded < limit) {
             val staged = pendingUploadsQueue.poll() ?: break
             stagedKeys.remove(staged.key)
+            if (uploadStagedOnGlThread(staged, currentGen)) uploaded++
+        }
+        return uploaded
+    }
 
-            val existing = synchronized(lruMap) {
-                val e = lruMap[staged.key]
-                if (e != null && e.contextGeneration == currentGen) e else null
-            }
-            if (existing != null) {
-                if (staged.bitmap != null && !staged.bitmap.isRecycled) staged.bitmap.recycle()
-                continue
-            }
+    /**
+     * WS-7: uploads exactly the staged entry for [key] (used by [getOrLoad] on the first frame a
+     * newly selected Lens needs its own texture). Previously `getOrLoad` drained the *entire* staged
+     * queue — including every preloaded neighbour's textures — on the switch frame, moving that
+     * work onto the user-interaction critical path. Unrelated staged entries stay queued for the
+     * one-per-frame [stepFrameUploads] budget.
+     */
+    private fun uploadStagedKeyOnGlThread(key: String): Boolean {
+        val staged = pendingUploadsQueue.firstOrNull { it.key == key } ?: return false
+        if (!pendingUploadsQueue.remove(staged)) return false
+        stagedKeys.remove(key)
+        return uploadStagedOnGlThread(staged, resourceOwner.contextGeneration)
+    }
 
-            if (staged.isAstc) {
-                // P4.5: staged ASTC payload; on GL the compressed upload may fail or be unsupported,
-                // in which case the sibling image fallback path runs and records the real entry.
-                val astcUploaded = uploadAstcStagedOnGlThread(staged)
-                if (astcUploaded != null) {
-                    resourceOwner.trackTexture(astcUploaded.textureId)
-                    val entry = TextureEntry(
-                        key = staged.key,
-                        assetPath = staged.assetPath,
-                        textureId = astcUploaded.textureId,
-                        width = astcUploaded.width,
-                        height = astcUploaded.height,
-                        maxSizeCap = staged.maxSizeCap,
-                        byteCount = astcUploaded.byteCount,
-                        contextGeneration = currentGen,
-                        isLut = staged.isLut
-                    )
-                    synchronized(lruMap) { putEntryLocked(entry) }
-                    uploaded++
-                    continue
-                }
-                // Capability/validation fallback: never drop the staged upload silently. The normal
-                // GL-thread path re-resolves the sibling image and caches it under the same key.
-                val fallbackTex = getOrLoad(staged.assetPath, staged.maxSizeCap, staged.isLut)
-                if (fallbackTex != 0) uploaded++
-                continue
-            }
+    /** Uploads one staged entry on the GL thread. Returns true when a texture was actually uploaded. */
+    private fun uploadStagedOnGlThread(staged: StagedBitmapUpload, currentGen: Int): Boolean {
+        val existing = synchronized(lruMap) {
+            val e = lruMap[staged.key]
+            if (e != null && e.contextGeneration == currentGen) e else null
+        }
+        if (existing != null) {
+            if (staged.bitmap != null && !staged.bitmap.isRecycled) staged.bitmap.recycle()
+            return false
+        }
 
-            val texId = uploadTextureOnGlThread(staged.bitmap, staged.isLut)
-            if (staged.bitmap != null && !staged.bitmap.isRecycled) {
-                staged.bitmap.recycle()
-            }
-
-            if (texId != 0) {
-                resourceOwner.trackTexture(texId)
+        if (staged.isAstc) {
+            // P4.5: staged ASTC payload; on GL the compressed upload may fail or be unsupported,
+            // in which case the sibling image fallback path runs and records the real entry.
+            val astcUploaded = uploadAstcStagedOnGlThread(staged)
+            if (astcUploaded != null) {
+                resourceOwner.trackTexture(astcUploaded.textureId)
                 val entry = TextureEntry(
                     key = staged.key,
                     assetPath = staged.assetPath,
-                    textureId = texId,
-                    width = staged.width,
-                    height = staged.height,
+                    textureId = astcUploaded.textureId,
+                    width = astcUploaded.width,
+                    height = astcUploaded.height,
                     maxSizeCap = staged.maxSizeCap,
-                    byteCount = staged.byteCount,
+                    byteCount = astcUploaded.byteCount,
                     contextGeneration = currentGen,
                     isLut = staged.isLut
                 )
-                synchronized(lruMap) {
-                    putEntryLocked(entry)
-                }
-                uploaded++
+                synchronized(lruMap) { putEntryLocked(entry) }
+                return true
             }
+            // Capability/validation fallback: never drop the staged upload silently. The normal
+            // GL-thread path re-resolves the sibling image and caches it under the same key.
+            val fallbackTex = getOrLoad(staged.assetPath, staged.maxSizeCap, staged.isLut)
+            return fallbackTex != 0
         }
-        return uploaded
+
+        val texId = uploadTextureOnGlThread(staged.bitmap, staged.isLut)
+        if (staged.bitmap != null && !staged.bitmap.isRecycled) {
+            staged.bitmap.recycle()
+        }
+
+        if (texId != 0) {
+            resourceOwner.trackTexture(texId)
+            val entry = TextureEntry(
+                key = staged.key,
+                assetPath = staged.assetPath,
+                textureId = texId,
+                width = staged.width,
+                height = staged.height,
+                maxSizeCap = staged.maxSizeCap,
+                byteCount = staged.byteCount,
+                contextGeneration = currentGen,
+                isLut = staged.isLut
+            )
+            synchronized(lruMap) {
+                putEntryLocked(entry)
+            }
+            return true
+        }
+        return false
     }
 
     /**
@@ -444,12 +461,13 @@ class TextureCache @JvmOverloads constructor(
             }
         }
 
-        // Check if this texture is already waiting in the staged upload queue
+        // Check if this texture is already waiting in the staged upload queue. WS-7: upload only
+        // this key, never the whole queue (see uploadStagedKeyOnGlThread).
         if (stagedKeys.containsKey(key)) {
             val prevPaused = isPaused
             isPaused = false
             try {
-                stepFrameUploads(maxUploadsPerFrame = pendingUploadsQueue.size.coerceAtLeast(1))
+                uploadStagedKeyOnGlThread(key)
             } finally {
                 isPaused = prevPaused
             }

@@ -151,6 +151,17 @@ class PackagePreloader @JvmOverloads constructor(
         return stages
     }
 
+    /**
+     * WS-7: generation-scoped warm-up readiness (D7). True only when the package's GPU resources
+     * and shaders were built for [currentContextGeneration] — a stage left over from a previous
+     * EGL context must not end the warm-up window early.
+     */
+    fun isWarmupReady(packageId: String, currentContextGeneration: Int): Boolean {
+        if (currentContextGeneration < 0) return false
+        val stages = getCompletedStages(packageId, currentContextGeneration)
+        return Stage.GPU_RESOURCES_BUILT in stages && Stage.SHADERS_WARMED in stages
+    }
+
     fun isPackageGpuValidForGeneration(packageId: String, currentContextGeneration: Int): Boolean {
         val builtGen = packageGpuGeneration[packageId] ?: return false
         return builtGen == currentContextGeneration
@@ -410,11 +421,17 @@ class PackagePreloader @JvmOverloads constructor(
      * Executed on the GL render thread once per frame:
      * 1. Warms shader programs/pipelines if not yet warmed for the current contextGeneration.
      * 2. Spreads staged texture and GLB GPU uploads across frames (`maxUploadsPerFrame`).
+     *
+     * WS-7: when [prioritizePackageId] is non-null (the Lens just selected, during its warm-up
+     * window) only that package's pending tasks are drained — the newly selected Lens's own
+     * resources finish first while preloaded neighbour packages wait, keeping unrelated uploads off
+     * the switch frames. Null preserves the original FIFO order.
      */
     fun stepGlUploads(
         renderGraph: RenderGraph?,
         textureCache: TextureCache? = renderGraph?.textures,
-        maxUploadsPerFrame: Int = 1
+        maxUploadsPerFrame: Int = 1,
+        prioritizePackageId: String? = null
     ): Int {
         if (isPaused) return 0
         val budget = maxUploadsPerFrame.coerceAtLeast(1)
@@ -434,14 +451,17 @@ class PackagePreloader @JvmOverloads constructor(
             }
         }
 
-        // 1. Drain up to `budget` staged texture uploads on the GL thread
-        if (textureCache != null && textureCache.pendingUploadCount() > 0) {
+        // 1. Drain up to `budget` staged texture uploads on the GL thread. WS-7: skipped while a
+        // selected package is prioritized — that generic FIFO queue belongs to arbitrary packages
+        // (preloaded neighbours); the prioritized tasks below upload exactly the selected Lens's
+        // own textures via getOrLoad's bounded per-key path.
+        if (prioritizePackageId == null && textureCache != null && textureCache.pendingUploadCount() > 0) {
             workDone += textureCache.stepFrameUploads(budget)
         }
 
         // 2. Process remaining budget from pendingGpuTasks
         while (workDone < budget) {
-            val task = pendingGpuTasks.poll() ?: break
+            val task = pollNextGpuTask(prioritizePackageId) ?: break
             when (task.assetType) {
                 "image", "mask", "lut" -> {
                     textureCache?.getOrLoad(task.localPath, task.maxTextureSize, isLut = (task.assetType == "lut"))
@@ -467,6 +487,23 @@ class PackagePreloader @JvmOverloads constructor(
         }
 
         return workDone
+    }
+
+    /**
+     * WS-7: with a [prioritizePackageId] only that package's next pending task is selected (other
+     * packages are skipped, not drained); null keeps the original FIFO order.
+     */
+    private fun pollNextGpuTask(prioritizePackageId: String?): GpuPreloadTask? {
+        if (prioritizePackageId == null) return pendingGpuTasks.poll()
+        val iterator = pendingGpuTasks.iterator()
+        while (iterator.hasNext()) {
+            val task = iterator.next()
+            if (task.packageId == prioritizePackageId) {
+                iterator.remove()
+                return task
+            }
+        }
+        return null
     }
 
     /**

@@ -64,6 +64,13 @@ class CameraSession @JvmOverloads constructor(
     private val trackerFrameCount = AtomicInteger(0)
     private val lastRateWindowNs = AtomicLong(FrameClock.elapsedRealtimeNs())
 
+    // WS-6 (instrumentation only): actual camera analysis frame arrivals, measured before the
+    // session pre-filter and provider cadence gate, on the same 500 ms window as the completed
+    // tracker rate. This is what separates "the camera delivered 14.5 Hz" from "the tracker
+    // completed 14.5 Hz".
+    private val cameraArrivalCount = AtomicInteger(0)
+    private val lastArrivalRateWindowNs = AtomicLong(FrameClock.elapsedRealtimeNs())
+
     /** One filter/lifecycle pipeline per face; [signalPipeline] is slot 0. */
     val multiFaceSignalChain = MultiFaceSignalChain(signalPipeline)
 
@@ -73,6 +80,21 @@ class CameraSession @JvmOverloads constructor(
 
     val sessionCadenceThrottledCount: Int
         get() = sessionCadenceThrottledCounter.get()
+
+    /** WS-6: camera analysis frames delivered to the session per second (pre-throttle arrivals). */
+    @Volatile
+    var measuredCameraArrivalRateHz: Float = 0f
+        private set
+
+    // WS-6: read-only provider counters surfaced for the telemetry report.
+    val providerCadenceDeferredCount: Int
+        get() = provider.providerCadenceDeferredCount
+    val providerFramesSkippedBeforeConversionCount: Int
+        get() = provider.framesSkippedBeforeConversionCount
+    val providerFramesDroppedCount: Int
+        get() = provider.framesDroppedCount
+    val providerInferenceInFlight: Boolean
+        get() = provider.inferenceInFlight
 
     // BUG-09: bind/lens-scoped tracking generation. Every camera bind or lens/config switch
     // advances this generation; frames, capture metadata and asynchronous inference snapshots from
@@ -885,6 +907,21 @@ class CameraSession @JvmOverloads constructor(
         trackerFrameCount.set(0)
         lastRateWindowNs.set(FrameClock.elapsedRealtimeNs())
         measuredTrackerRateHz = 30.0f
+        cameraArrivalCount.set(0)
+        lastArrivalRateWindowNs.set(FrameClock.elapsedRealtimeNs())
+        measuredCameraArrivalRateHz = 0f
+    }
+
+    /** WS-6: rolling 500 ms window over accepted camera analysis arrivals (pre-throttle). */
+    private fun recordCameraArrival(arrivalNs: Long) {
+        val count = cameraArrivalCount.incrementAndGet()
+        val nowNs = if (arrivalNs > 0L) arrivalNs else FrameClock.elapsedRealtimeNs()
+        val elapsedNs = nowNs - lastArrivalRateWindowNs.get()
+        if (elapsedNs >= 500_000_000L) {
+            measuredCameraArrivalRateHz = (count * 1_000_000_000f) / elapsedNs.toFloat()
+            cameraArrivalCount.set(0)
+            lastArrivalRateWindowNs.set(nowNs)
+        }
     }
 
     /**
@@ -970,6 +1007,7 @@ class CameraSession @JvmOverloads constructor(
 
             // Record camera frame arrival in LatencyProbe before cadence throttling
             latencyProbe.recordCameraFrame(arrivalElapsedRealtimeNs)
+            recordCameraArrival(arrivalElapsedRealtimeNs)
 
             val proxySensorTs = if (sensorTimestampNs >= 0L) {
                 sensorTimestampNs

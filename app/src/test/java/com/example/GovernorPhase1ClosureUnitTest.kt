@@ -218,27 +218,32 @@ class GovernorPhase1ClosureUnitTest {
         view.activeEffect = effectA
         var now = FrameClock.elapsedRealtimeNs() / 1_000_000L
         var steps = 0
-        while (!governor.governorDisableTaa && steps < MAX_LADDER_STEPS) {
+        // WS-2: this manifest requests no AA/OIT, so those inert steps are skipped; the applicable
+        // demotion is the package tier (A -> B), which is what the session boundary must clear.
+        while (governor.currentTier == governor.capability.startingTier && steps < MAX_LADDER_STEPS) {
             now = sustainOverloadAndTriggerStep(governor, now)
             steps++
         }
-        assertTrue("Precondition: governor must be in a demoted state", governor.governorDisableTaa)
+        assertTrue(
+            "Precondition: governor must be in a demoted state",
+            governor.currentTier != governor.capability.startingTier
+        )
 
         // CameraScreen assigns `activeEffect` from an `AndroidView(update = { ... })` lambda, which
         // re-runs on every recomposition with an unchanged value. That must NOT restart the session.
         view.activeEffect = effectA
         assertTrue(
             "Re-assigning the same package must not wipe governor state",
-            governor.governorDisableTaa
+            governor.currentTier != governor.capability.startingTier
         )
 
         // A genuinely different package IS a session boundary (S3-4).
         view.activeEffect = effectB
-        assertFalse(
-            "S3-4: a package change must reset the governor's latched demotions",
-            governor.governorDisableTaa
+        assertEquals(
+            "S3-4: a package change must reset the governor's runtime tier",
+            governor.capability.startingTier,
+            governor.currentTier
         )
-        assertEquals(governor.capability.startingTier, governor.currentTier)
         assertEquals(PerformanceGovernor.DegradationStep.NONE, governor.lastDegradationStep)
         assertEquals("none", governor.lastTransitionReason)
     }
@@ -324,6 +329,14 @@ class GovernorPhase1ClosureUnitTest {
         now += PerformanceGovernor.DWELL_WINDOW_MS + 100L
         repeat(20) { governor.recordFrameDuration(durationMs = 45.0f, nowMs = now) }
         now += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+        // WS-2: these ladder tests walk the tracker-first order, which requires demonstrated
+        // CPU/tracker contention.
+        governor.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = Float.NaN,
+            atMs = now,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
         governor.recordFrameDuration(durationMs = 45.0f, nowMs = now)
         return now
     }

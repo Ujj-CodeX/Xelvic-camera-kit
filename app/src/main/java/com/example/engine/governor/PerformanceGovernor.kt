@@ -81,6 +81,27 @@ class PerformanceGovernor @JvmOverloads constructor(
         PREVIEW_QUALITY
     }
 
+    /**
+     * WS-2: bottleneck cause reported by telemetry attribution. Freshness and session epoch are
+     * enforced by the governor ([reportFrameAttribution]); a stale, wrong-epoch or absent cause is
+     * [UNKNOWN], which falls back conservatively to the legacy ladder order.
+     */
+    enum class LoadCause { UNKNOWN, GPU_BOUND, CPU_BOUND, TRACKER_WAIT, PRESENT_LIMITED }
+
+    /**
+     * WS-2: which render-cost knobs are actually active for the current package. The governor uses
+     * this to skip inert steps: disabling TAA/MSAA/OIT on a package that has none changes nothing
+     * and would waste a dwell (and log a demotion that did not happen).
+     *
+     * Defaults are all `true` (legacy behaviour for headless callers/tests that never report
+     * applicability); the render view sets the real values per Lens.
+     */
+    data class RenderCostApplicability(
+        val hasTaa: Boolean = true,
+        val hasMsaa: Boolean = true,
+        val hasOit: Boolean = true
+    )
+
     companion object {
         private const val TAG = "PerformanceGovernor"
 
@@ -184,6 +205,25 @@ class PerformanceGovernor @JvmOverloads constructor(
         /** Cadence changes smaller than this are estimator jitter, not a refresh-rate change. */
         private const val CADENCE_DEADBAND_MS = 1.0f
 
+        /**
+         * WS-2: sustained-overload threshold relative to the measured panel period. At 60 Hz
+         * (16.667 ms) this is 31.67 ms — just inside the 30 FPS boundary (33.33 ms) — so a window
+         * sustaining ~25–31 FPS is treated as overload instead of the old permissive 40 ms. It is
+         * applied only when a cadence has been measured; without one the base stays [MAX_P95_MS]
+         * (40 ms), preserving every no-cadence contract. A package's declared `maxFrameMsP95` still
+         * caps the base (P2.4), and a capped panel is never declared overloaded (`cadence * 1.10`).
+         */
+        const val OVERLOAD_CADENCE_MULTIPLIER = 1.9f
+
+        /**
+         * WS-2: how long bounded device-load urgency survives a filter switch. When the previous
+         * Lens was overloaded (frame overload, thermal MODERATE+, or memory pressure), the next
+         * Lens may act on the first sustained overloaded window (dwell and demote delay pre-seeded)
+         * instead of restarting the full 3 s + 1.5 s clock. If the new Lens stays healthy for this
+         * window the credit expires unused; it can never outlive the switch.
+         */
+        const val SWITCH_URGENCY_WINDOW_MS = 3000L
+
         private const val WINDOW_SIZE = 60
     }
 
@@ -225,6 +265,32 @@ class PerformanceGovernor @JvmOverloads constructor(
     private var displayCapEvidenceCadenceMs: Float = Float.NaN
     private var displayCapEvidenceAtMs: Long = Long.MIN_VALUE
 
+    // WS-2: bottleneck cause and session epoch of the last attribution report.
+    private var attributionCause: LoadCause = LoadCause.UNKNOWN
+    private var attributionGeneration: Long = -1L
+
+    /**
+     * WS-2: monotonic session epoch, incremented by every [reset] / [resetForLensSwitch]. An
+     * attribution report is tagged with the generation current when it was produced; a report from
+     * a previous Lens can never steer the next one.
+     */
+    @Volatile
+    var sessionGeneration: Long = 0L
+        private set
+
+    /** WS-2: active render-cost knobs for the current Lens (see [RenderCostApplicability]). */
+    @Volatile
+    var renderCostApplicability: RenderCostApplicability = RenderCostApplicability()
+        private set
+
+    fun setRenderCostApplicability(applicability: RenderCostApplicability) {
+        renderCostApplicability = applicability
+    }
+
+    // WS-2: bounded device-load urgency carried across a filter switch.
+    private var carriedUrgencyUntilMs: Long = 0L
+    private var carriedUrgencyCreditMs: Long = 0L
+
     /** True when the most recent evaluation suppressed frame-p95 demotion on display evidence. */
     @Volatile
     var frameP95SuppressedByDisplayCap: Boolean = false
@@ -264,7 +330,15 @@ class PerformanceGovernor @JvmOverloads constructor(
      *
      * It is measured in two stages. The constructor supplies the CPU/RAM plane; the GPU signal is
      * readable only on the GL thread, so [applyDeviceProfile] applies it later — **once per context
-     * generation and one-way**, by lowering [DeviceCapability.ceilingTier] and nothing else.
+     * generation and one-way**.
+     *
+     * WS-1 separates the two halves of this plane:
+     * - [startingTier] (and the starting analysis size / texture cap) is **initial quality-tier
+     *   selection**. RAM/core entry classification and a positively matched entry GPU
+     *   ([DeviceProfile.GpuClass.ENTRY]) only move the starting point to Tier B; they never lower
+     *   [ceilingTier], so Tier A stays attainable by promotion on evidence.
+     * - [ceilingTier] is the **capability ceiling**. Only a positively matched weak-GPU profile
+     *   ([DeviceProfile.GpuClass.LOW]) lowers it, one-way, to Tier B.
      */
     data class DeviceCapability(
         val isLowEndDevice: Boolean,
@@ -288,18 +362,24 @@ class PerformanceGovernor @JvmOverloads constructor(
 
     // Runtime plane: the live tier the governor moves with load. Distinct from the capability and
     // the content floor, which it must never be confused with (D6).
+    // WS-2 (D-07): volatile because the GL thread moves these while the main thread resets and the
+    // analysis thread reads the tracker knobs; mutations are serialised by the governor monitor.
+    @Volatile
     var currentTier: Tier = capability.startingTier
         private set
 
     // Step 1 controls: Tracker cadence (floor 15 Hz, ceiling 30 Hz) & analysis size (floor minAnalysisLongEdgePx)
+    @Volatile
     var targetTrackerCadenceHz: Int = MAX_TRACKER_CADENCE_HZ
         private set
 
+    @Volatile
     var targetAnalysisSizePx: Int = capability.startingAnalysisSizePx
         .coerceAtLeast(this.minAnalysisLongEdgePx)
         private set
 
     // Step 3 controls: LOD & texture size cap (Tier B = 512, Tier A = 1024)
+    @Volatile
     var maxTextureSize: Int = capability.startingTextureMaxSize
         private set
 
@@ -310,6 +390,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      */
     fun qualityPlanFor(effect: CompiledEffect): TierPolicy.EffectiveTierConfig =
         applyRenderCostOverlays(
+            effect,
             TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
         )
 
@@ -388,10 +469,33 @@ class PerformanceGovernor @JvmOverloads constructor(
      * `atMs` must use the same clock as [evaluate]'s `nowMs` (elapsed-realtime milliseconds) —
      * mixing it with wall-clock time is the reset-clock-base trap that freezes the dwell window.
      */
-    fun reportFrameAttribution(displayCapped: Boolean, cadenceMs: Float, atMs: Long) {
+    @Synchronized
+    fun reportFrameAttribution(
+        displayCapped: Boolean,
+        cadenceMs: Float,
+        atMs: Long,
+        loadCause: LoadCause = LoadCause.UNKNOWN,
+        sessionGeneration: Long = this.sessionGeneration
+    ) {
+        // WS-2: epoch-scoped. A report produced for a previous session/Lens is dropped rather than
+        // applied to the new one; `sessionGeneration` defaults to the generation at call time, so
+        // an old report simply cannot carry the new epoch.
+        if (sessionGeneration != this.sessionGeneration) return
         displayCapVerdict = displayCapped
         displayCapEvidenceCadenceMs = cadenceMs
         displayCapEvidenceAtMs = atMs
+        attributionCause = loadCause
+        attributionGeneration = sessionGeneration
+    }
+
+    /** WS-2: the fresh bottleneck cause at [nowMs], or [LoadCause.UNKNOWN] when stale/unavailable. */
+    private fun freshLoadCause(nowMs: Long): LoadCause {
+        if (attributionGeneration != sessionGeneration) return LoadCause.UNKNOWN
+        val at = displayCapEvidenceAtMs
+        if (at <= 0L) return LoadCause.UNKNOWN
+        val age = nowMs - at
+        if (age < 0L || age > ATTRIBUTION_FRESHNESS_MS) return LoadCause.UNKNOWN
+        return attributionCause
     }
 
     /**
@@ -415,6 +519,12 @@ class PerformanceGovernor @JvmOverloads constructor(
 
         val baseMax = minOf(MAX_P95_MS, packageMaxFrameMsP95 ?: MAX_P95_MS)
         var effectiveMax = if (hasCadence) maxOf(baseMax, cadence * CADENCE_BUDGET_MARGIN) else baseMax
+        // WS-2: with a measured cadence, tighten sustained-overload toward the 30 FPS boundary
+        // (cadence * 1.9 = 31.67 ms at 60 Hz, inside 33.33 ms). A capped panel is still never
+        // declared overloaded because the panel-period floor above is kept.
+        if (hasCadence) {
+            effectiveMax = minOf(effectiveMax, cadence * OVERLOAD_CADENCE_MULTIPLIER)
+        }
         effectiveMax = effectiveMax.coerceAtLeast(MIN_FRAME_BUDGET_MS)
 
         var headroom = minOf(HEADROOM_P95_MS, effectiveMax - 1.0f)
@@ -439,6 +549,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      */
     private fun displayCapSuppressesFrameP95(nowMs: Long): Boolean {
         if (!displayCapVerdict) return false
+        if (attributionGeneration != sessionGeneration) return false
         val atMs = displayCapEvidenceAtMs
         if (atMs <= 0L) return false
         val age = nowMs - atMs
@@ -477,27 +588,56 @@ class PerformanceGovernor @JvmOverloads constructor(
     /**
      * Applies a [DeviceProfile] captured on the GL thread, once per context generation.
      *
-     * One-way and deliberately narrow: only a positive [DeviceProfile.GpuClass.LOW] acts, and all it
-     * does is lower [DeviceCapability.ceilingTier] to [Tier.B]. It never raises a ceiling, never
-     * promotes, never demotes the runtime tier and never touches a published plan — D6 keeps the
-     * capability plane, runtime plane and content floor separate. Anything else in the profile
-     * ([DeviceProfile.GpuClass.UNKNOWN] included) is a no-op: a device is never guessed to be weak.
+     * One-way and deliberately narrow:
+     * - [DeviceProfile.GpuClass.LOW] (genuinely weak pre-2018 GPU family) lowers
+     *   [DeviceCapability.ceilingTier] to [Tier.B] and nothing else.
+     * - [DeviceProfile.GpuClass.ENTRY] (positively matched entry-tier GPU) only lowers the
+     *   **starting** point to Tier B (starting tier/analysis size/texture cap). It leaves
+     *   [DeviceCapability.ceilingTier] at Tier A, so Tier A remains attainable by promotion.
+     * Neither branch raises a ceiling, promotes, demotes the runtime tier or touches a published
+     * plan — D6 keeps the capability plane, runtime plane and content floor separate. Anything else
+     * in the profile ([DeviceProfile.GpuClass.UNKNOWN] and [DeviceProfile.GpuClass.MID] included) is
+     * a no-op: a device is never guessed to be weak.
      */
     @Synchronized
     fun applyDeviceProfile(profile: DeviceProfile, nowMs: Long = System.currentTimeMillis()) {
-        if (profile.gpuClass != DeviceProfile.GpuClass.LOW) return
-        if (capability.ceilingTier.ordinal >= Tier.B.ordinal) return
+        when (profile.gpuClass) {
+            DeviceProfile.GpuClass.LOW -> {
+                if (capability.ceilingTier.ordinal >= Tier.B.ordinal) return
 
-        capability = capability.copy(ceilingTier = Tier.B)
-        lastTimeToPromotionMs = timeToPromotionMs(nowMs)
-        val note = contentFloorCapNote()
-        Log.w(
-            TAG,
-            "Device profile applied: gpuClass=${profile.gpuClass.name} " +
-                "source=${profile.source.name} renderer='${profile.renderer ?: "n/a"}' " +
-                "vendor='${profile.vendor ?: "n/a"}' -> ceilingTier=${capability.ceilingTier.name}" +
-                (if (note != null) "; $note" else "")
-        )
+                capability = capability.copy(ceilingTier = Tier.B)
+                lastTimeToPromotionMs = timeToPromotionMs(nowMs)
+                val note = contentFloorCapNote()
+                Log.w(
+                    TAG,
+                    "Device profile applied: gpuClass=${profile.gpuClass.name} " +
+                        "source=${profile.source.name} renderer='${profile.renderer ?: "n/a"}' " +
+                        "vendor='${profile.vendor ?: "n/a"}' -> ceilingTier=${capability.ceilingTier.name}" +
+                        (if (note != null) "; $note" else "")
+                )
+            }
+
+            DeviceProfile.GpuClass.ENTRY -> {
+                val current = capability
+                val next = current.copy(
+                    startingTier = if (current.startingTier == Tier.A) Tier.B else current.startingTier,
+                    startingAnalysisSizePx = minOf(current.startingAnalysisSizePx, ANALYSIS_SIZE_LOW_PX),
+                    startingTextureMaxSize = minOf(current.startingTextureMaxSize, TEXTURE_MAX_MED)
+                )
+                if (next == current) return
+                capability = next
+                lastTimeToPromotionMs = timeToPromotionMs(nowMs)
+                Log.i(
+                    TAG,
+                    "Device profile applied: gpuClass=${profile.gpuClass.name} " +
+                        "source=${profile.source.name} renderer='${profile.renderer ?: "n/a"}' " +
+                        "vendor='${profile.vendor ?: "n/a"}' -> startingTier=${capability.startingTier.name} " +
+                        "(ceilingTier=${capability.ceilingTier.name} unchanged)"
+                )
+            }
+
+            else -> return
+        }
     }
 
     /**
@@ -516,6 +656,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      * [QualityPlan] only when the resolved configuration actually changes; otherwise returns the
      * current snapshot so the whole frame (and any concurrent photo capture) sees one epoch.
      */
+    @Synchronized
     fun publishQualityPlan(effect: CompiledEffect): QualityPlan {
         synchronized(qualityPlanLock) {
             // Category 9 P2.4: the frame target is a content fact, re-derived from the effect on
@@ -524,6 +665,7 @@ class PerformanceGovernor @JvmOverloads constructor(
             // mint spurious epochs and re-anchor springs (D5).
             applyPackageFrameBudget(effect.budgets.maxFrameMsP95)
             val config = applyRenderCostOverlays(
+                effect,
                 TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
             )
             val previous = publishedQualityPlan
@@ -599,21 +741,78 @@ class PerformanceGovernor @JvmOverloads constructor(
         private set
 
     /**
-     * Folds the governor's render-cost overlays (AA + OIT) onto a resolved tier config.
+     * WS-4: true when the last evaluation saw a fresh `GPU_BOUND` attribution. Drives the
+     * capability-scoped post-scale overlay; cleared when attribution goes stale/absent or on reset.
+     */
+    @Volatile
+    var gpuBoundOverlayActive: Boolean = false
+        private set
+
+    /**
+     * WS-4: blur scaling stays device-gated (entry/low capability + fresh GPU_BOUND) until visual
+     * parity is confirmed. Setting this false disables even the device-gated blur cap.
+     */
+    @Volatile
+    var deviceGatedBlurScalingEnabled: Boolean = true
+
+    /** WS-4: cap the capability overlay may impose on device-gated blur. */
+    private val deviceGatedBlurScaleCap: Float = 0.5f
+
+    /**
+     * WS-4: entry/low capability class — RAM/core entry classification, an entry-GPU starting tier,
+     * or a lowered capability ceiling. Capable devices (A start, A ceiling) are never overlaid.
+     */
+    private fun isEntryOrLowCapability(): Boolean =
+        capability.isLowEndDevice ||
+            capability.startingTier != Tier.A ||
+            capability.ceilingTier != Tier.A
+
+    /**
+     * Folds the governor's render-cost overlays (AA + OIT + WS-4 post-scale caps) onto a resolved
+     * tier config.
      *
      * This is the only place those overlays are applied, so every consumer of the published plan —
-     * preview, still-photo and offscreen — sees the same demoted state (D4).
+     * preview, still-photo and offscreen — sees the same state (D4). The post-scale overlay is
+     * capability-scoped: only on an entry/low device while attribution reports `GPU_BOUND` may
+     * allow-listed post passes be capped at half/quarter resolution. It never raises a scale,
+     * never touches non-allow-listed effects, and never globally reduces render resolution.
      */
-    private fun applyRenderCostOverlays(config: TierPolicy.EffectiveTierConfig) =
-        if (!governorDisableTaa && !governorDisableMsaa && !governorDisableOit) {
-            config
-        } else {
-            config.copy(
+    private fun applyRenderCostOverlays(
+        effect: CompiledEffect,
+        config: TierPolicy.EffectiveTierConfig
+    ): TierPolicy.EffectiveTierConfig {
+        var next = config
+        if (governorDisableTaa || governorDisableMsaa || governorDisableOit) {
+            next = next.copy(
                 disableTaa = config.disableTaa || governorDisableTaa,
                 disableMsaa = config.disableMsaa || governorDisableMsaa,
                 disableOit = config.disableOit || governorDisableOit
             )
         }
+        if (!(gpuBoundOverlayActive && isEntryOrLowCapability())) return next
+
+        val cappedPasses = LinkedHashMap<String, Float>()
+        val cappedDeviceGated = LinkedHashMap<String, Float>()
+        for (node in effect.nodes) {
+            val rawEffect = node.postEffect ?: continue
+            val effectName = TierPolicy.normalizePostEffectName(rawEffect)
+            val cap = TierPolicy.capabilityPostScaleCap(effectName)
+            if (cap != null) {
+                val existing = TierPolicy.resolvePostScale(node.id, effectName, next)
+                if (existing > cap) cappedPasses[node.id] = cap
+            } else if (effectName == "blur" && deviceGatedBlurScalingEnabled) {
+                val existing = TierPolicy.resolveDeviceGatedPostScale(node.id, effectName, next)
+                if (existing > deviceGatedBlurScaleCap) cappedDeviceGated[node.id] = deviceGatedBlurScaleCap
+            }
+        }
+        if (cappedPasses.isNotEmpty()) {
+            next = next.copy(passScaleOverrides = next.passScaleOverrides + cappedPasses)
+        }
+        if (cappedDeviceGated.isNotEmpty()) {
+            next = next.copy(deviceGatedPassScales = next.deviceGatedPassScales + cappedDeviceGated)
+        }
+        return next
+    }
 
     // Step 5 control: Preview quality reduction (ONLY with explicit debug/config approval)
     var isPreviewQualityReduced: Boolean = false
@@ -855,6 +1054,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      * `durationMs` safety cap. It is not a purely time-based exemption (D7).
      */
     @JvmOverloads
+    @Synchronized
     fun startWarmup(
         nowMs: Long = System.currentTimeMillis(),
         durationMs: Long = WARMUP_DEFAULT_DURATION_MS,
@@ -892,6 +1092,11 @@ class PerformanceGovernor @JvmOverloads constructor(
         val baseHighPx = if (isIrisTrackingRequired) irisAnalysisSizePx else ANALYSIS_SIZE_HIGH_PX
         val highPx = maxOf(baseHighPx, minAnalysisLongEdgePx)
         return !isPreviewQualityReduced &&
+            // WS-2: a device with AA or OIT still shed is not at max quality, so promotion can
+            // restore it (previously an AA-only demotion read as "max" and was never recovered).
+            !governorDisableTaa &&
+            !governorDisableMsaa &&
+            !governorDisableOit &&
             occluderLatSegments >= 16 &&
             occluderLonSegments >= 24 &&
             // The second half of the ceiling/promotion trap: comparing against the literal Tier.A
@@ -988,7 +1193,12 @@ class PerformanceGovernor @JvmOverloads constructor(
      * exceed the device's measured class. Because the ceiling is part of that plane, a GPU-limited
      * device cannot escape its ceiling by switching Lens.
      */
+    @Synchronized
     fun reset(nowMs: Long = System.currentTimeMillis()) {
+        // WS-2 (D-07): every reset is a new session generation. In-flight attribution reports from
+        // the previous Lens carry the old generation and are dropped by reportFrameAttribution; the
+        // monitor serialises this main-thread reset against GL-thread evaluate()/recordFrameDuration.
+        sessionGeneration++
         // Re-derived from the capability plane, which means capped by its ceiling: on a device whose
         // GPU profile lowered the ceiling, starting at the uncapped class tier would label the HUD
         // with a tier the renderer never composes to. This is a re-derivation, not the retroactive
@@ -1022,9 +1232,17 @@ class PerformanceGovernor @JvmOverloads constructor(
         // measured *cadence* is a device fact and is deliberately kept, like the thermal/memory
         // latches.
         applyPackageFrameBudget(null)
+        packageMinTier = null
         displayCapVerdict = false
+        displayCapEvidenceCadenceMs = Float.NaN
         displayCapEvidenceAtMs = Long.MIN_VALUE
+        attributionCause = LoadCause.UNKNOWN
+        attributionGeneration = -1L
+        gpuBoundOverlayActive = false
         frameP95SuppressedByDisplayCap = false
+        carriedUrgencyUntilMs = 0L
+        carriedUrgencyCreditMs = 0L
+        renderCostApplicability = RenderCostApplicability()
         lastDegradationStep = DegradationStep.NONE
         lastTransitionReason = "none"
         frameWindowCount = 0
@@ -1063,10 +1281,55 @@ class PerformanceGovernor @JvmOverloads constructor(
     }
 
     /**
+     * WS-2: session boundary for a Lens/filter switch.
+     *
+     * Performs the full [reset] (clearing package-specific state: frame budget, content floor,
+     * published plan, attribution, transition reason, back-off counters) and then:
+     * - **Carries bounded device-load urgency** when the previous Lens was overloaded (frame p95
+     *   over budget, thermal MODERATE+, or memory pressure). The new Lens's dwell is already
+     *   satisfied and the first sustained overloaded window gets the demote delay pre-seeded, so an
+     *   overloaded filter can act within about one frame window instead of waiting out 3 s + 1.5 s
+     *   again. The credit expires unused after [SWITCH_URGENCY_WINDOW_MS] and never outlives the
+     *   switch.
+     * - **Starts the documented 3 s filter-switch warm-up** (single isolated >100 ms compile hitch
+     *   ignored; sustained slowness is still measured and demoted during warm-up).
+     */
+    @Synchronized
+    @JvmOverloads
+    fun resetForLensSwitch(nowMs: Long = System.currentTimeMillis(), packageId: String? = null) {
+        val overloadedBeforeSwitch = highLoadStartTimeMs != 0L ||
+            (frameTimeP95Ms.isFinite() && frameTimeP95Ms > maxFrameP95Ms) ||
+            thermalStatus >= ThermalMonitor.THERMAL_STATUS_MODERATE ||
+            isMemoryPressured
+        reset(nowMs)
+        // WS-2: the switch itself is the change the dwell guards against, so the dwell is satisfied
+        // at the boundary; the 1.5 s demote hysteresis still requires sustained overload (and the
+        // warm-up hitch filter still ignores an isolated compile hitch). Without this, a heavy
+        // filter entered from a healthy one could never act inside a short tour dwell (3 s dwell +
+        // 1.5 s delay = 4.5 s). Carried urgency additionally pre-seeds the demote delay.
+        lastChangeTimeMs = nowMs - dwellWindowMs
+        if (overloadedBeforeSwitch) {
+            carriedUrgencyUntilMs = nowMs + SWITCH_URGENCY_WINDOW_MS
+            carriedUrgencyCreditMs = demoteDelayMs
+        }
+        startWarmup(
+            nowMs = nowMs,
+            durationMs = WARMUP_DEFAULT_DURATION_MS,
+            reason = "filterSwitch:${packageId ?: "unknown"}"
+        )
+        Log.i(
+            TAG,
+            "Lens switch reset: pkg=${packageId ?: "unknown"} gen=$sessionGeneration " +
+                "urgencyCarried=$overloadedBeforeSwitch warmup=${WARMUP_DEFAULT_DURATION_MS}ms"
+        )
+    }
+
+    /**
      * Updates tracker telemetry inputs (tracker rate in Hz, result age at render in ms,
      * conversionMs, and inferenceMs). Ignored for age/inference during the warm-up window.
      */
     @JvmOverloads
+    @Synchronized
     fun updateTrackerTelemetry(
         rateHz: Float,
         ageAtRenderMs: Float,
@@ -1094,6 +1357,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      *   (shader-compile hitch) is ignored for `frameWindow` without hiding sustained slowness.
      */
     @JvmOverloads
+    @Synchronized
     fun recordFrameDuration(
         durationMs: Float,
         nowMs: Long = System.currentTimeMillis(),
@@ -1206,6 +1470,7 @@ class PerformanceGovernor @JvmOverloads constructor(
      * 1.5-second demotion hysteresis (`frameTimeP95Ms > maxFrameP95Ms`), and post-warmup
      * promotion headroom (`frameTimeP95Ms <= headroomFrameP95Ms`) with promotion backoff.
      */
+    @Synchronized
     fun evaluate(nowMs: Long) {
         // Release the device-environment latch if the platform has shown sustained clearance. This
         // runs before the overload test so a recovered device is not demoted on the same evaluation
@@ -1226,10 +1491,25 @@ class PerformanceGovernor @JvmOverloads constructor(
             promotedSinceLastFrameP95Demote = true
         }
 
+        // WS-2: carried switch urgency is bounded in time. Once its window passes it is dropped, so
+        // a new Lens that stayed healthy is never treated as an extension of the previous overload.
+        if (carriedUrgencyUntilMs != 0L && nowMs > carriedUrgencyUntilMs) {
+            carriedUrgencyUntilMs = 0L
+            carriedUrgencyCreditMs = 0L
+        }
+
         val inWarmup = isInWarmup(nowMs)
         if (inWarmup) {
             headroomStartTimeMs = 0L
         }
+
+        // WS-2: fresh, epoch-scoped attribution. Stale, previous-generation or absent evidence is
+        // UNKNOWN and falls back conservatively to the applicable render-cost ladder without
+        // touching tracker cadence (tracker steps require demonstrated tracker/CPU contention).
+        // WS-4: the same fresh GPU_BOUND verdict gates the capability-scoped post-scale overlay,
+        // and is updated before the dwell early-return so the overlay never sticks stale.
+        val freshCause = freshLoadCause(nowMs)
+        gpuBoundOverlayActive = freshCause == LoadCause.GPU_BOUND
 
         // Strict dwell check: NO changes inside the dwell window
         if (nowMs - lastChangeTimeMs < dwellWindowMs) {
@@ -1258,7 +1538,12 @@ class PerformanceGovernor @JvmOverloads constructor(
         if (renderOrThermalOverloaded || trackerCostOverloaded) {
             headroomStartTimeMs = 0L
             if (highLoadStartTimeMs == 0L) {
-                highLoadStartTimeMs = nowMs
+                // WS-2: a carried switch credit pre-seeds the demote delay for the first sustained
+                // overloaded window of the new Lens, then is consumed (bounded, one-shot).
+                val credit = if (carriedUrgencyUntilMs != 0L) carriedUrgencyCreditMs else 0L
+                highLoadStartTimeMs = nowMs - credit
+                carriedUrgencyUntilMs = 0L
+                carriedUrgencyCreditMs = 0L
             } else if (nowMs - highLoadStartTimeMs >= demoteDelayMs) {
                 val reason = when {
                     isFrameP95Overload ->
@@ -1280,7 +1565,9 @@ class PerformanceGovernor @JvmOverloads constructor(
                         nowMs,
                         allowVisualTierDemotion = renderOrThermalOverloaded,
                         reason = reason,
-                        thermalAction = thermalActionLevel
+                        thermalAction = thermalActionLevel,
+                        loadCause = freshCause,
+                        trackerCostOverloaded = trackerCostOverloaded
                     )
                 ) {
                     lastChangeTimeMs = nowMs
@@ -1345,12 +1632,14 @@ class PerformanceGovernor @JvmOverloads constructor(
         nowMs: Long,
         allowVisualTierDemotion: Boolean,
         reason: String,
-        thermalAction: ThermalActionLevel = ThermalActionLevel.NONE
+        thermalAction: ThermalActionLevel = ThermalActionLevel.NONE,
+        loadCause: LoadCause = LoadCause.UNKNOWN,
+        trackerCostOverloaded: Boolean = false
     ): Boolean {
         // Phase 3: thermal severity selects a different cost centre order. GRADED keeps the exact
         // pre-Phase-3 ladder; HEAVY sheds the render-cost steps first; FLOOR is atomic and one-shot.
         // SUSPEND carries the same floor plus the immediate emergency latch set by
-        // `updateThermalActionLevel`.
+        // `updateThermalActionLevel`. Thermal/memory ordering is untouched by WS-2 arbitration.
         if (thermalAction == ThermalActionLevel.SUSPEND ||
             thermalAction == ThermalActionLevel.FLOOR
         ) {
@@ -1360,43 +1649,60 @@ class PerformanceGovernor @JvmOverloads constructor(
             return degradeThermalHeavyStep(reason)
         }
 
-        // Priority 1a: Reduce tracker cadence down to 15 Hz floor
-        if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
-            targetTrackerCadenceHz = when {
-                targetTrackerCadenceHz > MID_TRACKER_CADENCE_HZ -> MID_TRACKER_CADENCE_HZ
-                targetTrackerCadenceHz > LOW_MID_TRACKER_CADENCE_HZ -> LOW_MID_TRACKER_CADENCE_HZ
-                else -> MIN_TRACKER_CADENCE_HZ
-            }.coerceAtLeast(MIN_TRACKER_CADENCE_HZ)
-            lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
-            recordTransitionReason(reason)
-            Log.w(TAG, "Degraded Step 1a ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
-            return true
-        }
+        // WS-2: bottleneck-aware arbitration.
+        // - Fresh CPU_BOUND / TRACKER_WAIT or a measured tracker-cost overload: tracker steps first,
+        //   then the ordinary render-cost ladder.
+        // - Everything else — fresh GPU_BOUND, and the UNKNOWN fallback for stale, previous-epoch or
+        //   unavailable attribution — skips the tracker steps. Tracker cadence is reduced only on
+        //   demonstrated tracker/CPU contention, never merely because attribution is missing or
+        //   stale; the fallback is therefore the applicable render-cost ladder, not the legacy
+        //   cadence-first order.
+        val gpuBound = loadCause == LoadCause.GPU_BOUND
+        val trackerContentionDemonstrated = loadCause == LoadCause.CPU_BOUND ||
+            loadCause == LoadCause.TRACKER_WAIT ||
+            trackerCostOverloaded
+        val allowTrackerSteps = !gpuBound && trackerContentionDemonstrated
 
-        // Priority 1b: Reduce analysis frame size down to minAnalysisLongEdgePx floor (default 320)
-        val floorPx = minAnalysisLongEdgePx.coerceAtLeast(ANALYSIS_SIZE_LOW_PX)
-        if (targetAnalysisSizePx > floorPx) {
-            targetAnalysisSizePx = if (targetAnalysisSizePx > ANALYSIS_SIZE_MED_PX && ANALYSIS_SIZE_MED_PX >= floorPx) {
-                ANALYSIS_SIZE_MED_PX
-            } else {
-                floorPx
+        if (allowTrackerSteps) {
+            // Priority 1a: Reduce tracker cadence down to 15 Hz floor
+            if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
+                targetTrackerCadenceHz = when {
+                    targetTrackerCadenceHz > MID_TRACKER_CADENCE_HZ -> MID_TRACKER_CADENCE_HZ
+                    targetTrackerCadenceHz > LOW_MID_TRACKER_CADENCE_HZ -> LOW_MID_TRACKER_CADENCE_HZ
+                    else -> MIN_TRACKER_CADENCE_HZ
+                }.coerceAtLeast(MIN_TRACKER_CADENCE_HZ)
+                lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
+                recordTransitionReason(reason)
+                Log.w(TAG, "Degraded Step 1a ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
+                return true
             }
-            lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
-            recordTransitionReason(reason)
-            Log.w(TAG, "Degraded Step 1b ($reason): analysis long edge -> ${targetAnalysisSizePx}px")
-            return true
+
+            // Priority 1b: Reduce analysis frame size down to minAnalysisLongEdgePx floor (default 320)
+            val floorPx = minAnalysisLongEdgePx.coerceAtLeast(ANALYSIS_SIZE_LOW_PX)
+            if (targetAnalysisSizePx > floorPx) {
+                targetAnalysisSizePx = if (targetAnalysisSizePx > ANALYSIS_SIZE_MED_PX && ANALYSIS_SIZE_MED_PX >= floorPx) {
+                    ANALYSIS_SIZE_MED_PX
+                } else {
+                    floorPx
+                }
+                lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
+                recordTransitionReason(reason)
+                Log.w(TAG, "Degraded Step 1b ($reason): analysis long edge -> ${targetAnalysisSizePx}px")
+                return true
+            }
         }
 
         // Priority 1c (R6): demote AA (TAA -> MSAA -> off) before any visual-tier change. AA is a
-        // render-cost knob, not a package visual tier, so it degrades under load regardless.
-        if (!governorDisableTaa) {
+        // render-cost knob, not a package visual tier, so it degrades under load regardless — but
+        // WS-2 skips it when the active package requests neither TAA nor MSAA (an inert step).
+        if (renderCostApplicability.hasTaa && !governorDisableTaa) {
             governorDisableTaa = true
             lastDegradationStep = DegradationStep.AA_QUALITY
             recordTransitionReason(reason)
             Log.w(TAG, "Degraded Step 1c ($reason): TAA disabled")
             return true
         }
-        if (!governorDisableMsaa) {
+        if (renderCostApplicability.hasMsaa && !governorDisableMsaa) {
             governorDisableMsaa = true
             lastDegradationStep = DegradationStep.AA_QUALITY
             recordTransitionReason(reason)
@@ -1412,8 +1718,9 @@ class PerformanceGovernor @JvmOverloads constructor(
         // Priority 1d (S3-1): shed the opt-in four-layer OIT peel before touching any package tier.
         // Snap calls OIT "a significant cost"; unlike the AA overlays above it changes the rendered
         // transparency order, so it sits behind `allowVisualTierDemotion` to preserve the rule that
-        // visual output is never demoted by tracker age or cost alone.
-        if (!governorDisableOit) {
+        // visual output is never demoted by tracker age or cost alone. WS-2 skips it when the
+        // active package declares no OIT layers.
+        if (renderCostApplicability.hasOit && !governorDisableOit) {
             governorDisableOit = true
             lastDegradationStep = DegradationStep.OIT_QUALITY
             recordTransitionReason(reason)

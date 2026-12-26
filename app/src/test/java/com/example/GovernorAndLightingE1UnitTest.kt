@@ -185,6 +185,13 @@ class GovernorAndLightingE1UnitTest {
             tMs += gov.dwellWindowMs + 100L
             feedWindowAt(gov, durationMs = 44.0f, nowMs = tMs)
             tMs += gov.demoteDelayMs + 50L
+            // WS-2: demonstrated CPU contention selects the tracker-cadence step this test drives.
+            gov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = tMs,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             gov.recordFrameDuration(durationMs = 44.0f, nowMs = tMs, isContinuousRender = true)
         }
 

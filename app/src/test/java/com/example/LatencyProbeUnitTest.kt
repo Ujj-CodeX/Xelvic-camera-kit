@@ -374,6 +374,13 @@ class LatencyProbeUnitTest {
         // 2. In continuous render mode (RENDERMODE_CONTINUOUSLY), sustained >33ms frame-to-frame intervals
         // DO trigger degradation after the 1.5s hysteresis window
         tMs += 5_000L
+        // WS-2: demonstrated CPU contention selects the tracker-cadence step.
+        gov.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = Float.NaN,
+            atMs = tMs,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
         for (i in 0 until 40) {
             gov.recordFrameDuration(
                 durationMs = 45.0f,
