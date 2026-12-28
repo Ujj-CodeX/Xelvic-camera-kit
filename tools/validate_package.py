@@ -9,6 +9,8 @@ import sys
 import os
 import json
 import hashlib
+import math
+import re
 import struct
 import zlib
 
@@ -76,6 +78,657 @@ XFILTER3_SCHEMA = {
     },
     "additionalProperties": True
 }
+
+# ---------------------------------------------------------------------------------------------------
+# XACA X3: opt-in xfilter/4 visual contract and variants. Mirrors `XFilter4ContractValidator` and
+# `PackageValidator` in Kotlin. Structure and references only; variant selection is X4. A package
+# cannot certify itself: a `certified` variant must match engine-approved evidence.
+# ---------------------------------------------------------------------------------------------------
+
+XACA_NORMATIVE_XFILTER3_FIELDS = {
+    "schema", "id", "name", "version", "description", "preview",
+    "requires", "assets", "params", "anchors", "materials", "lighting",
+    "nodes", "passes", "masks", "signals", "behaviors", "lifecycle", "tiers", "minTier",
+    "photo", "budgets", "compatibility", "renderGraph",
+}
+XACA_NORMATIVE_XFILTER4_FIELDS = (
+    XACA_NORMATIVE_XFILTER3_FIELDS - {"tiers", "minTier"}
+) | {"visualContract", "variants", "capabilityRequirements"}
+
+XACA_VISUAL_CONTRACT_FIELDS = {"requiredEffects", "preserve", "runtimeControls"}
+XACA_REQUIRED_EFFECT_FIELDS = {"id", "nodes", "passes", "materials", "assets", "parameters"}
+XACA_RUNTIME_CONTROL_FIELDS = {"id", "kind", "nodes", "scale", "certification"}
+XACA_RUNTIME_CONTROL_SCALES = {0.25, 0.5}
+XACA_SCALABLE_POST_EFFECTS = {"skinSoften", "bilateral", "softFocus"}
+XACA_PRESERVE_FIELDS = {
+    "conditionalVisibility", "animations", "triggers", "faceLifecycle", "userParameters", "multiFace",
+}
+XACA_VARIANT_FIELDS = {"id", "status", "assets", "execution", "capabilityRequirements", "certification"}
+XACA_CAPABILITY_REQUIREMENT_FIELDS = {"key", "type", "op", "value"}
+XACA_CERTIFICATION_FIELDS = {
+    "evidenceId", "evidenceHash", "engineVersion", "approvedBy", "approvedAt", "referenceFixtures",
+}
+XACA_HEX_64 = re.compile(r"^[0-9a-fA-F]{64}$")
+XACA_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+XACA_CAPABILITY_KEYS = {
+    "gpu.renderer": "string",
+    "gpu.vendor": "string",
+    "gpu.gpuClass": "string",
+    "gpu.requiredGlEsVersion": "string",
+    "compute.cpuCoreCount": "int",
+    "compute.lowRamDevice": "boolean",
+    "compute.entryDeviceClass": "boolean",
+    "compute.inferenceDelegate": "string",
+    "memory.totalRamBytes": "int",
+    "memory.memoryClassMb": "int",
+    "camera.hasCamera": "boolean",
+    "camera.displayMaxRefreshHz": "float",
+    "thermal.statusApiSupported": "boolean",
+    "thermal.headroomApiSupported": "boolean",
+}
+XACA_GPU_CLASS_VALUES = {"HIGH", "MID", "LOW", "ENTRY", "UNKNOWN"}
+XACA_PRESERVE_KEYS = (
+    "conditionalVisibility", "animations", "triggers", "faceLifecycle", "userParameters", "multiFace",
+)
+
+
+class XacaContractResult:
+    def __init__(self, contract=None, error_reason=None, warnings=None):
+        self.contract = contract
+        self.error_reason = error_reason
+        self.warnings = list(warnings or [])
+
+    @property
+    def is_valid(self):
+        return self.error_reason is None
+
+
+def _xaca_opt_string(obj, key, default=""):
+    if key not in obj or obj[key] is None:
+        return default
+    value = obj[key]
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _xaca_unknown_key(obj, allowed):
+    for key in obj:
+        if key not in allowed:
+            return key
+    return None
+
+
+def validate_xfilter4_top_level(manifest):
+    """Strict top-level allow-list for xfilter/4 (legacy tier fields are rejected)."""
+    if not isinstance(manifest, dict):
+        return "xaca.contract: manifest must be a JSON object"
+    for key in manifest:
+        if key not in XACA_NORMATIVE_XFILTER4_FIELDS:
+            return (
+                f"Unknown or legacy field '{key}' in xfilter/4 manifest (fails closed; "
+                f"legacy tier profiles are not xfilter/4 visual variants)"
+            )
+    return None
+
+
+def _xaca_string_array(obj, key, label):
+    if key not in obj:
+        return [], None
+    array = obj[key]
+    if not isinstance(array, list):
+        return None, f"xaca.contract: {label} '{key}' must be an array of strings"
+    values = []
+    for i, raw in enumerate(array):
+        if not isinstance(raw, str):
+            return None, f"xaca.contract: {label} '{key}'[{i}] must be a non-empty string"
+        trimmed = raw.strip()
+        if not trimmed:
+            return None, f"xaca.contract: {label} '{key}'[{i}] must be a non-empty string"
+        values.append(trimmed)
+    return values, None
+
+
+def _xaca_check_refs(values, declared, kind, label):
+    for value in values:
+        if value not in declared:
+            return f"xaca.contract: {label} references unknown {kind} '{value}'"
+    return None
+
+
+class _XacaDeclaredIds:
+    def __init__(self, nodes, passes, materials, assets, params):
+        self.nodes = nodes
+        self.passes = passes
+        self.materials = materials
+        self.assets = assets
+        self.params = params
+
+
+def _xaca_post_node_effects(manifest):
+    """Declared post node id -> authored effect name (X5.4 runtime-control validation)."""
+    out = {}
+    for node in manifest.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        node_id = _xaca_opt_string(node, "id")
+        if node_id.strip() and node.get("type") == "post":
+            out[node_id] = _xaca_opt_string(node, "effect")
+    return out
+
+
+def _xaca_declared_ids(manifest):
+    nodes = set()
+    for node in manifest.get("nodes") or []:
+        if isinstance(node, dict):
+            node_id = _xaca_opt_string(node, "id").strip()
+            if node_id:
+                nodes.add(_xaca_opt_string(node, "id"))
+    passes = set()
+    for p in manifest.get("passes") or []:
+        if isinstance(p, dict):
+            pass_id = _xaca_opt_string(p, "id").strip()
+            if pass_id:
+                passes.add(_xaca_opt_string(p, "id"))
+    materials_obj = manifest.get("materials")
+    materials = set(materials_obj.keys()) if isinstance(materials_obj, dict) else set()
+    assets = set()
+    for asset in manifest.get("assets") or []:
+        if isinstance(asset, dict):
+            asset_id = _xaca_opt_string(asset, "id").strip()
+            if asset_id:
+                assets.add(_xaca_opt_string(asset, "id"))
+    params_obj = manifest.get("params")
+    params = set(params_obj.keys()) if isinstance(params_obj, dict) else set()
+    return _XacaDeclaredIds(nodes, passes, materials, assets, params)
+
+
+def _xaca_parse_required_effect(obj, declared, seen_ids):
+    unknown = _xaca_unknown_key(obj, XACA_REQUIRED_EFFECT_FIELDS)
+    if unknown is not None:
+        return None, f"xaca.contract: unknown requiredEffects field '{unknown}' (fails closed)"
+    effect_id = _xaca_opt_string(obj, "id").strip()
+    if not effect_id:
+        return None, "xaca.contract: requiredEffects[].id must be non-empty"
+    if effect_id in seen_ids:
+        return None, f"xaca.contract: duplicate required effect id '{effect_id}'"
+    seen_ids.add(effect_id)
+
+    parsed_arrays = {}
+    for key in ("nodes", "passes", "materials", "assets", "parameters"):
+        values, err = _xaca_string_array(obj, key, f"required effect '{effect_id}'")
+        if err:
+            return None, err
+        parsed_arrays[key] = values
+
+    if not (parsed_arrays["nodes"] or parsed_arrays["passes"] or parsed_arrays["materials"] or parsed_arrays["assets"]):
+        return None, (
+            f"xaca.contract: required effect '{effect_id}' must reference at least one "
+            f"node, pass, material or asset"
+        )
+    for key, declared_set, kind in (
+        ("nodes", declared.nodes, "node"),
+        ("passes", declared.passes, "pass"),
+        ("materials", declared.materials, "material"),
+        ("assets", declared.assets, "asset"),
+        ("parameters", declared.params, "parameter"),
+    ):
+        err = _xaca_check_refs(parsed_arrays[key], declared_set, kind, effect_id)
+        if err:
+            return None, err
+
+    return {
+        "id": effect_id,
+        "nodes": parsed_arrays["nodes"],
+        "passes": parsed_arrays["passes"],
+        "materials": parsed_arrays["materials"],
+        "assets": parsed_arrays["assets"],
+        "parameters": parsed_arrays["parameters"],
+    }, None
+
+
+def _xaca_parse_capability_value(raw, ctype, key):
+    if ctype == "int":
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None, "expected an integer"
+        number = float(raw)
+        if not math.isfinite(number) or number != math.floor(number):
+            return None, "expected an integer"
+        return int(raw), None
+    if ctype == "float":
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None, "expected a finite number"
+        number = float(raw)
+        if not math.isfinite(number):
+            return None, "expected a finite number"
+        return number, None
+    if ctype == "boolean":
+        if not isinstance(raw, bool):
+            return None, "expected a boolean"
+        return raw, None
+    if not isinstance(raw, str):
+        return None, "expected a string"
+    if not raw.strip():
+        return None, "expected a non-empty string"
+    if key == "gpu.gpuClass" and raw not in XACA_GPU_CLASS_VALUES:
+        return None, "gpu.gpuClass must be one of ENTRY, HIGH, LOW, MID, UNKNOWN"
+    return raw, None
+
+
+def _xaca_parse_capability_requirements(array, path):
+    requirements = []
+    for i, obj in enumerate(array):
+        if not isinstance(obj, dict):
+            return None, f"xaca.contract: {path}[{i}] must be an object"
+        unknown = _xaca_unknown_key(obj, XACA_CAPABILITY_REQUIREMENT_FIELDS)
+        if unknown is not None:
+            return None, f"xaca.contract: unknown {path}[{i}] field '{unknown}' (fails closed)"
+        key = _xaca_opt_string(obj, "key").strip()
+        expected_type = XACA_CAPABILITY_KEYS.get(key)
+        if expected_type is None:
+            return None, f"xaca.contract: {path}[{i}] unknown capability key '{key}'"
+        raw_type = _xaca_opt_string(obj, "type").strip().lower()
+        if raw_type not in ("int", "float", "boolean", "string"):
+            return None, f"xaca.contract: {path}[{i}] type must be int, float, boolean or string"
+        if raw_type != expected_type:
+            return None, (
+                f"xaca.contract: {path}[{i}] key '{key}' requires type {expected_type}, got {raw_type}"
+            )
+        raw_op = _xaca_opt_string(obj, "op").strip()
+        op_map = {"==": "EQ", "!=": "NE", ">=": "GE", "<=": "LE", ">": "GT", "<": "LT", "in": "IN"}
+        op = op_map.get(raw_op)
+        if op is None:
+            return None, f"xaca.contract: {path}[{i}] unsupported operator '{raw_op}'"
+        if raw_type in ("string", "boolean") and op not in ("EQ", "NE", "IN"):
+            return None, f"xaca.contract: {path}[{i}] operator '{raw_op}' is not valid for type {raw_type}"
+        if "value" not in obj or obj["value"] is None:
+            return None, f"xaca.contract: {path}[{i}] requires a 'value'"
+        raw_value = obj["value"]
+        if op == "IN":
+            if not isinstance(raw_value, list):
+                return None, f"xaca.contract: {path}[{i}] 'in' requires an array value"
+            if not raw_value:
+                return None, f"xaca.contract: {path}[{i}] 'in' value must not be empty"
+            values = []
+            for j, entry in enumerate(raw_value):
+                parsed, err = _xaca_parse_capability_value(entry, raw_type, key)
+                if err:
+                    return None, f"xaca.contract: {path}[{i}].value[{j}]: {err}"
+                values.append(parsed)
+            value = values
+        else:
+            parsed, err = _xaca_parse_capability_value(raw_value, raw_type, key)
+            if err:
+                return None, f"xaca.contract: {path}[{i}].value: {err}"
+            value = parsed
+        requirements.append({"key": key, "type": raw_type, "op": op, "value": value})
+    return requirements, None
+
+
+def _xaca_parse_certification(obj, subject):
+    unknown = _xaca_unknown_key(obj, XACA_CERTIFICATION_FIELDS)
+    if unknown is not None:
+        return None, f"xaca.contract: unknown certification field '{unknown}' (fails closed)"
+    evidence_id = _xaca_opt_string(obj, "evidenceId").strip()
+    if not evidence_id:
+        return None, f"xaca.contract: {subject} certification.evidenceId must be non-empty"
+    evidence_hash = _xaca_opt_string(obj, "evidenceHash").strip()
+    if not XACA_HEX_64.match(evidence_hash):
+        return None, f"xaca.contract: {subject} certification.evidenceHash must be 64 hex characters"
+    engine_version = _xaca_opt_string(obj, "engineVersion").strip()
+    if not engine_version:
+        return None, f"xaca.contract: {subject} certification.engineVersion must be non-empty"
+    approved_by = _xaca_opt_string(obj, "approvedBy").strip()
+    if not approved_by:
+        return None, f"xaca.contract: {subject} certification.approvedBy must be non-empty"
+    approved_at = _xaca_opt_string(obj, "approvedAt").strip()
+    if not XACA_DATE.match(approved_at):
+        return None, f"xaca.contract: {subject} certification.approvedAt must be YYYY-MM-DD"
+    fixtures, err = _xaca_string_array(obj, "referenceFixtures", f"{subject} certification")
+    if err:
+        return None, err
+    return {
+        "evidenceId": evidence_id,
+        "evidenceHash": evidence_hash,
+        "engineVersion": engine_version,
+        "approvedBy": approved_by,
+        "approvedAt": approved_at,
+        "referenceFixtures": fixtures,
+    }, None
+
+
+def _xaca_evidence_approves(certification, approved_evidence):
+    for entry in approved_evidence or []:
+        if not isinstance(entry, dict):
+            continue
+        if (
+            entry.get("evidenceId") == certification["evidenceId"]
+            and str(entry.get("evidenceHash", "")).lower() == certification["evidenceHash"].lower()
+            and entry.get("engineVersion") == certification["engineVersion"]
+        ):
+            return True
+    return False
+
+
+def _xaca_parse_variant(obj, index, declared, effect_ids, approved_evidence, warnings):
+    unknown = _xaca_unknown_key(obj, XACA_VARIANT_FIELDS)
+    if unknown is not None:
+        return None, f"xaca.contract: unknown variants[{index}] field '{unknown}' (fails closed)"
+    variant_id = _xaca_opt_string(obj, "id").strip()
+    if not variant_id:
+        return None, f"xaca.contract: variants[{index}].id must be non-empty"
+    status_raw = _xaca_opt_string(obj, "status").strip().lower()
+    if status_raw not in ("certified", "experimental"):
+        return None, f"xaca.contract: variant '{variant_id}' status must be 'certified' or 'experimental'"
+
+    assets, err = _xaca_string_array(obj, "assets", f"variant '{variant_id}'")
+    if err:
+        return None, err
+    if not assets:
+        return None, f"xaca.contract: variant '{variant_id}' must declare at least one asset"
+    err = _xaca_check_refs(assets, declared.assets, "asset", variant_id)
+    if err:
+        return None, err
+
+    execution_obj = obj.get("execution")
+    if not isinstance(execution_obj, dict):
+        return None, f"xaca.contract: variant '{variant_id}' requires an 'execution' object"
+    execution = {}
+    for effect_id in execution_obj:
+        if effect_id not in effect_ids:
+            return None, (
+                f"xaca.contract: variant '{variant_id}' execution references unknown "
+                f"required effect '{effect_id}'"
+            )
+        impl = _xaca_opt_string(execution_obj, effect_id).strip()
+        if not impl:
+            return None, f"xaca.contract: variant '{variant_id}' execution '{effect_id}' must be non-empty"
+        execution[effect_id] = impl
+
+    variant_caps = obj.get("capabilityRequirements")
+    if isinstance(variant_caps, list):
+        variant_capabilities, err = _xaca_parse_capability_requirements(
+            variant_caps, f"variants[{index}].capabilityRequirements"
+        )
+        if err:
+            return None, err
+    else:
+        variant_capabilities = []
+
+    cert_obj = obj.get("certification")
+    if isinstance(cert_obj, dict):
+        certification, err = _xaca_parse_certification(cert_obj, f"variant '{variant_id}'")
+        if err:
+            return None, err
+    else:
+        certification = None
+
+    evidence_approved = (
+        certification is not None and _xaca_evidence_approves(certification, approved_evidence)
+    )
+    if status_raw == "certified":
+        if certification is None:
+            return None, f"xaca.contract: certified variant '{variant_id}' requires certification metadata"
+        if not certification["referenceFixtures"]:
+            return None, f"xaca.contract: certified variant '{variant_id}' must name at least one reference fixture"
+        if not evidence_approved:
+            return None, (
+                f"xaca.contract: variant '{variant_id}' claims certified status without approved engine evidence"
+            )
+    else:
+        warnings.append(
+            f"xaca.variant.experimental: variant '{variant_id}' is experimental and not production-compatible"
+        )
+        if certification is not None and not evidence_approved:
+            warnings.append(
+                f"xaca.variant.experimental: variant '{variant_id}' certification metadata is not approved"
+            )
+
+    return {
+        "id": variant_id,
+        "status": status_raw,
+        "assets": assets,
+        "execution": execution,
+        "capabilityRequirements": variant_capabilities,
+        "certification": certification,
+        "evidenceApproved": evidence_approved,
+        "productionCompatible": status_raw == "certified" and evidence_approved,
+    }, None
+
+
+def _xaca_parse_runtime_control(
+    obj, index, declared, required_effect_nodes, post_node_effects, approved_evidence
+):
+    unknown = _xaca_unknown_key(obj, XACA_RUNTIME_CONTROL_FIELDS)
+    if unknown is not None:
+        return None, f"xaca.contract: unknown runtimeControls[{index}] field '{unknown}' (fails closed)"
+    control_id = _xaca_opt_string(obj, "id").strip()
+    if not control_id:
+        return None, f"xaca.contract: runtimeControls[{index}].id must be non-empty"
+    kind_raw = _xaca_opt_string(obj, "kind").strip()
+    if kind_raw != "postScale":
+        return None, (
+            f"xaca.contract: runtimeControl '{control_id}' kind must be 'postScale' "
+            f"(unsupported control kinds fail closed)"
+        )
+    nodes, err = _xaca_string_array(obj, "nodes", f"runtimeControl '{control_id}'")
+    if err:
+        return None, err
+    if not nodes:
+        return None, f"xaca.contract: runtimeControl '{control_id}' must declare at least one node"
+    for node_id in nodes:
+        if node_id not in declared.nodes:
+            return None, (
+                f"xaca.contract: runtimeControl '{control_id}' references unknown node '{node_id}'"
+            )
+        if node_id not in required_effect_nodes:
+            return None, (
+                f"xaca.contract: runtimeControl '{control_id}' node '{node_id}' is not part of any requiredEffect"
+            )
+        if node_id not in post_node_effects:
+            return None, (
+                f"xaca.contract: runtimeControl '{control_id}' node '{node_id}' must be a post node"
+            )
+        effect_name = post_node_effects[node_id].strip()
+        if effect_name.endswith("@1"):
+            effect_name = effect_name[:-2]
+        if effect_name not in XACA_SCALABLE_POST_EFFECTS:
+            return None, (
+                f"xaca.contract: runtimeControl '{control_id}' node '{node_id}' effect "
+                f"'{post_node_effects[node_id]}' is not a supported scalable post effect"
+            )
+    scale_raw = obj.get("scale")
+    scale = None
+    if isinstance(scale_raw, (int, float)) and not isinstance(scale_raw, bool):
+        try:
+            scale = float(scale_raw)
+        except (OverflowError, ValueError):
+            scale = None
+    if scale is None or not math.isfinite(scale) or scale not in XACA_RUNTIME_CONTROL_SCALES:
+        return None, f"xaca.contract: runtimeControl '{control_id}' scale must be 0.25 or 0.5"
+    cert_obj = obj.get("certification")
+    if not isinstance(cert_obj, dict):
+        return None, f"xaca.contract: runtimeControl '{control_id}' requires certification metadata"
+    certification, err = _xaca_parse_certification(cert_obj, f"runtimeControl '{control_id}'")
+    if err:
+        return None, err
+    if not certification["referenceFixtures"]:
+        return None, (
+            f"xaca.contract: runtimeControl '{control_id}' certification must name at least one reference fixture"
+        )
+    if not _xaca_evidence_approves(certification, approved_evidence):
+        return None, (
+            f"xaca.contract: runtimeControl '{control_id}' claims certified status without approved engine evidence"
+        )
+    return {
+        "id": control_id,
+        "kind": "postScale",
+        "nodes": nodes,
+        "scale": scale,
+        "certification": certification,
+        "evidenceApproved": True,
+        "productionCompatible": True,
+    }, None
+
+
+def validate_xfilter4_contract(manifest, approved_evidence=None):
+    """Mirror of Kotlin `XFilter4ContractValidator.validate`."""
+    warnings = []
+    if not isinstance(manifest, dict):
+        return XacaContractResult(error_reason="xaca.contract: manifest must be a JSON object")
+
+    budgets = manifest.get("budgets")
+    if not isinstance(budgets, dict) or not budgets:
+        return XacaContractResult(
+            error_reason="xaca.contract: xfilter/4 requires a non-empty typed 'budgets' object"
+        )
+
+    requires = manifest.get("requires")
+    if isinstance(requires, dict) and "minTier" in requires:
+        return XacaContractResult(
+            error_reason=(
+                "xaca.contract: xfilter/4 does not accept requires.minTier; "
+                "legacy tier profiles are not xfilter/4 visual variants"
+            )
+        )
+
+    declared = _xaca_declared_ids(manifest)
+    required_effects = []
+    effect_ids = []
+    required_effect_nodes = set()
+    seen_effect_ids = set()
+
+    visual = manifest.get("visualContract")
+    if not isinstance(visual, dict):
+        return XacaContractResult(error_reason="xaca.contract: missing required 'visualContract' object")
+    unknown = _xaca_unknown_key(visual, XACA_VISUAL_CONTRACT_FIELDS)
+    if unknown is not None:
+        return XacaContractResult(
+            error_reason=f"xaca.contract: unknown visualContract field '{unknown}' (fails closed)"
+        )
+    effects_raw = visual.get("requiredEffects")
+    if not isinstance(effects_raw, list):
+        return XacaContractResult(
+            error_reason="xaca.contract: visualContract.requiredEffects must be a non-empty array"
+        )
+    if not effects_raw:
+        return XacaContractResult(
+            error_reason="xaca.contract: visualContract.requiredEffects must not be empty"
+        )
+    for i, effect_obj in enumerate(effects_raw):
+        if not isinstance(effect_obj, dict):
+            return XacaContractResult(
+                error_reason=f"xaca.contract: visualContract.requiredEffects[{i}] must be an object"
+            )
+        parsed, err = _xaca_parse_required_effect(effect_obj, declared, seen_effect_ids)
+        if err:
+            return XacaContractResult(error_reason=err)
+        required_effects.append(parsed)
+        effect_ids.append(parsed["id"])
+        required_effect_nodes.update(parsed["nodes"])
+
+    preserve_obj = visual.get("preserve")
+    if not isinstance(preserve_obj, dict):
+        return XacaContractResult(
+            error_reason="xaca.contract: visualContract.preserve must be an object"
+        )
+    unknown = _xaca_unknown_key(preserve_obj, XACA_PRESERVE_FIELDS)
+    if unknown is not None:
+        return XacaContractResult(
+            error_reason=f"xaca.contract: unknown visualContract.preserve field '{unknown}' (fails closed)"
+        )
+    preserve = {}
+    for key in XACA_PRESERVE_KEYS:
+        if preserve_obj.get(key) is not True:
+            return XacaContractResult(
+                error_reason=f"xaca.contract: visualContract.preserve.{key} must be true"
+            )
+        preserve[key] = True
+
+    runtime_controls = []
+    if "runtimeControls" in visual:
+        controls_raw = visual.get("runtimeControls")
+        if not isinstance(controls_raw, list):
+            return XacaContractResult(
+                error_reason="xaca.contract: visualContract.runtimeControls must be an array of objects"
+            )
+        post_node_effects = _xaca_post_node_effects(manifest)
+        seen_control_ids = set()
+        for i, control_obj in enumerate(controls_raw):
+            if not isinstance(control_obj, dict):
+                return XacaContractResult(
+                    error_reason=f"xaca.contract: runtimeControls[{i}] must be an object"
+                )
+            parsed, err = _xaca_parse_runtime_control(
+                control_obj, i, declared, required_effect_nodes, post_node_effects, approved_evidence
+            )
+            if err:
+                return XacaContractResult(error_reason=err)
+            if parsed["id"] in seen_control_ids:
+                return XacaContractResult(
+                    error_reason=f"xaca.contract: duplicate runtimeControl id '{parsed['id']}'"
+                )
+            seen_control_ids.add(parsed["id"])
+            runtime_controls.append(parsed)
+
+    top_caps_raw = manifest.get("capabilityRequirements")
+    if not isinstance(top_caps_raw, list):
+        return XacaContractResult(
+            error_reason="xaca.contract: missing required 'capabilityRequirements' array"
+        )
+    top_capabilities, err = _xaca_parse_capability_requirements(top_caps_raw, "capabilityRequirements")
+    if err:
+        return XacaContractResult(error_reason=err)
+
+    variants_raw = manifest.get("variants")
+    if not isinstance(variants_raw, list):
+        return XacaContractResult(error_reason="xaca.contract: missing required 'variants' array")
+    if not variants_raw:
+        return XacaContractResult(error_reason="xaca.contract: variants must not be empty")
+    variants = []
+    variant_ids = set()
+    for i, variant_obj in enumerate(variants_raw):
+        if not isinstance(variant_obj, dict):
+            return XacaContractResult(error_reason=f"xaca.contract: variants[{i}] must be an object")
+        parsed, err = _xaca_parse_variant(
+            variant_obj, i, declared, seen_effect_ids, approved_evidence, warnings
+        )
+        if err:
+            return XacaContractResult(error_reason=err)
+        if parsed["id"] in variant_ids:
+            return XacaContractResult(
+                error_reason=f"xaca.contract: duplicate variant id '{parsed['id']}'"
+            )
+        variant_ids.add(parsed["id"])
+        variants.append(parsed)
+
+    if variants[0]["id"] != "universal":
+        return XacaContractResult(
+            error_reason="xaca.contract: variants[0] must be the 'universal' variant"
+        )
+    universal_execution = variants[0]["execution"]
+    for effect_id in effect_ids:
+        if effect_id not in universal_execution:
+            return XacaContractResult(
+                error_reason=(
+                    f"xaca.contract: universal variant must provide execution for "
+                    f"required effect '{effect_id}'"
+                )
+            )
+
+    return XacaContractResult(
+        contract={
+            "requiredEffects": required_effects,
+            "preserve": preserve,
+            "runtimeControls": runtime_controls,
+            "variants": variants,
+            "capabilityRequirements": top_capabilities,
+        },
+        warnings=warnings,
+    )
+
 
 # ---------------------------------------------------------------------------------------------------
 # Category 9 Phase 2: the `budgets` contract, mirrored from `PackageBudgets` / `PackageValidator`.
@@ -261,9 +914,9 @@ def validate_budgets(manifest, package_dir):
 
     for key, value in budgets.items():
         if key not in BUDGET_KEYS:
-            if schema == "xfilter/3":
+            if schema in ("xfilter/3", "xfilter/4"):
                 errors.append(
-                    f"budget.unknownKey: unknown budgets key '{key}' in xfilter/3 manifest (fails closed)"
+                    f"budget.unknownKey: unknown budgets key '{key}' in {schema} manifest (fails closed)"
                 )
             else:
                 warnings.append(
@@ -1015,7 +1668,7 @@ def capture_screen_error(manifest):
     return None
 
 
-def validate_package(package_dir):
+def validate_package(package_dir, approved_evidence=None):
     if not os.path.isdir(package_dir):
         print(f"Error: {package_dir} is not a valid directory")
         return 1
@@ -1044,6 +1697,20 @@ def validate_package(package_dir):
         if "id" not in manifest or "name" not in manifest:
             print("Error: manifest.json missing required 'id' or 'name'")
             return 1
+
+    # XACA X3: opt-in xfilter/4 visual contract/variants (strict, engine-approval gated).
+    schema = manifest.get("schema") or manifest.get("engineContract") or ""
+    if schema == "xfilter/4":
+        top_error = validate_xfilter4_top_level(manifest)
+        if top_error:
+            print(f"Error: {top_error}")
+            return 1
+        contract_result = validate_xfilter4_contract(manifest, approved_evidence)
+        if not contract_result.is_valid:
+            print(f"Error: {contract_result.error_reason}")
+            return 1
+        for warn in contract_result.warnings:
+            print(f"Warning: {warn}")
 
     capture_error = capture_screen_error(manifest)
     if capture_error:
@@ -1124,8 +1791,19 @@ def validate_package(package_dir):
     return 0
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: python validate_package.py <package_dir>")
+    _args = sys.argv[1:]
+    _evidence = None
+    if "--evidence" in _args:
+        _idx = _args.index("--evidence")
+        if _idx + 1 >= len(_args):
+            print("Usage: python validate_package.py <package_dir> [--evidence <approved_evidence.json>]")
+            sys.exit(1)
+        with open(_args[_idx + 1], "r", encoding="utf-8") as _f:
+            _loaded = json.load(_f)
+        _evidence = _loaded.get("approved", []) if isinstance(_loaded, dict) else _loaded
+        del _args[_idx:_idx + 2]
+    if len(_args) < 1:
+        print("Usage: python validate_package.py <package_dir> [--evidence <approved_evidence.json>]")
         sys.exit(1)
 
-    sys.exit(validate_package(sys.argv[1]))
+    sys.exit(validate_package(_args[0], approved_evidence=_evidence))

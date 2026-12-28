@@ -2,6 +2,12 @@ package com.example.engine.governor
 
 import android.content.Context
 import android.util.Log
+import com.example.engine.capability.ExecutionPlan
+import com.example.engine.perception.TrackingPolicy
+import com.example.engine.runtime.RuntimeControlState
+import com.example.engine.runtime.RuntimePerformanceController
+import com.example.engine.runtime.RuntimePerformanceEvidence
+import com.example.engine.runtime.SafetyController
 import com.example.engine.scene.CompiledEffect
 import java.util.Locale
 
@@ -47,10 +53,16 @@ class PerformanceGovernor @JvmOverloads constructor(
     var allowPreviewQualityReduction: Boolean = false,
     val thermalMonitor: ThermalMonitor = ThermalMonitor(context),
     minAnalysisLongEdgePx: Int = DEFAULT_MIN_ANALYSIS_LONG_EDGE_PX,
-    var enableTrackerCostThrottle: Boolean = false
-) : ThermalMonitor.Listener {
+    enableTrackerCostThrottle: Boolean = false
+) {
 
     internal val appContext: Context? = context?.applicationContext ?: context
+
+    /** X5.2: independent safety state/actions (thermal, memory, emergency suspension). */
+    val safetyController = SafetyController(thermalMonitor)
+
+    /** X5.4: bounded certified runtime performance controls owned by the active ExecutionPlan. */
+    val runtimePerformanceController = RuntimePerformanceController()
 
     enum class Tier { A, B, C }
 
@@ -296,33 +308,32 @@ class PerformanceGovernor @JvmOverloads constructor(
     var frameP95SuppressedByDisplayCap: Boolean = false
         private set
 
+    private val initialMinAnalysisLongEdgePx: Int =
+        minAnalysisLongEdgePx.coerceIn(ANALYSIS_SIZE_LOW_PX, 640)
+
     /**
      * Configurable minimum analysis long-edge resolution floor (default `320`).
-     * `targetAnalysisSizePx` never drops below this floor.
+     * `targetAnalysisSizePx` never drops below this floor. X5.2: owned by [TrackingPolicy].
      */
-    var minAnalysisLongEdgePx: Int = minAnalysisLongEdgePx.coerceIn(ANALYSIS_SIZE_LOW_PX, 640)
+    var minAnalysisLongEdgePx: Int
+        get() = trackingPolicy.minAnalysisLongEdgePx
         set(value) {
-            field = value.coerceIn(ANALYSIS_SIZE_LOW_PX, 640)
-            if (targetAnalysisSizePx < field) {
-                targetAnalysisSizePx = field
-            }
+            trackingPolicy.minAnalysisLongEdgePx = value
         }
 
     /**
      * Configurable analysis long-edge resolution (`320`, `480`, or `640`; default `480`) used
      * ONLY while a filter requiring `tracker.iris@1` (`recolor@1` / `eyeColor@1`) is active.
      */
-    @Volatile
-    var irisAnalysisSizePx: Int = ANALYSIS_SIZE_IRIS_DEFAULT_PX
-        private set
+    val irisAnalysisSizePx: Int
+        get() = trackingPolicy.irisAnalysisSizePx
 
     /**
      * True while the currently active filter requires `tracker.iris@1` (`effect.requiresIris == true`).
      * When `false`, `targetAnalysisSizePx` immediately returns to the standard `320` ceiling.
      */
-    @Volatile
-    var isIrisTrackingRequired: Boolean = false
-        private set
+    val isIrisTrackingRequired: Boolean
+        get() = trackingPolicy.isIrisTrackingRequired
 
     /**
      * Capability plane: where the device starts and the ceiling it may reach. It never changes with
@@ -368,15 +379,29 @@ class PerformanceGovernor @JvmOverloads constructor(
     var currentTier: Tier = capability.startingTier
         private set
 
-    // Step 1 controls: Tracker cadence (floor 15 Hz, ceiling 30 Hz) & analysis size (floor minAnalysisLongEdgePx)
-    @Volatile
-    var targetTrackerCadenceHz: Int = MAX_TRACKER_CADENCE_HZ
-        private set
+    /** X5.2: tracker cadence/analysis ownership extracted from the visual quality governor. */
+    val trackingPolicy: TrackingPolicy = TrackingPolicy(
+        startingAnalysisSizePx = capability.startingAnalysisSizePx,
+        initialMinAnalysisLongEdgePx = initialMinAnalysisLongEdgePx,
+        enableTrackerCostThrottle = enableTrackerCostThrottle
+    )
 
-    @Volatile
-    var targetAnalysisSizePx: Int = capability.startingAnalysisSizePx
-        .coerceAtLeast(this.minAnalysisLongEdgePx)
-        private set
+    init {
+        trackingPolicy.onTransition = { reason -> recordTransitionReason(reason) }
+    }
+
+    // Step 1 controls (delegated to TrackingPolicy): cadence 15..30 Hz & analysis size floor.
+    val targetTrackerCadenceHz: Int
+        get() = trackingPolicy.targetTrackerCadenceHz
+
+    val targetAnalysisSizePx: Int
+        get() = trackingPolicy.targetAnalysisSizePx
+
+    var enableTrackerCostThrottle: Boolean
+        get() = trackingPolicy.enableTrackerCostThrottle
+        set(value) {
+            trackingPolicy.enableTrackerCostThrottle = value
+        }
 
     // Step 3 controls: LOD & texture size cap (Tier B = 512, Tier A = 1024)
     @Volatile
@@ -388,11 +413,57 @@ class PerformanceGovernor @JvmOverloads constructor(
      * Render paths must use [publishQualityPlan] or [currentQualityPlan] so they share one
      * immutable snapshot per epoch (D4).
      */
+    /** X5.4: bind the active immutable plan for certified runtime controls. */
+    fun setRuntimeControlPlan(plan: ExecutionPlan?) {
+        runtimePerformanceController.setPlan(plan)
+    }
+
+    /** X5.4: current runtime control state for [plan] (null when not the active plan). */
+    fun runtimeControlStateFor(plan: ExecutionPlan?): RuntimeControlState? =
+        runtimePerformanceController.snapshotFor(plan)
+
     fun qualityPlanFor(effect: CompiledEffect): TierPolicy.EffectiveTierConfig =
-        applyRenderCostOverlays(
-            effect,
-            TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
-        )
+        if (isXacaPinnedPlanMode) {
+            TierPolicy.xacaPinnedConfig()
+        } else {
+            applyRenderCostOverlays(
+                effect,
+                TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
+            )
+        }
+
+    /**
+     * X5.3: when true, rendering is backed by an activation-pinned XACA ExecutionPlan. Ordinary
+     * runtime visual-tier demotion / FLOOR visual overrides are disabled for this mode; the pinned
+     * authored visual config is immutable across the activation. Legacy xfilter/3 keeps the full
+     * tier ladder when false (the default).
+     */
+    @Volatile
+    var isXacaPinnedPlanMode: Boolean = false
+        private set
+
+    @Synchronized
+    fun setXacaPinnedPlanMode(active: Boolean) {
+        if (isXacaPinnedPlanMode == active) return
+        isXacaPinnedPlanMode = active
+        // Force the next plan publish to mint an epoch with the new mode's config.
+        synchronized(qualityPlanLock) { publishedQualityPlan = null }
+        // Runtime controls are plan-scoped; a mode transition clears stale control state.
+        runtimePerformanceController.onSessionReset()
+        if (active) {
+            // Pinned XACA appearance must not inherit transient visual demotions from a previous
+            // legacy session; tracking/safety state is owned independently and is preserved.
+            currentTier = capability.startingTier.takeIf { it.ordinal <= capability.ceilingTier.ordinal }
+                ?: capability.ceilingTier
+            maxTextureSize = TEXTURE_MAX_HIGH
+            occluderLatSegments = 16
+            occluderLonSegments = 24
+            isPreviewQualityReduced = false
+            governorDisableTaa = false
+            governorDisableMsaa = false
+            governorDisableOit = false
+        }
+    }
 
     /**
      * Composes the three planes into the tier the planner targets:
@@ -664,6 +735,24 @@ class PerformanceGovernor @JvmOverloads constructor(
             // every field there participates in the epoch equality test, and a changing budget would
             // mint spurious epochs and re-anchor springs (D5).
             applyPackageFrameBudget(effect.budgets.maxFrameMsP95)
+            if (isXacaPinnedPlanMode) {
+                val config = TierPolicy.xacaPinnedConfig()
+                val previous = publishedQualityPlan
+                if (previous != null &&
+                    previous.packageId == effect.packageId &&
+                    previous.config == config
+                ) {
+                    return previous
+                }
+                val plan = QualityPlan(
+                    epochId = nextQualityEpochId++,
+                    packageId = effect.packageId,
+                    config = config
+                )
+                // Pinned XACA mode does not rewrite the legacy activeTier selector.
+                publishedQualityPlan = plan
+                return plan
+            }
             val config = applyRenderCostOverlays(
                 effect,
                 TierPolicy.resolveEffectiveTier(effect, composeEffectiveTier(), maxTextureSize)
@@ -673,7 +762,9 @@ class PerformanceGovernor @JvmOverloads constructor(
                 previous.packageId == effect.packageId &&
                 previous.config == config
             ) {
-                if (effect.activeTier != previous.tierId) effect.activeTier = previous.tierId
+                if (TierPolicy.legacyTierId(effect) != previous.tierId) {
+                    TierPolicy.setLegacyActiveTier(effect, previous.tierId)
+                }
                 return previous
             }
 
@@ -682,7 +773,7 @@ class PerformanceGovernor @JvmOverloads constructor(
                 packageId = effect.packageId,
                 config = config
             )
-            effect.activeTier = config.tierId
+            TierPolicy.setLegacyActiveTier(effect, config.tierId)
             // D5: a tier change is an epoch boundary — re-anchor springs for the next frame.
             if (previous != null &&
                 previous.packageId == effect.packageId &&
@@ -702,7 +793,9 @@ class PerformanceGovernor @JvmOverloads constructor(
     fun currentQualityPlan(effect: CompiledEffect): QualityPlan {
         val published = publishedQualityPlan
         if (published != null && published.packageId == effect.packageId) {
-            if (effect.activeTier != published.tierId) effect.activeTier = published.tierId
+            if (!isXacaPinnedPlanMode && TierPolicy.legacyTierId(effect) != published.tierId) {
+                TierPolicy.setLegacyActiveTier(effect, published.tierId)
+            }
             return published
         }
         return publishQualityPlan(effect)
@@ -853,54 +946,47 @@ class PerformanceGovernor @JvmOverloads constructor(
     @Volatile
     var isContinuousRenderMode: Boolean = true
 
-    var trackerRateHz: Float = 30.0f
-        private set
+    val trackerRateHz: Float
+        get() = trackingPolicy.observedTrackerRateHz
 
-    var resultAgeMs: Float = 0.0f
-        private set
+    val resultAgeMs: Float
+        get() = trackingPolicy.resultAgeMs
 
-    var trackerConversionMs: Float = 0.0f
-        private set
+    val trackerConversionMs: Float
+        get() = trackingPolicy.conversionMs
 
-    var trackerInferenceMs: Float = 0.0f
-        private set
+    val trackerInferenceMs: Float
+        get() = trackingPolicy.inferenceMs
 
     var droppedFramesCount: Int = 0
         private set
 
-    var thermalStatus: Int = ThermalMonitor.THERMAL_STATUS_NONE
-        private set
+    val thermalStatus: Int
+        get() = safetyController.thermalStatus
 
     /**
      * Category 9 Phase 3: the action level the current thermal status implies. Derived, never
      * assigned by policy; exposed for the HUD and for the thermal-policy tests.
      */
-    @Volatile
-    var thermalActionLevel: ThermalActionLevel = ThermalActionLevel.NONE
-        private set
+    val thermalActionLevel: ThermalActionLevel
+        get() = safetyController.thermalActionLevel
 
     /**
      * The strongest thermal action already applied in this session. Only [ThermalActionLevel.FLOOR]
-     * is latched, so a sustained CRITICAL status cannot re-apply the floor every dwell. The latch is
-     * cleared when the status falls below CRITICAL (a genuine de-escalation) and by a session reset,
-     * so a later re-escalation can act again.
+     * is latched, so a sustained CRITICAL status cannot re-apply the floor every dwell.
      */
-    @Volatile
-    var lastAppliedThermalAction: ThermalActionLevel = ThermalActionLevel.NONE
-        private set
+    val lastAppliedThermalAction: ThermalActionLevel
+        get() = safetyController.lastAppliedThermalAction
 
     /**
      * EMERGENCY/SHUTDOWN safety latch. When true, the render path may stop optional filter rendering
-     * and the analysis path may stop submitting frames. It is set immediately from the platform status
-     * (not after the dwell) and cleared immediately below EMERGENCY, so the device can shed load even
-     * when the ladder is waiting out its hysteresis.
+     * and the analysis path may stop submitting frames.
      */
-    @Volatile
-    var isEmergencyWorkloadSuspended: Boolean = false
-        private set
+    val isEmergencyWorkloadSuspended: Boolean
+        get() = safetyController.isEmergencyWorkloadSuspended
 
-    var isMemoryPressured: Boolean = false
-        private set
+    val isMemoryPressured: Boolean
+        get() = safetyController.isMemoryPressured
 
     var tierTransitionCount: Int = 0
         private set
@@ -953,11 +1039,11 @@ class PerformanceGovernor @JvmOverloads constructor(
     private var highLoadStartTimeMs: Long = 0L
     private var headroomStartTimeMs: Long = 0L
 
-    var onMemoryTrimRequested: (() -> Unit)? = null
-
-    init {
-        thermalMonitor.addListener(this)
-    }
+    var onMemoryTrimRequested: (() -> Unit)?
+        get() = safetyController.onMemoryTrimRequested
+        set(value) {
+            safetyController.onMemoryTrimRequested = value
+        }
 
     /**
      * Explicit debug/config setter for Step 5 preview quality reduction.
@@ -984,25 +1070,7 @@ class PerformanceGovernor @JvmOverloads constructor(
         requiresIris: Boolean,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        val changed = (isIrisTrackingRequired != requiresIris)
-        isIrisTrackingRequired = requiresIris
-        if (requiresIris) {
-            val desiredPx = maxOf(irisAnalysisSizePx, minAnalysisLongEdgePx)
-            if (thermalStatus < ThermalMonitor.THERMAL_STATUS_SEVERE && targetAnalysisSizePx < desiredPx) {
-                targetAnalysisSizePx = desiredPx
-                if (changed) {
-                    recordTransitionReason("iris:on(${targetAnalysisSizePx}px)")
-                }
-            }
-        } else {
-            val nonIrisCeilingPx = maxOf(ANALYSIS_SIZE_HIGH_PX, minAnalysisLongEdgePx)
-            if (targetAnalysisSizePx > nonIrisCeilingPx) {
-                targetAnalysisSizePx = nonIrisCeilingPx
-                if (changed) {
-                    recordTransitionReason("iris:off(${targetAnalysisSizePx}px)")
-                }
-            }
-        }
+        trackingPolicy.setFilterIrisRequirement(requiresIris, thermalStatus, nowMs)
         lastTimeToPromotionMs = timeToPromotionMs(nowMs)
     }
 
@@ -1015,18 +1083,9 @@ class PerformanceGovernor @JvmOverloads constructor(
         sizePx: Int,
         nowMs: Long = System.currentTimeMillis()
     ): Int {
-        val snapped = when {
-            sizePx <= 320 -> 320
-            sizePx >= 640 -> 640
-            else -> 480
-        }
-        irisAnalysisSizePx = snapped
-        if (isIrisTrackingRequired && thermalStatus < ThermalMonitor.THERMAL_STATUS_SEVERE) {
-            targetAnalysisSizePx = maxOf(snapped, minAnalysisLongEdgePx)
-            recordTransitionReason("irisSize:${targetAnalysisSizePx}px")
-        }
+        val snapped = trackingPolicy.setConfiguredIrisAnalysisSizePx(sizePx, thermalStatus, nowMs)
         lastTimeToPromotionMs = timeToPromotionMs(nowMs)
-        return irisAnalysisSizePx
+        return snapped
     }
 
     /**
@@ -1034,12 +1093,9 @@ class PerformanceGovernor @JvmOverloads constructor(
      */
     @JvmOverloads
     fun cycleConfiguredIrisAnalysisSizePx(nowMs: Long = System.currentTimeMillis()): Int {
-        val next = when (irisAnalysisSizePx) {
-            320 -> 480
-            480 -> 640
-            else -> 320
-        }
-        return setConfiguredIrisAnalysisSizePx(next, nowMs)
+        val next = trackingPolicy.cycleConfiguredIrisAnalysisSizePx(thermalStatus, nowMs)
+        lastTimeToPromotionMs = timeToPromotionMs(nowMs)
+        return next
     }
 
     /**
@@ -1089,8 +1145,10 @@ class PerformanceGovernor @JvmOverloads constructor(
     }
 
     fun isAtMaxQuality(): Boolean {
-        val baseHighPx = if (isIrisTrackingRequired) irisAnalysisSizePx else ANALYSIS_SIZE_HIGH_PX
-        val highPx = maxOf(baseHighPx, minAnalysisLongEdgePx)
+        if (isXacaPinnedPlanMode) {
+            // Visual appearance is pinned; only tracking recovery remains promotable.
+            return trackingPolicy.isAtMaxQuality()
+        }
         return !isPreviewQualityReduced &&
             // WS-2: a device with AA or OIT still shed is not at max quality, so promotion can
             // restore it (previously an AA-only demotion read as "max" and was never recovered).
@@ -1106,8 +1164,7 @@ class PerformanceGovernor @JvmOverloads constructor(
             // after the governor started) because the renderer already composes to the ceiling.
             currentTier.ordinal <= maxAttainableTier().ordinal &&
             maxTextureSize >= TEXTURE_MAX_HIGH &&
-            targetAnalysisSizePx >= highPx &&
-            targetTrackerCadenceHz >= MAX_TRACKER_CADENCE_HZ
+            trackingPolicy.isAtMaxQuality()
     }
 
     /**
@@ -1208,9 +1265,7 @@ class PerformanceGovernor @JvmOverloads constructor(
         } else {
             capability.ceilingTier
         }
-        targetTrackerCadenceHz = MAX_TRACKER_CADENCE_HZ
-        val defaultSizePx = if (isIrisTrackingRequired) irisAnalysisSizePx else capability.startingAnalysisSizePx
-        targetAnalysisSizePx = defaultSizePx.coerceAtLeast(minAnalysisLongEdgePx)
+        trackingPolicy.resetSession(capability.startingAnalysisSizePx)
         maxTextureSize = capability.startingTextureMaxSize
         occluderLatSegments = 16
         occluderLonSegments = 24
@@ -1218,15 +1273,12 @@ class PerformanceGovernor @JvmOverloads constructor(
         governorDisableTaa = false
         governorDisableMsaa = false
         governorDisableOit = false
-        // Re-sync the device-environment latches from the monitor (the authoritative copy) so this
-        // mirror can never desync, but do not clear them — see the KDoc above.
-        isMemoryPressured = thermalMonitor.isMemoryPressured
-        thermalStatus = thermalMonitor.currentThermalStatus
-        // Phase 3: re-derive the thermal action from the preserved device status. The floor latch is
-        // cleared so a device that is already CRITICAL re-establishes the floor on the new session;
-        // the status itself is still never cleared here (the Phase 0 reset contract).
-        lastAppliedThermalAction = ThermalActionLevel.NONE
-        updateThermalActionLevel()
+        // Re-sync the device-environment latches from the monitor via the safety controller; device
+        // facts are never cleared. The floor latch is cleared so a CRITICAL device re-establishes it.
+        safetyController.syncOnSessionReset()
+        // X5.4: a new session/Lens returns to authorized appearance; runtime controls re-observe
+        // only after the next plan bind and sustained evidence.
+        runtimePerformanceController.onSessionReset()
         // Session state: the previous Lens's frame target and the display-capped evidence computed
         // from its frames. Both are re-derived on the next plan publish / attribution cycle. The
         // measured *cadence* is a device fact and is deliberately kept, like the thermal/memory
@@ -1251,9 +1303,6 @@ class PerformanceGovernor @JvmOverloads constructor(
         frameTimeP50Ms = 16.6f
         frameTimeP95Ms = 16.6f
         lastDrawCpuDurationMs = 0.0f
-        resultAgeMs = 0.0f
-        trackerConversionMs = 0.0f
-        trackerInferenceMs = 0.0f
         isContinuousRenderMode = true
         lastChangeTimeMs = nowMs
         highLoadStartTimeMs = 0L
@@ -1333,16 +1382,19 @@ class PerformanceGovernor @JvmOverloads constructor(
     fun updateTrackerTelemetry(
         rateHz: Float,
         ageAtRenderMs: Float,
-        conversionMs: Float = this.trackerConversionMs,
-        inferenceMs: Float = this.trackerInferenceMs,
-        nowMs: Long = System.currentTimeMillis()
+        conversionMs: Float = trackingPolicy.conversionMs,
+        inferenceMs: Float = trackingPolicy.inferenceMs,
+        nowMs: Long = System.currentTimeMillis(),
+        cameraArrivalRateHz: Float = trackingPolicy.cameraArrivalRateHz
     ) {
-        trackerRateHz = rateHz.coerceAtLeast(0f)
-        if (!isInWarmup(nowMs)) {
-            resultAgeMs = ageAtRenderMs.coerceAtLeast(0f)
-            trackerConversionMs = conversionMs.coerceAtLeast(0f)
-            trackerInferenceMs = inferenceMs.coerceAtLeast(0f)
-        }
+        trackingPolicy.updateTrackerTelemetry(
+            rateHz = rateHz,
+            ageAtRenderMs = ageAtRenderMs,
+            conversionMs = conversionMs,
+            inferenceMs = inferenceMs,
+            cameraArrivalRateHz = cameraArrivalRateHz,
+            inWarmup = isInWarmup(nowMs)
+        )
     }
 
     /**
@@ -1361,12 +1413,12 @@ class PerformanceGovernor @JvmOverloads constructor(
     fun recordFrameDuration(
         durationMs: Float,
         nowMs: Long = System.currentTimeMillis(),
-        resultAgeAtRenderMs: Float = this.resultAgeMs,
-        currentTrackerHz: Float = this.trackerRateHz,
+        resultAgeAtRenderMs: Float = trackingPolicy.resultAgeMs,
+        currentTrackerHz: Float = trackingPolicy.observedTrackerRateHz,
         drawCpuDurationMs: Float = 0.0f,
         isContinuousRender: Boolean = this.isContinuousRenderMode,
-        conversionMs: Float = this.trackerConversionMs,
-        inferenceMs: Float = this.trackerInferenceMs
+        conversionMs: Float = trackingPolicy.conversionMs,
+        inferenceMs: Float = trackingPolicy.inferenceMs
     ) {
         this.isContinuousRenderMode = isContinuousRender
         lastDrawCpuDurationMs = if (drawCpuDurationMs.isFinite() && drawCpuDurationMs >= 0f) {
@@ -1374,14 +1426,14 @@ class PerformanceGovernor @JvmOverloads constructor(
         } else {
             0.0f
         }
-        trackerRateHz = currentTrackerHz.coerceAtLeast(0f)
-
         val inWarmup = isInWarmup(nowMs)
-        if (!inWarmup) {
-            resultAgeMs = if (resultAgeAtRenderMs.isFinite() && resultAgeAtRenderMs >= 0f) resultAgeAtRenderMs else 0f
-            trackerConversionMs = if (conversionMs.isFinite() && conversionMs >= 0f) conversionMs else 0f
-            trackerInferenceMs = if (inferenceMs.isFinite() && inferenceMs >= 0f) inferenceMs else 0f
-        }
+        trackingPolicy.updateFrameTelemetry(
+            currentTrackerHz = currentTrackerHz,
+            ageAtRenderMs = resultAgeAtRenderMs,
+            conversionMs = conversionMs,
+            inferenceMs = inferenceMs,
+            inWarmup = inWarmup
+        )
 
         if (isContinuousRender) {
             val validDuration = if (durationMs.isNaN() || durationMs.isInfinite() || durationMs < 0f) 16.6f else durationMs
@@ -1432,38 +1484,8 @@ class PerformanceGovernor @JvmOverloads constructor(
         frameTimeP95Ms = sortScratch[p95Idx]
     }
 
-    private fun canDegradeTrackerCost(): Boolean {
-        return targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ ||
-            targetAnalysisSizePx > minAnalysisLongEdgePx
-    }
-
-    /**
-     * Maps the platform thermal status to the Phase 3 action level. No new numeric thresholds:
-     * MODERATE/SEVERE/CRITICAL are the Android constants already mirrored by [ThermalMonitor].
-     */
-    private fun thermalActionFor(status: Int): ThermalActionLevel = when {
-        status >= ThermalMonitor.THERMAL_STATUS_EMERGENCY -> ThermalActionLevel.SUSPEND
-        status >= ThermalMonitor.THERMAL_STATUS_CRITICAL -> ThermalActionLevel.FLOOR
-        status >= ThermalMonitor.THERMAL_STATUS_SEVERE -> ThermalActionLevel.HEAVY
-        status >= ThermalMonitor.THERMAL_STATUS_MODERATE -> ThermalActionLevel.GRADED
-        else -> ThermalActionLevel.NONE
-    }
-
-    /**
-     * Re-derives [thermalActionLevel] and releases the floor/suspension latches when the device
-     * de-escalates. The floor fields themselves are restored only by the ordinary promotion path,
-     * which already requires `thermalStatus <= LIGHT`.
-     */
-    private fun updateThermalActionLevel() {
-        val next = thermalActionFor(thermalStatus)
-        thermalActionLevel = next
-        // Emergency suspension is immediate: it does not wait for the dwell, because EMERGENCY and
-        // SHUTDOWN mean the platform may terminate the process before a ladder step would land.
-        isEmergencyWorkloadSuspended = next == ThermalActionLevel.SUSPEND
-        if (next != ThermalActionLevel.FLOOR && next != ThermalActionLevel.SUSPEND) {
-            lastAppliedThermalAction = ThermalActionLevel.NONE
-        }
-    }
+    // X5.2: tracker-cost capability and thermal action derivation live in TrackingPolicy and
+    // SafetyController respectively; governor retains the legacy visual ladder coordination.
 
     /**
      * Evaluates governor rules at `nowMs` enforcing the 3-second dwell window,
@@ -1477,12 +1499,9 @@ class PerformanceGovernor @JvmOverloads constructor(
         // that discovered the recovery; it does not alter the hysteresis below in any way, it only
         // decides whether `isMemoryPressured` is still true when that test reads it. The latch is
         // preserved across Lens resets by `reset()` — recovery is a device fact, not a session one.
-        if (isMemoryPressured && thermalMonitor.evaluateMemoryRecovery(nowMs)) {
-            isMemoryPressured = false
-        }
-        // Phase 3: derive the thermal action from the device fact before the overload test, so a
-        // SEVERE/CRITICAL transition can select the heavy order or the atomic floor.
-        updateThermalActionLevel()
+        // X5.2: thermal/memory safety ownership lives in SafetyController. This preserves the exact
+        // memory-recovery + thermal-action refresh order before the overload test.
+        safetyController.evaluate(nowMs)
         if (tierStableStartTimeMs == 0L) {
             tierStableStartTimeMs = nowMs
         }
@@ -1511,6 +1530,24 @@ class PerformanceGovernor @JvmOverloads constructor(
         val freshCause = freshLoadCause(nowMs)
         gpuBoundOverlayActive = freshCause == LoadCause.GPU_BOUND
 
+        // X5.4: certified runtime controls observe measured evidence independently of the legacy
+        // visual ladder. They never change authored appearance and freeze under safety/warm-up.
+        val runtimeFrameOverloaded = frameTimeP95Ms.isFinite() &&
+            frameTimeP95Ms > maxFrameP95Ms &&
+            !displayCapSuppressesFrameP95(nowMs)
+        runtimePerformanceController.observe(
+            nowMs = nowMs,
+            evidence = RuntimePerformanceEvidence(
+                frameP95Overloaded = runtimeFrameOverloaded,
+                gpuBound = gpuBoundOverlayActive,
+                inWarmup = inWarmup,
+                safetyFloorOrSuspended = thermalActionLevel == ThermalActionLevel.FLOOR ||
+                    thermalActionLevel == ThermalActionLevel.SUSPEND ||
+                    isEmergencyWorkloadSuspended,
+                memoryPressured = isMemoryPressured
+            )
+        )
+
         // Strict dwell check: NO changes inside the dwell window
         if (nowMs - lastChangeTimeMs < dwellWindowMs) {
             lastTimeToPromotionMs = timeToPromotionMs(nowMs)
@@ -1528,12 +1565,8 @@ class PerformanceGovernor @JvmOverloads constructor(
             (thermalStatus >= ThermalMonitor.THERMAL_STATUS_MODERATE) ||
             isMemoryPressured
 
-        val trackerCostMs = trackerConversionMs + trackerInferenceMs
-        val trackerCostOverloaded = enableTrackerCostThrottle &&
-            !inWarmup &&
-            (resultAgeMs > MAX_ACCEPTABLE_RESULT_AGE_MS) &&
-            (trackerCostMs > MAX_ACCEPTABLE_TRACKER_COST_MS) &&
-            canDegradeTrackerCost()
+        val trackerCostMs = trackingPolicy.conversionMs + trackingPolicy.inferenceMs
+        val trackerCostOverloaded = trackingPolicy.isTrackerCostOverloaded(inWarmup)
 
         if (renderOrThermalOverloaded || trackerCostOverloaded) {
             headroomStartTimeMs = 0L
@@ -1586,9 +1619,9 @@ class PerformanceGovernor @JvmOverloads constructor(
             }
         } else {
             highLoadStartTimeMs = 0L
-            val trackerHeadroomOk = !enableTrackerCostThrottle ||
+            val trackerHeadroomOk = !trackingPolicy.enableTrackerCostThrottle ||
                 inWarmup ||
-                (resultAgeMs <= MAX_ACCEPTABLE_RESULT_AGE_MS) ||
+                (trackingPolicy.resultAgeMs <= MAX_ACCEPTABLE_RESULT_AGE_MS) ||
                 (trackerCostMs <= MAX_ACCEPTABLE_TRACKER_COST_MS)
 
             val hasHeadroom = !inWarmup &&
@@ -1643,9 +1676,11 @@ class PerformanceGovernor @JvmOverloads constructor(
         if (thermalAction == ThermalActionLevel.SUSPEND ||
             thermalAction == ThermalActionLevel.FLOOR
         ) {
+            if (isXacaPinnedPlanMode) return applyXacaSafetyFloor(reason)
             return applyThermalFloor(reason)
         }
         if (thermalAction == ThermalActionLevel.HEAVY) {
+            if (isXacaPinnedPlanMode) return degradeXacaHeavySafetyStep(reason)
             return degradeThermalHeavyStep(reason)
         }
 
@@ -1657,20 +1692,11 @@ class PerformanceGovernor @JvmOverloads constructor(
         //   demonstrated tracker/CPU contention, never merely because attribution is missing or
         //   stale; the fallback is therefore the applicable render-cost ladder, not the legacy
         //   cadence-first order.
-        val gpuBound = loadCause == LoadCause.GPU_BOUND
-        val trackerContentionDemonstrated = loadCause == LoadCause.CPU_BOUND ||
-            loadCause == LoadCause.TRACKER_WAIT ||
-            trackerCostOverloaded
-        val allowTrackerSteps = !gpuBound && trackerContentionDemonstrated
+        val allowTrackerSteps = trackingPolicy.shouldTakeTrackerStep(loadCause, trackerCostOverloaded)
 
         if (allowTrackerSteps) {
-            // Priority 1a: Reduce tracker cadence down to 15 Hz floor
-            if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
-                targetTrackerCadenceHz = when {
-                    targetTrackerCadenceHz > MID_TRACKER_CADENCE_HZ -> MID_TRACKER_CADENCE_HZ
-                    targetTrackerCadenceHz > LOW_MID_TRACKER_CADENCE_HZ -> LOW_MID_TRACKER_CADENCE_HZ
-                    else -> MIN_TRACKER_CADENCE_HZ
-                }.coerceAtLeast(MIN_TRACKER_CADENCE_HZ)
+            // Priority 1a: Reduce tracker cadence down to 15 Hz floor (TrackingPolicy owns state)
+            if (trackingPolicy.degradeCadenceOneStep()) {
                 lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
                 recordTransitionReason(reason)
                 Log.w(TAG, "Degraded Step 1a ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
@@ -1678,19 +1704,18 @@ class PerformanceGovernor @JvmOverloads constructor(
             }
 
             // Priority 1b: Reduce analysis frame size down to minAnalysisLongEdgePx floor (default 320)
-            val floorPx = minAnalysisLongEdgePx.coerceAtLeast(ANALYSIS_SIZE_LOW_PX)
-            if (targetAnalysisSizePx > floorPx) {
-                targetAnalysisSizePx = if (targetAnalysisSizePx > ANALYSIS_SIZE_MED_PX && ANALYSIS_SIZE_MED_PX >= floorPx) {
-                    ANALYSIS_SIZE_MED_PX
-                } else {
-                    floorPx
-                }
+            if (trackingPolicy.degradeAnalysisOneStep()) {
                 lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
                 recordTransitionReason(reason)
                 Log.w(TAG, "Degraded Step 1b ($reason): analysis long edge -> ${targetAnalysisSizePx}px")
                 return true
             }
         }
+
+        // X5.3: under a pinned XACA execution plan, ordinary runtime overload must not change the
+        // authored visual appearance (AA/OIT/tier/texture/occluder/preview). Tracker contention
+        // above is still handled by the independent TrackingPolicy.
+        if (isXacaPinnedPlanMode) return false
 
         // Priority 1c (R6): demote AA (TAA -> MSAA -> off) before any visual-tier change. AA is a
         // render-cost knob, not a package visual tier, so it degrades under load regardless — but
@@ -1866,25 +1891,14 @@ class PerformanceGovernor @JvmOverloads constructor(
         }
 
         // Only after every render-cost step is exhausted does the thermal path touch the tracker.
-        if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
-            targetTrackerCadenceHz = when {
-                targetTrackerCadenceHz > MID_TRACKER_CADENCE_HZ -> MID_TRACKER_CADENCE_HZ
-                targetTrackerCadenceHz > LOW_MID_TRACKER_CADENCE_HZ -> LOW_MID_TRACKER_CADENCE_HZ
-                else -> MIN_TRACKER_CADENCE_HZ
-            }.coerceAtLeast(MIN_TRACKER_CADENCE_HZ)
+        if (trackingPolicy.degradeCadenceOneStep()) {
             lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
             recordTransitionReason(reason)
             Log.w(TAG, "Degraded Thermal heavy ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
             return true
         }
 
-        val floorPx = minAnalysisLongEdgePx.coerceAtLeast(ANALYSIS_SIZE_LOW_PX)
-        if (targetAnalysisSizePx > floorPx) {
-            targetAnalysisSizePx = if (targetAnalysisSizePx > ANALYSIS_SIZE_MED_PX && ANALYSIS_SIZE_MED_PX >= floorPx) {
-                ANALYSIS_SIZE_MED_PX
-            } else {
-                floorPx
-            }
+        if (trackingPolicy.degradeAnalysisOneStep()) {
             lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
             recordTransitionReason(reason)
             Log.w(TAG, "Degraded Thermal heavy ($reason): analysis long edge -> ${targetAnalysisSizePx}px")
@@ -1937,19 +1951,13 @@ class PerformanceGovernor @JvmOverloads constructor(
             occluderLonSegments = 12
             changed = true
         }
-        if (targetTrackerCadenceHz > MIN_TRACKER_CADENCE_HZ) {
-            targetTrackerCadenceHz = MIN_TRACKER_CADENCE_HZ
-            changed = true
-        }
-        val floorPx = minAnalysisLongEdgePx.coerceAtLeast(ANALYSIS_SIZE_LOW_PX)
-        if (targetAnalysisSizePx > floorPx) {
-            targetAnalysisSizePx = floorPx
+        if (trackingPolicy.applySafetyFloor()) {
             changed = true
         }
 
         // Latch even when every field was already at the floor: the point is to stop re-applying on
         // every dwell, not to require a visible transition each time.
-        lastAppliedThermalAction = ThermalActionLevel.FLOOR
+        safetyController.markThermalFloorApplied()
         if (!changed) return false
 
         lastDegradationStep = DegradationStep.THERMAL_FLOOR
@@ -1964,9 +1972,60 @@ class PerformanceGovernor @JvmOverloads constructor(
     }
 
     /**
+     * X5.3 safety-only floor for a pinned XACA plan: applies the tracker safety floor and latches
+     * the thermal action, but leaves the immutable authored visual configuration untouched.
+     */
+    private fun applyXacaSafetyFloor(reason: String): Boolean {
+        if (safetyController.lastAppliedThermalAction == ThermalActionLevel.FLOOR) return false
+        val trackerChanged = trackingPolicy.applySafetyFloor()
+        safetyController.markThermalFloorApplied()
+        if (!trackerChanged) return false
+        lastDegradationStep = DegradationStep.THERMAL_FLOOR
+        recordTransitionReason("$reason(xacaSafetyFloor)")
+        Log.w(
+            TAG,
+            "Applied XACA safety floor ($reason): visual plan pinned; " +
+                "cadence=${targetTrackerCadenceHz}Hz, analysis=${targetAnalysisSizePx}px"
+        )
+        return true
+    }
+
+    /** X5.3 SEVERE thermal for a pinned XACA plan: tracker safety only, no visual changes. */
+    private fun degradeXacaHeavySafetyStep(reason: String): Boolean {
+        if (trackingPolicy.degradeCadenceOneStep()) {
+            lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
+            recordTransitionReason(reason)
+            Log.w(TAG, "XACA safety heavy ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
+            return true
+        }
+        if (trackingPolicy.degradeAnalysisOneStep()) {
+            lastDegradationStep = DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE
+            recordTransitionReason(reason)
+            Log.w(TAG, "XACA safety heavy ($reason): analysis long edge -> ${targetAnalysisSizePx}px")
+            return true
+        }
+        return false
+    }
+
+    /**
      * Promotes quality one step in reverse order after 10s of sustained headroom.
      */
     private fun promoteOneStep(nowMs: Long, reason: String): Boolean {
+        if (isXacaPinnedPlanMode) {
+            // Only tracking policy state can recover; pinned visuals are immutable.
+            val highPx = trackingPolicy.highAnalysisPx()
+            if (trackingPolicy.promoteAnalysisOneStep(highPx)) {
+                recordTransitionReason(reason)
+                Log.i(TAG, "XACA safety promote ($reason): analysis size -> ${targetAnalysisSizePx}px")
+                return true
+            }
+            if (trackingPolicy.promoteCadenceOneStep()) {
+                recordTransitionReason(reason)
+                Log.i(TAG, "XACA safety promote ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
+                return true
+            }
+            return false
+        }
         // Restore preview quality first if it was reduced
         if (isPreviewQualityReduced) {
             isPreviewQualityReduced = false
@@ -2028,27 +2087,15 @@ class PerformanceGovernor @JvmOverloads constructor(
         }
 
         // Restore analysis size up to ANALYSIS_SIZE_HIGH_PX (320) or irisAnalysisSizePx (480/640) when iris tracking is required
-        val baseHighPx = if (isIrisTrackingRequired) irisAnalysisSizePx else ANALYSIS_SIZE_HIGH_PX
-        val highPx = maxOf(baseHighPx, minAnalysisLongEdgePx)
-        if (targetAnalysisSizePx < highPx) {
-            targetAnalysisSizePx = when {
-                targetAnalysisSizePx < ANALYSIS_SIZE_MED_PX && ANALYSIS_SIZE_MED_PX < highPx -> ANALYSIS_SIZE_MED_PX
-                targetAnalysisSizePx < ANALYSIS_SIZE_HIGH_PX && ANALYSIS_SIZE_HIGH_PX < highPx -> ANALYSIS_SIZE_HIGH_PX
-                targetAnalysisSizePx < ANALYSIS_SIZE_IRIS_DEFAULT_PX && ANALYSIS_SIZE_IRIS_DEFAULT_PX < highPx -> ANALYSIS_SIZE_IRIS_DEFAULT_PX
-                else -> highPx
-            }
+        val highPx = trackingPolicy.highAnalysisPx()
+        if (trackingPolicy.promoteAnalysisOneStep(highPx)) {
             recordTransitionReason(reason)
             Log.i(TAG, "Promoted ($reason): analysis size -> ${targetAnalysisSizePx}px")
             return true
         }
 
         // Restore tracker cadence up to 30 Hz ceiling
-        if (targetTrackerCadenceHz < MAX_TRACKER_CADENCE_HZ) {
-            targetTrackerCadenceHz = when {
-                targetTrackerCadenceHz < LOW_MID_TRACKER_CADENCE_HZ -> LOW_MID_TRACKER_CADENCE_HZ
-                targetTrackerCadenceHz < MID_TRACKER_CADENCE_HZ -> MID_TRACKER_CADENCE_HZ
-                else -> MAX_TRACKER_CADENCE_HZ
-            }.coerceAtMost(MAX_TRACKER_CADENCE_HZ)
+        if (trackingPolicy.promoteCadenceOneStep()) {
             recordTransitionReason(reason)
             Log.i(TAG, "Promoted ($reason): tracker cadence -> ${targetTrackerCadenceHz}Hz")
             return true
@@ -2071,15 +2118,4 @@ class PerformanceGovernor @JvmOverloads constructor(
         return false
     }
 
-    override fun onThermalStatusChanged(thermalStatus: Int) {
-        this.thermalStatus = thermalStatus
-        updateThermalActionLevel()
-    }
-
-    override fun onMemoryPressure(trimLevel: Int, isLowMemory: Boolean) {
-        this.isMemoryPressured = isLowMemory
-        if (isLowMemory) {
-            onMemoryTrimRequested?.invoke()
-        }
-    }
 }

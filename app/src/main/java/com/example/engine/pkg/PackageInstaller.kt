@@ -22,8 +22,26 @@ import java.util.zip.ZipInputStream
  */
 class PackageInstaller(private val context: Context) {
 
-    private companion object {
-        const val TAG = "PackageInstaller"
+    companion object {
+        private const val TAG = "PackageInstaller"
+        private val SAFE_DIR_NAME = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+        /** Component-aware containment: `/a/pkg_evil` must not match root `/a/pkg`. */
+        internal fun isEntryWithinRoot(rootDir: File, entryName: String): Boolean {
+            if (entryName.isBlank()) return false
+            val rootPath = rootDir.canonicalFile.toPath()
+            val destPath = File(rootDir.canonicalFile, entryName).canonicalFile.toPath()
+            return destPath != rootPath && destPath.startsWith(rootPath)
+        }
+
+        /** Manifest/package ids become directory names; reject separators, traversal and odd names. */
+        internal fun safeDirectoryName(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return null
+            if (trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\u0000')) return null
+            if (!SAFE_DIR_NAME.matches(trimmed)) return null
+            return trimmed
+        }
     }
 
     sealed class InstallResult {
@@ -42,15 +60,14 @@ class PackageInstaller(private val context: Context) {
     }
 
     fun installFromStream(inputStream: InputStream, packageId: String): InstallResult {
-        val targetDir = File(filtersRootDir, packageId)
-        val tempDir = File(filtersRootDir, "${packageId}_tmp_${System.currentTimeMillis()}")
+        val tempBase = safeDirectoryName(packageId) ?: "pkg"
+        val tempDir = File(filtersRootDir, "${tempBase}_tmp_${System.nanoTime()}")
         tempDir.mkdirs()
 
         return try {
             // 1. Secure extraction with Zip-Slip protection and budget limits
             ZipInputStream(inputStream).use { zis ->
                 var entry: ZipEntry?
-                val canonicalTarget = tempDir.canonicalPath
                 var totalBytes = 0L
                 val maxBytes = PackageValidator.MAX_PACKAGE_BYTES
                 var entryCount = 0
@@ -64,13 +81,12 @@ class PackageInstaller(private val context: Context) {
                         return InstallResult.Failure("Archive exceeds maximum entry count ($maxEntries)")
                     }
 
-                    val destFile = File(tempDir, curEntry.name)
-                    val canonicalDest = destFile.canonicalPath
-                    // Zip Slip prevention
-                    if (!canonicalDest.startsWith(canonicalTarget)) {
+                    if (!isEntryWithinRoot(tempDir, curEntry.name)) {
                         tempDir.deleteRecursively()
                         return InstallResult.Failure("Illegal Zip entry path traversal: ${curEntry.name}")
                     }
+
+                    val destFile = File(tempDir.canonicalFile, curEntry.name)
 
                     if (curEntry.isDirectory) {
                         destFile.mkdirs()
@@ -160,19 +176,51 @@ class PackageInstaller(private val context: Context) {
                 return InstallResult.Failure("Compilation failed: ${e.message}", e)
             }
 
-            // 5. Commit directory transactionally (atomic replacement)
-            val resolvedId = manifestJson.optString("id", "").takeIf { it.isNotBlank() && packageId.startsWith("user_pkg_") } ?: packageId
+            // 5. Commit directory transactionally with rollback. The previous directory is moved
+            // aside, never deleted first; a failed commit or final re-compile restores it.
+            val manifestId = manifestJson.optString("id", "").trim()
+            val requestedId = if (manifestId.isNotEmpty() && packageId.startsWith("user_pkg_")) {
+                manifestId
+            } else {
+                packageId
+            }
+            val resolvedId = safeDirectoryName(requestedId)
+            if (resolvedId == null) {
+                tempDir.deleteRecursively()
+                return InstallResult.Failure("Invalid package id '$requestedId' for package directory")
+            }
             val finalTargetDir = File(filtersRootDir, resolvedId)
+            val backupDir = File(filtersRootDir, "${resolvedId}_backup_${System.nanoTime()}")
+            var backupCreated = false
             if (finalTargetDir.exists()) {
-                finalTargetDir.deleteRecursively()
+                if (!finalTargetDir.renameTo(backupDir)) {
+                    tempDir.deleteRecursively()
+                    return InstallResult.Failure("Failed to stage existing package '$resolvedId' for rollback")
+                }
+                backupCreated = true
             }
             if (!tempDir.renameTo(finalTargetDir)) {
+                if (backupCreated) backupDir.renameTo(finalTargetDir)
                 tempDir.deleteRecursively()
                 return InstallResult.Failure("Failed to commit package directory transactionally")
             }
 
-            // Re-compile pointing to the committed directory path
-            val finalCompiled = Compiler.compile(manifestJson, finalTargetDir)
+            // Re-compile pointing to the committed directory path. On failure, delete the new
+            // directory and restore the previous package (if one existed).
+            val finalCompiled = try {
+                Compiler.compile(manifestJson, finalTargetDir)
+            } catch (e: Exception) {
+                finalTargetDir.deleteRecursively()
+                val restored = if (backupCreated) backupDir.renameTo(finalTargetDir) else true
+                if (!restored) {
+                    return InstallResult.Failure(
+                        "Compilation failed after commit and rollback could not restore previous package '$resolvedId': ${e.message}",
+                        e
+                    )
+                }
+                return InstallResult.Failure("Compilation failed after commit: ${e.message}", e)
+            }
+            if (backupCreated) backupDir.deleteRecursively()
             InstallResult.Success(finalCompiled, finalTargetDir)
         } catch (e: Exception) {
             tempDir.deleteRecursively()
@@ -206,7 +254,12 @@ class PackageInstaller(private val context: Context) {
         if (assetsArr != null) {
             for (i in 0 until assetsArr.length()) {
                 val a = assetsArr.getJSONObject(i)
-                val assetPath = a.getString("path")
+                val assetPath = a.optString("path", "").ifEmpty { a.optString("uri", "") }
+                if (assetPath.isBlank()) {
+                    return PackageValidator.ValidationResult.fail(
+                        "Asset entry missing 'path' or 'uri' in ${packageDir.name}"
+                    )
+                }
                 val assetFile = File(packageDir, assetPath)
                 val sha = a.optString("sha256", null)
                 val bytes = if (a.has("bytes")) a.getLong("bytes") else null

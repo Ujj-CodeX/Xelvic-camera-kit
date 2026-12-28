@@ -12,6 +12,11 @@ import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
 import com.example.BuildConfig
+import com.example.engine.capability.DeviceIntelligence
+import com.example.engine.capability.ExecutionPlan
+import com.example.engine.capability.RuntimeExecutionSnapshot
+import com.example.engine.capability.TransientWorkloadEvidence
+import com.example.engine.capability.XacaFeatureFlags
 import com.example.engine.capture.CameraInputSurface
 import com.example.engine.capture.CameraSession
 import com.example.engine.capture.FrameClock
@@ -26,6 +31,7 @@ import com.example.engine.governor.DeviceProfile
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.PackagePreloader
+import com.example.engine.runtime.RuntimeControlState
 import com.example.engine.scene.CompiledEffect
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.signal.FaceLifecycle
@@ -134,12 +140,64 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         } catch (_: Throwable) {
         }
     }
+    /**
+     * X5.1: immutable package/effect/plan snapshot applied atomically. Legacy callers that only set
+     * [activeEffect] continue to work and clear any plan identity.
+     */
+    @Volatile
+    var activeRuntimeSnapshot: RuntimeExecutionSnapshot? = null
+        private set
+
+    val activeExecutionPlan: ExecutionPlan?
+        get() = activeRuntimeSnapshot?.executionPlan
+
+    /**
+     * X5.4: snapshot the certified runtime-control state for the active plan (pinned by the
+     * still-capture request so preview and photo use the same plan/control state).
+     */
+    fun captureRuntimeControlState(): RuntimeControlState? =
+        governor.runtimeControlStateFor(activeRuntimeSnapshot?.executionPlan)
+
+    /** X5.1: invoked on the GL thread after preload uploads drain (lets the repository commit). */
+    var onAfterPreloadStep: ((Int) -> Unit)? = null
+
+    fun applyRuntimeSnapshot(snapshot: RuntimeExecutionSnapshot?) {
+        activeRuntimeSnapshot = snapshot
+        syncXacaPinnedPlanMode()
+        val effect = snapshot?.effect
+        if (activeEffect !== effect) {
+            activeEffect = effect
+        } else {
+            transparentOverlaySurface.activeRuntimeSnapshot = snapshot
+            singleSceneSurface.activeRuntimeSnapshot = snapshot
+            phase0Telemetry.setExecutionPlanIdentity(
+                snapshot?.planId,
+                snapshot?.contractHash,
+                snapshot?.variantId,
+                snapshot?.activationGeneration ?: 0L
+            )
+        }
+    }
+
+    private fun syncXacaPinnedPlanMode() {
+        governor.setXacaPinnedPlanMode(
+            XacaFeatureFlags.executionPlanActivationEnabled &&
+                activeRuntimeSnapshot?.executionPlan != null
+        )
+    }
+
     var activeEffect: CompiledEffect? = null
         set(value) {
+            if (activeRuntimeSnapshot?.effect !== value) {
+                activeRuntimeSnapshot = null
+            }
+            syncXacaPinnedPlanMode()
             val previousPackageId = field?.packageId
             field = value
             transparentOverlaySurface.activeEffect = value
             singleSceneSurface.activeEffect = value
+            transparentOverlaySurface.activeRuntimeSnapshot = activeRuntimeSnapshot
+            singleSceneSurface.activeRuntimeSnapshot = activeRuntimeSnapshot
             updateCompositionModeForCurrentState()
             // S3-4: a genuine package change is a session boundary. Without this, back-off counters,
             // transition reasons and the latched AA/OIT demotions leaked across Lens switches, so
@@ -178,6 +236,13 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                     nowElapsedNs = switchNowNs
                 )
             }
+            // X5.1: plan identity travels on the existing telemetry epoch/report.
+            phase0Telemetry.setExecutionPlanIdentity(
+                activeRuntimeSnapshot?.planId,
+                activeRuntimeSnapshot?.contractHash,
+                activeRuntimeSnapshot?.variantId,
+                activeRuntimeSnapshot?.activationGeneration ?: 0L
+            )
             // WS-2: which render-cost knobs this Lens actually uses, so the ladder skips inert
             // AA/OIT steps instead of spending a dwell on them.
             governor.setRenderCostApplicability(renderCostApplicabilityFor(value))
@@ -189,6 +254,9 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             field = value
             field.onMemoryTrimRequested = { onMemoryPressureTrim() }
         }
+
+    /** X2: stable capability cache + read-only transient evidence correlation; not a policy input. */
+    val deviceIntelligence: DeviceIntelligence = DeviceIntelligence(context)
 
     /**
      * Category 9 Phase 0 instrumentation. Telemetry only: it observes the frame, and nothing it records
@@ -226,6 +294,17 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // rate, provider defer/in-flight counters and stage latencies in the 2 s report.
         trackerTelemetryProvider = { trackerTelemetrySnapshot() }
     )
+
+    /**
+     * X2: correlates existing Phase0 telemetry, QualityPlan epoch and tracker telemetry. Read-only;
+     * callers must not treat this as a policy input or persist it as stable capability.
+     */
+    fun captureTransientWorkloadEvidence(): TransientWorkloadEvidence =
+        deviceIntelligence.captureTransient(
+            telemetry = phase0Telemetry,
+            governor = governor,
+            trackerTelemetry = trackerTelemetrySnapshot()
+        )
 
     private fun trackerTelemetrySnapshot(): TrackerTelemetry? {
         val session = cameraSession ?: return null
@@ -319,6 +398,10 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
      * passes are composed into `sceneFbo`.
      */
     fun startVideoRecording(config: com.example.engine.capture.VideoRecorderPipeline.RecordingConfig): Boolean {
+        videoRecorder.pinExecutionSnapshot(activeRuntimeSnapshot)
+        videoRecorder.pinRuntimeControlState(
+            governor.runtimeControlStateFor(activeRuntimeSnapshot?.executionPlan)
+        )
         val started = videoRecorder.startRecording(config)
         if (started) {
             isVideoRecordingActive = true
@@ -334,7 +417,13 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
      */
     internal fun startVideoRecorderOnCurrentThread(
         config: com.example.engine.capture.VideoRecorderPipeline.RecordingConfig
-    ): Boolean = videoRecorder.startRecording(config)
+    ): Boolean {
+        videoRecorder.pinExecutionSnapshot(activeRuntimeSnapshot)
+        videoRecorder.pinRuntimeControlState(
+            governor.runtimeControlStateFor(activeRuntimeSnapshot?.executionPlan)
+        )
+        return videoRecorder.startRecording(config)
+    }
 
     /** Main-thread completion for [startVideoRecorderOnCurrentThread]. */
     internal fun onVideoRecordingStarted() {
@@ -690,6 +779,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             CompositionMode.SINGLE_SCENE_GL -> singleSceneSurface
         }
         next.activeEffect = activeEffect
+        next.activeRuntimeSnapshot = activeRuntimeSnapshot
         next.onCameraConfigChanged(
             isFrontCamera = compositionSurface.isFrontCamera,
             rotationDegrees = compositionSurface.displayRotationDegrees,
@@ -887,8 +977,11 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             DeviceProfile.classify(renderer, vendor, DeviceProfile.ProfileSource.GL_PROBE),
             FrameClock.elapsedRealtimeNs() / 1_000_000L
         )
+        deviceIntelligence.onGlContext(renderer, vendor)
         transparentOverlaySurface.activeEffect = activeEffect
         singleSceneSurface.activeEffect = activeEffect
+        transparentOverlaySurface.activeRuntimeSnapshot = activeRuntimeSnapshot
+        singleSceneSurface.activeRuntimeSnapshot = activeRuntimeSnapshot
         // Single idempotent entry point for GL resource creation/restoration.
         // In Android's GLSurfaceView, Renderer.onSurfaceCreated is ONLY invoked when a brand-new
         // EGLContext has been created. If resources were still marked allocated from an older
@@ -1038,7 +1131,17 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         cameraSession?.setEmergencySuspended(emergencySuspended)
 
         val pipeline = signalPipeline
-        val effect = activeEffect
+        val liveSnapshot = activeRuntimeSnapshot
+        val recordingNow = isVideoRecordingActive ||
+            videoRecorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING
+        val pinnedRecordingSnapshot = if (recordingNow) videoRecorder.pinnedExecutionSnapshot else null
+        // X5.3: video recording consumes the plan/effect snapshot pinned at recording start, so
+        // preview and recorded frames stay on one execution plan for the recording's lifetime.
+        val runtimeSnapshot = pinnedRecordingSnapshot?.takeIf { it.effect != null } ?: liveSnapshot
+        // X5.4: recording keeps the control state pinned at start for its plan; live preview uses
+        // the governor's current certified-control state for the frame's plan.
+        val runtimeControlState = if (recordingNow) videoRecorder.pinnedRuntimeControlState else null
+        val effect = runtimeSnapshot?.effect ?: activeEffect
         val predOn = isPredictionEnabled && (pipeline?.isPredictionEnabled != false)
         var currentFaceState: FaceState? = null
         var resultAgeMs = 0f
@@ -1062,6 +1165,10 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             maxUploadsPerFrame = 1,
             prioritizePackageId = warmupPrioritizePkg
         )
+        // X5.1: after genuine GPU upload progress, let the repository commit any ready plan. The
+        // callback itself publishes atomically only when the preloader reports readiness for this
+        // EGL context generation; UI application follows via applyRuntimeSnapshot.
+        onAfterPreloadStep?.invoke(renderGraph.resourceOwner.contextGeneration)
 
         if (pipeline != null && effect != null) {
             // 1. Single-face fast path: return the primary FaceState directly with no List
@@ -1099,6 +1206,8 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             val renderTimeSec = (nowElapsedNs - renderStartTimeNs).toFloat() / 1_000_000_000f
 
             // Execute Pass 1 + SignalBus + BehaviorRunner + SceneEvaluator + RenderGraph via CompositionSurface
+            compositionSurface.activeRuntimeSnapshot = runtimeSnapshot
+            compositionSurface.activeRuntimeControlState = runtimeControlState
             compositionSurface.activeEffect = effect
             if (multiFaceStates != null) {
                 compositionSurface.renderFrameMulti(
@@ -1126,6 +1235,8 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             if (faceState.lifecycle == FaceLifecycle.State.TRACKING && faceState.poseTimestampNs > 0L) {
                 resultAgeMs = ((nowElapsedNs - faceState.poseTimestampNs).toFloat() / 1_000_000f).coerceAtLeast(0f)
             }
+            compositionSurface.activeRuntimeSnapshot = runtimeSnapshot
+            compositionSurface.activeRuntimeControlState = runtimeControlState
             compositionSurface.activeEffect = null
             compositionSurface.renderFrame(
                 faceState = faceState,

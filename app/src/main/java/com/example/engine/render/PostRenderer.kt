@@ -1729,7 +1729,9 @@ class PostRenderer {
          * P4.6b: opt-in one-frame-late occlusion gate. Null or disabled means no occlusion skip;
          * only mask-driven beauty passes are candidates and unknown/stale coverage always draws.
          */
-        occlusionGate: BeautyOcclusionGate? = null
+        occlusionGate: BeautyOcclusionGate? = null,
+        /** X5.3: immutable visual snapshot for this frame (null falls back to legacy adapter). */
+        tierConfig: com.example.engine.governor.TierPolicy.EffectiveTierConfig? = null
     ): Int {
         executedPassesScratch.clear()
         postPassPlans.clear()
@@ -1784,7 +1786,7 @@ class PostRenderer {
 
             val rawEffect = node.postEffect ?: continue
             val effectName = normalizeEffectName(rawEffect)
-            val params = resolveDynamicPostParams(node, effect)
+            val params = resolveDynamicPostParams(node, effect, tierConfig)
             val baseIntensity = (params["intensity"] ?: 1.0f).coerceIn(0f, 1f) * nodeOpacity
             if (baseIntensity <= 0.001f) continue
 
@@ -2656,7 +2658,11 @@ class PostRenderer {
      * Resolves any runtime `PropertySlots` dynamic parameter overrides (`pass:<id>.<param>` or `post:<id>.<param>`)
      * and active tier `paramOverrides` on top of the node's static `postParams`.
      */
-    fun resolveDynamicPostParams(node: CompiledNode, effect: CompiledEffect): Map<String, Float> {
+    fun resolveDynamicPostParams(
+        node: CompiledNode,
+        effect: CompiledEffect,
+        tierConfig: com.example.engine.governor.TierPolicy.EffectiveTierConfig? = null
+    ): Map<String, Float> {
         val effectName = normalizeEffectName(node.postEffect ?: "")
         val defaults = getDefaultParamsForEffect(effectName)
         val base = if (defaults.isNotEmpty() && !node.postParams.keys.containsAll(defaults.keys)) {
@@ -2666,7 +2672,9 @@ class PostRenderer {
         }
         val slots = effect.propertySlots
         val indexMap = slots.dynamicParamIndexMap
-        val tierParams = effect.tierOverrides[effect.activeTier]?.paramOverrides ?: emptyMap()
+        val tierParams = tierConfig?.paramOverrides
+            ?: com.example.engine.governor.TierPolicy.legacyVisualOverride(effect)?.paramOverrides
+            ?: emptyMap()
         var overrideMap: HashMap<String, Float>? = null
         for ((k, v) in base) {
             val passKey = "pass:${node.id}.$k"
@@ -2702,13 +2710,19 @@ class PostRenderer {
         faceState: FaceState? = null,
         skinMaskWeights: FloatArray? = null,
         regionMaskPass: RegionMaskPass? = null,
-        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT
+        frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT,
+        /** X5.3: immutable visual snapshot for this capture (null falls back to legacy adapter). */
+        tierConfig: com.example.engine.governor.TierPolicy.EffectiveTierConfig? = null
     ): Int {
         val width = composedBitmap.width
         val height = composedBitmap.height
         if (width <= 0 || height <= 0) return 0
 
-        val activeTierOverride = effect.tierOverrides[effect.activeTier]
+        val legacyOverride = if (tierConfig == null) {
+            com.example.engine.governor.TierPolicy.legacyVisualOverride(effect)
+        } else {
+            null
+        }
         // P4.6a: mirror the GPU coverage gate for the CPU photo path. Defaults match the GPU gate
         // (skin weight 1.0, no supplied skin-mask weights).
         lastSkippedBeautyCoveragePasses = 0
@@ -2718,9 +2732,11 @@ class PostRenderer {
         for (i in effect.nodes.indices) {
             val node = effect.nodes[i]
             val visibleInEvaluator = (i >= isNodeVisible.size || isNodeVisible[i])
-            val visibleInTier = com.example.engine.governor.TierPolicy.isNodeVisibleInTier(
-                i, node.baseVisible, activeTierOverride
-            )
+            val visibleInTier = if (tierConfig != null) {
+                com.example.engine.governor.TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierConfig)
+            } else {
+                com.example.engine.governor.TierPolicy.isNodeVisibleInTier(i, node.baseVisible, legacyOverride)
+            }
             if (node.type == "post" && visibleInEvaluator && visibleInTier) {
                 val matchingPassAsset = if (node.postAssetId == null && effect.passGraph.isCustomManifestGraph) {
                     effect.passGraph.passes.firstOrNull { it.id == node.id }?.assetId
@@ -2741,11 +2757,14 @@ class PostRenderer {
             for ((pIdx, passNode) in effect.passGraph.passes.withIndex()) {
                 if (passNode.stageKind != PassStageKind.CUSTOM_PASS) continue
                 if (passNode.id in includedNodeIds) continue
-                val enabledInTier = passNode.enabledByDefault &&
+                val enabledInTier = passNode.enabledByDefault && if (tierConfig != null) {
+                    passNode.id !in tierConfig.disabledPasses && passNode.templateId !in tierConfig.disabledPasses
+                } else {
                     com.example.engine.governor.TierPolicy.isPassEnabledInTier(
                         passNode.id,
-                        activeTierOverride
+                        legacyOverride
                     )
+                }
                 if (!enabledInTier) continue
                 val rawTemplate = passNode.templateId.removePrefix("pass.").removePrefix("post.")
                 val effectName = normalizeEffectName(rawTemplate)
@@ -2868,7 +2887,7 @@ class PostRenderer {
             if (nodeOpacity <= 0.001f) continue
 
             val effectName = normalizeEffectName(node.postEffect ?: continue)
-            val params = resolveDynamicPostParams(node, effect)
+            val params = resolveDynamicPostParams(node, effect, tierConfig)
             val intensity = ((params["intensity"] ?: 1.0f) * nodeOpacity).coerceIn(0f, 1f)
             if (intensity <= 0.001f) continue
 

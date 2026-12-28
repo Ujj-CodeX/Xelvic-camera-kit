@@ -1,0 +1,63 @@
+{
+  "schema": "xfilter/4",
+  "id": "xaca_runtime_tmp_pkg",
+  "name": "XACA Runtime Temporary Fixture",
+  "version": "1.0.0",
+  "description": "Test-only xfilter/4 fixture for X5.1 runtime activation integration.",
+  "assets": [
+    { "id": "tex_main", "type": "image", "path": "assets/tex_main.png" },
+    { "id": "tex_normal", "type": "image", "path": "assets/tex_normal.png" },
+    { "id": "tex_alt", "type": "image", "path": "assets/tex_alt.png" },
+    { "id": "tex_unused", "type": "image", "path": "assets/tex_unused.png" }
+  ],
+  "materials": {
+    "mat_main": {
+      "template": "pbr@1",
+      "params": {
+        "map": "tex_main",
+        "normalMap": "tex_normal"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "id": "sprite_main",
+      "type": "sprite",
+      "asset": "tex_main",
+      "material": "mat_main"
+    }
+  ],
+  "visualContract": {
+    "requiredEffects": [
+      {
+        "id": "effect_main",
+        "nodes": ["sprite_main"],
+        "passes": [],
+        "materials": ["mat_main"],
+        "assets": ["tex_main"],
+        "parameters": []
+      }
+    ],
+    "preserve": {
+      "conditionalVisibility": true,
+      "animations": true,
+      "triggers": true,
+      "faceLifecycle": true,
+      "userParameters": true,
+      "multiFace": true
+    }
+  },
+  "capabilityRequirements": [],
+  "variants": [
+    {
+      "id": "universal",
+      "status": "experimental",
+      "assets": ["tex_main"],
+      "execution": { "effect_main": "impl_universal" }
+    }
+  ],
+  "budgets": {
+    "maxPackageBytes": 1048576,
+    "maxNodes": 8
+  }
+}

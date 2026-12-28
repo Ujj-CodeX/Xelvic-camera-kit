@@ -5,9 +5,13 @@ import android.opengl.EGL14
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLUtils
+import com.example.engine.capability.ExecutionPlan
+import com.example.engine.capability.RuntimeExecutionSnapshot
 import com.example.engine.capture.CameraInputSurface
 import com.example.engine.capture.FrameClock
 import com.example.engine.capture.FrameRing
+import com.example.engine.runtime.RuntimeControlConfigApplier
+import com.example.engine.runtime.RuntimeControlState
 import com.example.engine.debug.FrameTraceSections
 import com.example.engine.debug.FrameTracing
 import com.example.engine.governor.PerformanceGovernor
@@ -74,6 +78,15 @@ interface CompositionSurface {
     val glReleaseCount: Int
 
     var activeEffect: CompiledEffect?
+
+    /** X5.1: immutable package/effect/plan snapshot consumed once per frame. */
+    var activeRuntimeSnapshot: RuntimeExecutionSnapshot?
+
+    /**
+     * X5.4: optional pinned certified-control state (for example a recording-pinned snapshot).
+     * Null lets the surface read the governor's current state for the frame's plan.
+     */
+    var activeRuntimeControlState: RuntimeControlState?
 
     /**
      * R2: true when this surface renders overlay nodes into a separate display-only target and
@@ -256,6 +269,20 @@ abstract class BaseCompositionSurface(
         protected set
 
     override var activeEffect: CompiledEffect? = null
+
+    /**
+     * X5.1: authoritative preview snapshot (package/effect/immutable plan). Read once at frame start
+     * so primary and additional face instances in one frame share the same effect and plan identity.
+     */
+    @Volatile
+    override var activeRuntimeSnapshot: RuntimeExecutionSnapshot? = null
+
+    @Volatile
+    override var activeRuntimeControlState: RuntimeControlState? = null
+
+    @Volatile
+    var frameExecutionPlan: ExecutionPlan? = null
+        private set
 
     /**
      * D4/S1-1: the tier configuration resolved and published for the frame currently being rendered.
@@ -492,18 +519,11 @@ abstract class BaseCompositionSurface(
         // allocation decision, and the governor's AA demotion (`governorDisableTaa`/`governorDisableMsaa`)
         // is only observable through this snapshot. Publishing after Pass 1 left the ladder's AA step
         // latched but unapplied on the live preview path (see `frameTierConfig`).
-        val effect = activeEffect
+        val runtimeSnapshot = activeRuntimeSnapshot
+        val effect = runtimeSnapshot?.effect ?: activeEffect
+        frameExecutionPlan = runtimeSnapshot?.executionPlan
         val effectiveTier = if (effect != null) {
-            if (governor != null) {
-                governor.packageMinTier = effect.minTier
-            }
-            // D4: publish the immutable session plan once per frame at this render boundary.
-            governor?.publishQualityPlan(effect)?.config
-                ?: TierPolicy.applyEffectiveTier(
-                    effect = effect,
-                    requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                    governorMaxTextureSize = 1024
-                )
+            resolveFrameVisualConfig(effect, runtimeSnapshot, governor)
         } else {
             null
         }
@@ -542,7 +562,7 @@ abstract class BaseCompositionSurface(
             )
 
             // 3. Evaluate Scene Transforms & Anchors
-            sceneEvaluator.evaluate(effect, effectiveFaceState, effect.propertySlots)
+            sceneEvaluator.evaluate(effect, effectiveFaceState, effect.propertySlots, effectiveTier)
 
             // In TRANSPARENT_OVERLAY mode (Path A), fullscreen post nodes cannot read the underlying
             // PreviewView hardware surface and must be skipped in live preview only.
@@ -558,7 +578,6 @@ abstract class BaseCompositionSurface(
                 // colorMatrix, vignette, blur) and screen-space overlays do not depend on face landmarks
                 // and remain active on the live camera scene even when no face is currently tracked.
                 val nodes = effect.nodes
-                val tierOverride = effect.tierOverrides[effect.activeTier]
                 for (i in nodes.indices) {
                     val node = nodes[i]
                     val isGlobalPost = node.type == "post" && (
@@ -572,7 +591,7 @@ abstract class BaseCompositionSurface(
                             node.postEffect == "sharpen"
                         )
                     if ((isGlobalPost || node.type == "overlay") &&
-                        TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride) &&
+                        TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier) &&
                         i < sceneEvaluator.isNodeVisible.size
                     ) {
                         effect.propertySlots.visible[i] = 1f
@@ -669,17 +688,11 @@ abstract class BaseCompositionSurface(
 
         // D4/S1-1: publish before Pass 1, exactly as `renderFrame` does, so the MSAA allocation
         // reads the same snapshot the rest of the frame consumes.
-        val effect = activeEffect
+        val runtimeSnapshot = activeRuntimeSnapshot
+        val effect = runtimeSnapshot?.effect ?: activeEffect
+        frameExecutionPlan = runtimeSnapshot?.executionPlan
         val effectiveTier = if (effect != null) {
-            if (governor != null) {
-                governor.packageMinTier = effect.minTier
-            }
-            governor?.publishQualityPlan(effect)?.config
-                ?: TierPolicy.applyEffectiveTier(
-                    effect = effect,
-                    requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                    governorMaxTextureSize = 1024
-                )
+            resolveFrameVisualConfig(effect, runtimeSnapshot, governor)
         } else {
             null
         }
@@ -713,9 +726,14 @@ abstract class BaseCompositionSurface(
 
         val instances = ArrayList<FaceRenderInstance>(effectiveStates.size)
         instances.add(FaceRenderInstance(effect, primaryFaceState, sceneEvaluator))
+        val xacaPinned = runtimeSnapshot?.executionPlan != null
         for (index in effectiveStates.indices.drop(1)) {
             val runtime = additionalFaceRuntimes[index - 1]
-            runtime.effect.activeTier = effect.activeTier
+            // X5.3: plan-backed execution shares the immutable resolved config; only the legacy
+            // adapter copies the mutable activeTier onto additional-face runtime instances.
+            if (!xacaPinned) {
+                TierPolicy.setLegacyActiveTier(runtime.effect, TierPolicy.legacyTierId(effect))
+            }
             instances.add(FaceRenderInstance(runtime.effect, effectiveStates[index], runtime.evaluator))
         }
 
@@ -730,7 +748,12 @@ abstract class BaseCompositionSurface(
                 disabledBehaviors = effectiveTier.disabledBehaviors,
                 hiddenNodes = effectiveTier.hideNodes
             )
-            instance.evaluator.evaluate(instance.effect, instance.faceState, instance.effect.propertySlots)
+            instance.evaluator.evaluate(
+                instance.effect,
+                instance.faceState,
+                instance.effect.propertySlots,
+                effectiveTier
+            )
             if (mode == CompositionMode.TRANSPARENT_OVERLAY) {
                 val nodes = instance.effect.nodes
                 for (i in nodes.indices) {
@@ -767,6 +790,42 @@ abstract class BaseCompositionSurface(
         )
         onAfterRenderGraph(effect, primaryFaceState)
         trace.end()
+    }
+
+    /**
+     * X5.3: resolves the one immutable visual configuration for this frame.
+     *
+     * Plan-backed XACA execution consumes the pinned authored configuration
+     * ([TierPolicy.xacaPinnedConfig]) and never reads `activeTier` / `tierOverrides`. Legacy
+     * packages keep the existing governor/QualityPlan resolution through the TierPolicy adapter.
+     */
+    private fun resolveFrameVisualConfig(
+        effect: CompiledEffect,
+        runtimeSnapshot: RuntimeExecutionSnapshot?,
+        governor: PerformanceGovernor?
+    ): TierPolicy.EffectiveTierConfig {
+        if (runtimeSnapshot?.executionPlan != null) {
+            val plan = runtimeSnapshot.executionPlan
+            governor?.setXacaPinnedPlanMode(true)
+            // Keep the published quality-plan epoch/telemetry coherent with the pinned plan.
+            // In pinned mode this never rewrites the legacy activeTier selector.
+            governor?.publishQualityPlan(effect)
+            governor?.setRuntimeControlPlan(plan)
+            val pinnedAuthored = TierPolicy.xacaPinnedConfig()
+            // X5.4: apply only certified, plan-declared runtime controls. A recording-pinned state
+            // supplied by the view is honored for its own plan/activation generation; otherwise
+            // this frame uses the governor's current state for the same plan.
+            val controlState = activeRuntimeControlState ?: governor?.runtimeControlStateFor(plan)
+            return RuntimeControlConfigApplier.apply(pinnedAuthored, plan, controlState)
+        }
+        governor?.setXacaPinnedPlanMode(false)
+        governor?.setRuntimeControlPlan(null)
+        if (governor != null) {
+            governor.packageMinTier = effect.minTier
+        }
+        // D4: publish the immutable session plan once per frame at this render boundary.
+        return governor?.publishQualityPlan(effect)?.config
+            ?: TierPolicy.legacyAppliedConfig(effect, 1024)
     }
 
     private fun ensureAdditionalFaceRuntimes(effect: CompiledEffect, activeFaceCount: Int) {
@@ -1572,11 +1631,11 @@ class SingleSceneCompositionSurface(
      */
     private fun resolveSceneMsaaSamples(effect: CompiledEffect?): Int {
         if (effect == null) return 1
-        val config = frameTierConfig ?: TierPolicy.resolveEffectiveTier(
-            effect = effect,
-            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-            governorMaxTextureSize = 1024
-        )
+        val config = frameTierConfig ?: if (frameExecutionPlan != null) {
+            TierPolicy.xacaPinnedConfig()
+        } else {
+            TierPolicy.legacyResolvedConfig(effect, 1024)
+        }
         return MsaaPolicy.resolveSamples(
             effect,
             config.disableMsaa,
@@ -1891,7 +1950,8 @@ class SingleSceneCompositionSurface(
                     effect = effect,
                     faceState = faceState,
                     evaluator = sceneEvaluator,
-                    tierMaxTexSize = 1024
+                    tierMaxTexSize = 1024,
+                    tierConfig = frameTierConfig
                 )
                 lastComposedSceneBitmap = out.bitmap
             } else {

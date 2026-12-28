@@ -1,5 +1,6 @@
 package com.example.engine.scene
 
+import com.example.engine.contract.CompiledVisualContract
 import com.example.engine.render.CompiledRenderResources
 import com.example.engine.render.PassGraph
 import com.example.engine.render.RegionMaskPass
@@ -58,7 +59,12 @@ data class CompiledEffect(
      * **Telemetry only** — nothing reads it to accept, reject, demote or fail. Null when the model
      * could not be built (the constructors that predate it, and any caller that does not supply one).
      */
-    val rtBudgetModel: com.example.engine.render.RtMemoryBudget.Model? = null
+    val rtBudgetModel: com.example.engine.render.RtMemoryBudget.Model? = null,
+    /**
+     * XACA X3: compiled xfilter/4 visual contract/variants. Null for xfilter/3 and legacy packages.
+     * Carried for X4 selection only; X3 runtime code does not read it for tier/loading/rendering.
+     */
+    val visualContract: CompiledVisualContract? = null
 ) {
     fun reset() {
         propertySlots.reset()

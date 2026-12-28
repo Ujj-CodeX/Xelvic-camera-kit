@@ -996,12 +996,20 @@ class CameraController(
         activeEffect: CompiledEffect?,
         previewBitmap: Bitmap? = null,
         glOverlayBitmap: Bitmap? = null,
-        targetAspectRatio: Float? = 9f / 16f
+        targetAspectRatio: Float? = 9f / 16f,
+        runtimeSnapshot: com.example.engine.capability.RuntimeExecutionSnapshot? = null,
+        runtimeControlState: com.example.engine.runtime.RuntimeControlState? = null
     ): StillPipeline.PhotoResult? = withContext(photoWorkerDispatcher) {
         // BUG-09: freeze the camera configuration at capture submission. The callback must never
         // read mutable lens/generation state that may have changed while the capture was in flight.
         val captureGeneration = bindGeneration
         val captureIsFront = _isFrontCamera.value
+        // X5.1: pin the execution-plan/effect snapshot at capture request time, before any delay
+        // in CameraX capture or photo-worker processing.
+        val pinnedSnapshot = runtimeSnapshot
+        val pinnedEffect = pinnedSnapshot?.effect ?: activeEffect
+        // X5.4: pin certified runtime-control state at the same capture request boundary.
+        val pinnedRuntimeControlState = runtimeControlState
         val capture = imageCapture
         if (capture != null) {
             val capturedResult = kotlinx.coroutines.suspendCancellableCoroutine<StillPipeline.PhotoResult?> { continuation ->
@@ -1020,13 +1028,15 @@ class CameraController(
                                 val rotation = image.imageInfo.rotationDegrees
                                 val photoResult = stillPipeline.processStillPhoto(
                                     rawCaptureBitmap = rawBitmap,
-                                    effect = activeEffect,
+                                    effect = pinnedEffect,
                                     isFrontCamera = captureIsFront,
                                     rotationDegrees = rotation,
                                     targetAspectRatio = targetAspectRatio,
                                     sourceAlreadyMirrored = false,
                                     previewFaceStateToIgnore = signalPipeline.getLatestState(),
-                                    governor = governor
+                                    governor = governor,
+                                    runtimeSnapshot = pinnedSnapshot,
+                                    runtimeControlState = pinnedRuntimeControlState
                                 )
                                 if (rawBitmap !== photoResult.bitmap && !rawBitmap.isRecycled) {
                                     rawBitmap.recycle()
@@ -1058,13 +1068,15 @@ class CameraController(
             return@withContext try {
                 stillPipeline.processStillPhoto(
                     rawCaptureBitmap = previewBitmap,
-                    effect = activeEffect,
+                    effect = pinnedEffect,
                     isFrontCamera = captureIsFront,
                     rotationDegrees = 0,
                     targetAspectRatio = targetAspectRatio,
                     sourceAlreadyMirrored = captureIsFront,
                     previewFaceStateToIgnore = signalPipeline.getLatestState(),
-                    governor = governor
+                    governor = governor,
+                    runtimeSnapshot = pinnedSnapshot,
+                    runtimeControlState = pinnedRuntimeControlState
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Still fallback photo processing error: ${e.message}", e)

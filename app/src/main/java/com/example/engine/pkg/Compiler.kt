@@ -1,5 +1,7 @@
 package com.example.engine.pkg
 
+import com.example.engine.contract.CertificationEvidenceRegistry
+import com.example.engine.contract.CompiledVisualContract
 import com.example.engine.scene.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,7 +24,8 @@ object Compiler {
     fun compile(
         manifestJson: JSONObject,
         packageDir: File,
-        paramOverrides: Map<String, Any> = emptyMap()
+        paramOverrides: Map<String, Any> = emptyMap(),
+        certificationEvidence: CertificationEvidenceRegistry = CertificationEvidenceRegistry.EMPTY
     ): CompiledEffect {
         // 1. Run legacy adapter to canonical xfilter/3 if needed
         val adapted = LegacyAdapters.adapt(manifestJson)
@@ -30,6 +33,23 @@ object Compiler {
         val id = adapted.optString("id", "effect")
         val name = adapted.optString("name", "Filter")
         val schema = adapted.optString("schema", "xfilter/3")
+
+        // X3: xfilter/4 compiles through the same renderer AST, carrying the typed visual contract.
+        // Legacy tier profiles are deliberately not valid xfilter/4 visual variants.
+        val visualContract: CompiledVisualContract? = if (schema == "xfilter/4") {
+            if (adapted.has("tiers") || adapted.has("minTier")) {
+                throw IllegalArgumentException(
+                    "xfilter/4 does not accept legacy 'tiers' or 'minTier'; use visualContract/variants"
+                )
+            }
+            val contractResult = XFilter4ContractValidator.validate(adapted, certificationEvidence)
+            if (!contractResult.isValid) {
+                throw IllegalArgumentException(contractResult.errorReason ?: "Invalid xfilter/4 contract")
+            }
+            contractResult.contract
+        } else {
+            null
+        }
 
         // 2. Feature negotiation against CapabilityRegistry
         val requires = adapted.optJSONObject("requires")
@@ -1571,7 +1591,8 @@ object Compiler {
             lifecyclePolicy = lifecyclePolicy,
             renderResources = renderResources,
             budgets = budgets,
-            rtBudgetModel = rtBudgetModel
+            rtBudgetModel = rtBudgetModel,
+            visualContract = visualContract
         )
     }
 

@@ -842,11 +842,8 @@ class OffscreenRenderer {
         effect: CompiledEffect,
         tierConfig: TierPolicy.EffectiveTierConfig?
     ): Int {
-        val tierDisablesMsaa = tierConfig?.disableMsaa ?: TierPolicy.resolveEffectiveTier(
-            effect = effect,
-            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-            governorMaxTextureSize = 1024
-        ).disableMsaa
+        val tierDisablesMsaa = tierConfig?.disableMsaa
+            ?: TierPolicy.legacyResolvedConfig(effect, 1024).disableMsaa
         // Stills are single-frame: TAA history is not temporal, so the TAA->MSAA fallback applies.
         return MsaaPolicy.resolveSamples(effect, tierDisablesMsaa, taaActive = false)
     }
@@ -1035,9 +1032,8 @@ class OffscreenRenderer {
 
         // CPU has no W4 transfer. Render the independent authored capture canvas, not a face quad.
         if (effect.nodes.any { it.captureScreenRect != null }) {
-            val effectiveTier = tierConfig ?: TierPolicy.resolveEffectiveTier(
-                effect, TierPolicy.tierFromActiveTier(effect.activeTier), tierMaxTexSize
-            )
+            val effectiveTier = tierConfig
+                ?: TierPolicy.legacyResolvedConfig(effect, tierMaxTexSize)
             val canvas = Canvas(outputBmp)
             val mvp = FloatArray(16)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -1111,12 +1107,11 @@ class OffscreenRenderer {
             out = viewProjMatrix
         )
 
-        // D4: read the session plan when supplied instead of resolving independently.
-        val effectiveTier = tierConfig ?: TierPolicy.resolveEffectiveTier(
-            effect,
-            TierPolicy.tierFromActiveTier(effect.activeTier),
-            tierMaxTexSize
-        )
+        // D4/X5.3: consume the resolved plan snapshot supplied by the capture path; the fallback is
+        // the legacy adapter only. Every node/material/post visibility decision below reads this
+        // immutable config, never tierOverrides/activeTier.
+        val effectiveTier = tierConfig
+            ?: TierPolicy.legacyResolvedConfig(effect, tierMaxTexSize)
         val maxTex = effectiveTier.textureMaxSize
 
         photoStageOrderScratch.add("CAMERA_PIXEL_PASSES")
@@ -1133,11 +1128,10 @@ class OffscreenRenderer {
         val transparentNodes = ArrayList<CpuFaceNode>()
         for ((faceOrder, face) in faces.withIndex()) {
             val nodes = face.effect.nodes
-            val faceTierOverride = face.effect.tierOverrides[effectiveTier.tierId]
             for (i in nodes.indices) {
                 val node = nodes[i]
                 if (!face.evaluator.isNodeVisible[i]) continue
-                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, faceTierOverride)) continue
+                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
                 when (node.type) {
                     "occluder", "post", "group", "overlay" -> Unit
                     "faceMesh", "eyeColor", "recolor" ->
@@ -1237,7 +1231,8 @@ class OffscreenRenderer {
                         node = node,
                         effect = faceEffect,
                         faceState = faceStateForDraw,
-                        opacity = opacity
+                        opacity = opacity,
+                        tierConfig = effectiveTier
                     )
                     if (modified > 0) {
                         renderedNodes++
@@ -1257,7 +1252,8 @@ class OffscreenRenderer {
                         width = width,
                         height = height,
                         isFrontCamera = faceStateForDraw.isFrontCamera,
-                        maxTexSize = maxTex
+                        maxTexSize = maxTex,
+                        activeTier = effectiveTier.tierId
                     )
                     if (bytes >= 0L) {
                         renderedNodes++
@@ -1323,7 +1319,8 @@ class OffscreenRenderer {
                     node = synthNode,
                     effect = faceEffect,
                     faceState = faceStateForDraw,
-                    opacity = 1.0f
+                    opacity = 1.0f,
+                    tierConfig = effectiveTier
                 )
                 if (modified > 0) {
                     renderedNodes++
@@ -1340,16 +1337,16 @@ class OffscreenRenderer {
             isNodeVisible = evaluator.isNodeVisible,
             faceState = faceState,
             regionMaskPass = renderGraph.regionMask,
-            frameContext = lastPhotoFrameContext
+            frameContext = lastPhotoFrameContext,
+            tierConfig = effectiveTier
         )
         if (appliedPostCount > 0) {
             lastPostApplicationCount = 1
             cpuPostApplicationCount = 1
             photoStageOrderScratch.add("POST_ONCE")
-            val primaryTierOverride = effect.tierOverrides[effectiveTier.tierId]
             for (i in effect.nodes.indices) {
                 if (effect.nodes[i].type == "post" && evaluator.isNodeVisible[i] &&
-                    TierPolicy.isNodeVisibleInTier(i, effect.nodes[i].baseVisible, primaryTierOverride)
+                    TierPolicy.isNodeVisibleInTier(i, effect.nodes[i].baseVisible, effectiveTier)
                 ) {
                     renderedNodeIdsScratch.add(effect.nodes[i].id)
                 }
@@ -1360,11 +1357,10 @@ class OffscreenRenderer {
         if (renderOverlayNodes) {
             photoStageOrderScratch.add("OVERLAY_NODES")
             val overlayList = ArrayList<Int>()
-            val primaryTierOverride = effect.tierOverrides[effectiveTier.tierId]
             for (i in effect.nodes.indices) {
                 val node = effect.nodes[i]
                 if (!evaluator.isNodeVisible[i]) continue
-                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, primaryTierOverride)) continue
+                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
                 if (node.type == "overlay") overlayList.add(i)
             }
             overlayList.sortBy { effect.nodes[it].renderOrder }
@@ -1916,7 +1912,9 @@ class OffscreenRenderer {
         width: Int,
         height: Int,
         isFrontCamera: Boolean = false,
-        maxTexSize: Int
+        maxTexSize: Int,
+        /** X5.3: resolved frame tier id for GLB LOD filtering (never effect.activeTier). */
+        activeTier: String = "A"
     ): Long {
         val asset = node.modelAssetId?.let { effect.assets[it] } ?: return -1L
         val file = File(asset.localPath)
@@ -1959,11 +1957,11 @@ class OffscreenRenderer {
                 signalSlots = effect.signalBus.slotValues
             )
 
-            val activeTier = effect.activeTier.uppercase()
+            val resolvedTier = activeTier.uppercase()
 
             fun isTierVisible(nodeName: String): Boolean {
                 val lower = nodeName.lowercase()
-                return when (activeTier) {
+                return when (resolvedTier) {
                     "A" -> !lower.contains("lod_b") && !lower.contains("lod_c")
                     "B" -> !lower.contains("lod_a") && !lower.contains("lod_c")
                     "C" -> !lower.contains("lod_a") && !lower.contains("lod_b")

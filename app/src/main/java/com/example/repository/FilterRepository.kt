@@ -2,10 +2,21 @@ package com.example.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.engine.capability.DeviceCapabilitySnapshot
+import com.example.engine.capability.DeviceIntelligence
+import com.example.engine.capability.ExecutionPlanResolver
+import com.example.engine.capability.ExecutionPlanResolverOptions
+import com.example.engine.capability.PlanResolution
+import com.example.engine.capability.RuntimeExecutionSnapshot
+import com.example.engine.capability.XacaFeatureFlags
+import com.example.engine.contract.CertificationEvidenceRegistry
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.PackageBudgets
 import com.example.engine.pkg.PackageInstaller
 import com.example.engine.pkg.PackagePreloader
+import com.example.engine.pkg.PlanActivationResult
+import com.example.engine.pkg.PlanPreparationResult
+import com.example.engine.render.TextureCache
 import com.example.engine.scene.CompiledEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,11 +55,43 @@ class FilterRepository(private val context: Context) {
      */
     var textureCapProvider: () -> Int = { 1024 }
 
+    /** X5.1: capability snapshot source for plan resolution (overridable by tests/UI). */
+    internal val deviceIntelligence: DeviceIntelligence by lazy { DeviceIntelligence(context) }
+    var capabilitySnapshotProvider: () -> DeviceCapabilitySnapshot = { deviceIntelligence.stableSnapshot }
+
+    /** X5.1: GL resource source wired by CameraScreen once the surface exists. */
+    var textureCacheProvider: () -> TextureCache? = { null }
+    var planTextureMaxSizeProvider: () -> Int = { textureCapProvider() }
+    var planResolverOptions: ExecutionPlanResolverOptions = ExecutionPlanResolverOptions()
+    var certificationEvidence: CertificationEvidenceRegistry = CertificationEvidenceRegistry.EMPTY
+        set(value) {
+            field = value
+            // X5.4: preloader plan/legacy compilation must use the same engine-approved evidence as
+            // repository compilation (certified runtime controls and variants).
+            preloader.certificationEvidence = value
+        }
+
     private val _installedFilters = MutableStateFlow<List<InstalledFilter>>(emptyList())
     val installedFilters: StateFlow<List<InstalledFilter>> = _installedFilters.asStateFlow()
 
     private val _activeEffect = MutableStateFlow<CompiledEffect?>(null)
     val activeEffect: StateFlow<CompiledEffect?> = _activeEffect.asStateFlow()
+
+    private val activeSnapshotLock = Any()
+    private val _activeSnapshot = MutableStateFlow(RuntimeExecutionSnapshot.EMPTY)
+    /** X5.1: authoritative atomic package + effect + immutable plan snapshot. */
+    val activeSnapshot: StateFlow<RuntimeExecutionSnapshot> = _activeSnapshot.asStateFlow()
+    private var activeSnapshotEpoch: Long = 0L
+
+    private data class PendingPlanSelection(
+        val filterId: String,
+        val activationGeneration: Long,
+        val textureCache: TextureCache?
+    )
+    private val pendingLock = Any()
+    private var pendingPlanSelection: PendingPlanSelection? = null
+    private val _pendingPlanFilterId = MutableStateFlow<String?>(null)
+    val pendingPlanFilterId: StateFlow<String?> = _pendingPlanFilterId.asStateFlow()
 
     private val _selectedFilterId = MutableStateFlow<String?>(null)
     val selectedFilterId: StateFlow<String?> = _selectedFilterId.asStateFlow()
@@ -82,7 +125,9 @@ class FilterRepository(private val context: Context) {
                         val result = installer.installFromStream(input, packageId)
                         if (result is PackageInstaller.InstallResult.Success) {
                             compiledCache[packageId] = result.effect
-                            preloader.putPreloaded(packageId, result.effect)
+                            if (!defersPlanPreload(result.effect)) {
+                                preloader.putPreloaded(packageId, result.effect)
+                            }
                         } else if (result is PackageInstaller.InstallResult.Failure) {
                             Log.w(TAG, "Failed to install $item: ${result.reason}")
                         }
@@ -141,9 +186,11 @@ class FilterRepository(private val context: Context) {
 
                     // Compile and cache
                     if (!compiledCache.containsKey(id)) {
-                        val effect = Compiler.compile(json, dir)
+                        val effect = Compiler.compile(json, dir, certificationEvidence = certificationEvidence)
                         compiledCache[id] = effect
-                        preloader.putPreloaded(id, effect)
+                        if (!defersPlanPreload(effect)) {
+                            preloader.putPreloaded(id, effect)
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to parse filter in ${dir.name}: ${e.message}", e)
@@ -198,7 +245,9 @@ class FilterRepository(private val context: Context) {
                 isBundled = false
             )
             compiledCache[effect.packageId] = effect
-            preloader.putPreloaded(effect.packageId, effect)
+            if (!defersPlanPreload(effect)) {
+                preloader.putPreloaded(effect.packageId, effect)
+            }
             val updated = _installedFilters.value.filterNot { it.id == effect.packageId } + newFilter
             _installedFilters.value = updated
             selectFilter(effect.packageId)
@@ -208,54 +257,255 @@ class FilterRepository(private val context: Context) {
 
     /**
      * Switch active filter via PackagePreloader.
-     * Guaranteed never to restart camera or face tracker, and preserves previous filter on failure!
+     * Legacy xfilter/3 keeps the synchronous path when XACA plan activation is OFF (or the package
+     * has no xfilter/4 contract). With XACA enabled and an xfilter/4 contract, selection resolves
+     * an immutable ExecutionPlan, prepares plan-scoped GPU uploads and returns
+     * [PackagePreloader.SwitchResult.Preparing]; the active snapshot is published atomically only
+     * after genuine GPU readiness via [onPreloadFrameStepped].
      */
     fun selectFilter(filterId: String): PackagePreloader.SwitchResult {
         val list = _installedFilters.value
         val installed = list.find { it.id == filterId }
         val cached = compiledCache[filterId]
-        if (cached != null) {
-            preloader.putPreloaded(filterId, cached)
+        val effectForPlan = cached ?: installed?.packageDir?.let { dir ->
+            runCatching {
+                val json = JSONObject(File(dir, "manifest.json").readText())
+                Compiler.compile(json, dir, certificationEvidence = certificationEvidence)
+            }.getOrNull()?.also { compiledCache[filterId] = it }
         }
+        val usePlanPath = XacaFeatureFlags.executionPlanActivationEnabled &&
+            effectForPlan?.visualContract != null
 
-        val switchRes = preloader.switchFilter(
-            targetPackageId = filterId,
-            targetPackageDir = installed?.packageDir,
-            currentActive = _activeEffect.value
-        )
-
-        when (switchRes) {
-            is PackagePreloader.SwitchResult.Activated -> {
-                compiledCache[filterId] = switchRes.activeEffect
-                _activeEffect.value = switchRes.activeEffect
-                _selectedFilterId.value = filterId
-                _lastSwitchError.value = null
-                Log.i(TAG, "Switched active filter to: $filterId")
-
-                // Preload neighbors in the carousel in background
-                val selectedIdx = list.indexOfFirst { it.id == filterId }
-                if (selectedIdx >= 0) {
-                    val carouselPairs = list.map { it.id to it.packageDir }
-                    preloader.preloadCarouselNeighbors(
-                        carouselPairs,
-                        selectedIdx,
-                        tierMaxTextureSize = textureCapProvider()
+        if (!usePlanPath) {
+            cancelPendingPlanSelection("Superseded by legacy selection '$filterId'")
+            if (cached != null) {
+                preloader.putPreloaded(filterId, cached)
+            }
+            val switchRes = preloader.switchFilter(
+                targetPackageId = filterId,
+                targetPackageDir = installed?.packageDir,
+                currentActive = _activeEffect.value
+            )
+            when (switchRes) {
+                is PackagePreloader.SwitchResult.Activated -> {
+                    compiledCache[filterId] = switchRes.activeEffect
+                    publishSnapshot(
+                        RuntimeExecutionSnapshot(
+                            filterId = filterId,
+                            packageId = switchRes.activeEffect.packageId,
+                            effect = switchRes.activeEffect,
+                            executionPlan = null,
+                            activationGeneration = 0L
+                        )
                     )
+                    _lastSwitchError.value = null
+                    Log.i(TAG, "Switched active filter to: $filterId")
+
+                    // Preload neighbors in the carousel in background
+                    val selectedIdx = list.indexOfFirst { it.id == filterId }
+                    if (selectedIdx >= 0) {
+                        val carouselPairs = list.map { it.id to it.packageDir }
+                        preloader.preloadCarouselNeighbors(
+                            carouselPairs,
+                            selectedIdx,
+                            tierMaxTextureSize = textureCapProvider()
+                        )
+                    }
                 }
+                is PackagePreloader.SwitchResult.RolledBack -> {
+                    // Preserve previous active filter/snapshot and expose explicit failure reason
+                    _activeEffect.value = switchRes.preservedEffect
+                    _lastSwitchError.value = switchRes.failureReason
+                    Log.w(TAG, "Filter switch to '$filterId' failed (${switchRes.failureReason}); preserved active filter")
+                }
+                is PackagePreloader.SwitchResult.Preparing -> Unit
             }
-            is PackagePreloader.SwitchResult.RolledBack -> {
-                // Preserve previous active filter and expose explicit failure reason
-                _activeEffect.value = switchRes.preservedEffect
-                _lastSwitchError.value = switchRes.failureReason
-                Log.w(TAG, "Filter switch to '$filterId' failed (${switchRes.failureReason}); preserved active filter")
+            return switchRes
+        }
+
+        // XACA xfilter/4 plan activation path.
+        cancelPendingPlanSelection("Superseded by selection '$filterId'")
+        val dir = installed?.packageDir
+        val effect = effectForPlan
+        if (dir == null || effect == null) {
+            return rollbackPlanSelection(filterId, "Package directory or compiled effect unavailable for '$filterId'")
+        }
+        val packageVersion = readPackageVersion(dir)
+        val resolution = ExecutionPlanResolver.resolve(
+            packageId = effect.packageId,
+            packageVersion = packageVersion,
+            contract = effect.visualContract,
+            budgets = effect.budgets,
+            snapshot = capabilitySnapshotProvider(),
+            options = planResolverOptions
+        )
+        if (resolution !is PlanResolution.Selected) {
+            val reason = (resolution as? PlanResolution.Unsupported)?.explanation
+                ?: "No compatible execution plan for '$filterId'"
+            return rollbackPlanSelection(filterId, reason)
+        }
+        val cache = textureCacheProvider()
+        if (cache == null) {
+            return rollbackPlanSelection(filterId, "GPU resources not ready: TextureCache unavailable for '$filterId'")
+        }
+        val prepared = preloader.preparePlanActivation(
+            packageId = filterId,
+            packageDir = dir,
+            executionPlan = resolution.plan,
+            textureCache = cache,
+            tierMaxTextureSize = planTextureMaxSizeProvider()
+        )
+        if (prepared !is PlanPreparationResult.Prepared) {
+            val reason = (prepared as? PlanPreparationResult.Failed)?.reason ?: "Plan preparation failed for '$filterId'"
+            return rollbackPlanSelection(filterId, reason)
+        }
+        synchronized(pendingLock) {
+            pendingPlanSelection = PendingPlanSelection(
+                filterId = filterId,
+                activationGeneration = prepared.ticket.activationGeneration,
+                textureCache = cache
+            )
+            _pendingPlanFilterId.value = filterId
+        }
+        _lastSwitchError.value = null
+        Log.i(TAG, "Preparing XACA plan activation for '$filterId' generation=${prepared.ticket.activationGeneration}")
+        return PackagePreloader.SwitchResult.Preparing(
+            activationGeneration = prepared.ticket.activationGeneration,
+            packageId = filterId
+        )
+    }
+
+    /**
+     * X5.1: called on the GL frame path immediately after `PackagePreloader.stepGlUploads`.
+     * Commits a pending xfilter/4 plan only when the preloader reports genuine readiness for the
+     * current EGL context generation; otherwise preserves the previous snapshot (rollback).
+     */
+    fun onPreloadFrameStepped(currentContextGeneration: Int) {
+        if (!XacaFeatureFlags.executionPlanActivationEnabled) return
+        val pending = synchronized(pendingLock) { pendingPlanSelection } ?: return
+        val cache = pending.textureCache ?: textureCacheProvider()
+        val current = _activeSnapshot.value.effect ?: _activeEffect.value
+        val result = if (cache != null) {
+            preloader.activatePreparedPlan(pending.activationGeneration, current, cache)
+        } else {
+            preloader.activatePreparedPlan(pending.activationGeneration, current, currentContextGeneration)
+        }
+        val stillCurrent = synchronized(pendingLock) {
+            pendingPlanSelection?.activationGeneration == pending.activationGeneration
+        }
+        if (!stillCurrent) return
+        when (result) {
+            is PlanActivationResult.Pending -> Unit
+            is PlanActivationResult.Activated -> {
+                synchronized(pendingLock) {
+                    pendingPlanSelection = null
+                    _pendingPlanFilterId.value = null
+                }
+                compiledCache[pending.filterId] = result.activeEffect
+                publishSnapshot(
+                    RuntimeExecutionSnapshot(
+                        filterId = pending.filterId,
+                        packageId = result.activeEffect.packageId,
+                        effect = result.activeEffect,
+                        executionPlan = result.plan,
+                        activationGeneration = result.activationGeneration
+                    )
+                )
+                _lastSwitchError.value = null
+                Log.i(TAG, "Activated XACA plan '${pending.filterId}' generation=${result.activationGeneration} plan=${result.plan.planId}")
+            }
+            is PlanActivationResult.RolledBack -> {
+                synchronized(pendingLock) {
+                    pendingPlanSelection = null
+                    _pendingPlanFilterId.value = null
+                }
+                _lastSwitchError.value = result.failureReason
+                Log.w(TAG, "XACA plan activation for '${pending.filterId}' rolled back: ${result.failureReason}")
             }
         }
-        return switchRes
+    }
+
+    fun cancelPendingPlanActivation(reason: String = "Cancelled") {
+        cancelPendingPlanSelection(reason)
+    }
+
+    private fun cancelPendingPlanSelection(reason: String) {
+        val pending = synchronized(pendingLock) {
+            val current = pendingPlanSelection
+            pendingPlanSelection = null
+            _pendingPlanFilterId.value = null
+            current
+        }
+        if (pending != null) {
+            preloader.cancelPendingPlanActivation(reason, pending.textureCache ?: textureCacheProvider())
+        }
+    }
+
+    private fun rollbackPlanSelection(filterId: String, reason: String): PackagePreloader.SwitchResult.RolledBack {
+        _lastSwitchError.value = reason
+        Log.w(TAG, "Filter switch to '$filterId' failed before activation ($reason); preserved active snapshot")
+        return PackagePreloader.SwitchResult.RolledBack(
+            preservedEffect = _activeSnapshot.value.effect ?: _activeEffect.value,
+            failedPackageId = filterId,
+            failureReason = reason
+        )
+    }
+
+    private fun publishSnapshot(snapshot: RuntimeExecutionSnapshot) {
+        synchronized(activeSnapshotLock) {
+            activeSnapshotEpoch++
+            val atomic = snapshot.copy(epoch = activeSnapshotEpoch)
+            _activeSnapshot.value = atomic
+            _activeEffect.value = atomic.effect
+            _selectedFilterId.value = atomic.filterId
+        }
+    }
+
+    private fun defersPlanPreload(effect: CompiledEffect): Boolean =
+        XacaFeatureFlags.executionPlanActivationEnabled && effect.visualContract != null
+
+    private fun readPackageVersion(dir: File): String = runCatching {
+        JSONObject(File(dir, "manifest.json").readText()).optString("version", "0.0.0")
+    }.getOrDefault("0.0.0")
+
+    /**
+     * X5.1 test-only registration helper: adds a pre-existing package directory (for example the
+     * temporary xfilter/4 fixture under src/test/resources) without touching bundled assets.
+     */
+    internal fun registerInstalledPackageForTest(packageDir: File): InstalledFilter? {
+        val manifestFile = File(packageDir, "manifest.json")
+        if (!manifestFile.exists()) return null
+        return try {
+            val json = JSONObject(manifestFile.readText())
+            val budgetVal = PackageBudgets.validateContent(json, packageDir)
+            if (!budgetVal.isValid) return null
+            val id = json.optString("id", packageDir.name)
+            val effect = Compiler.compile(json, packageDir, certificationEvidence = certificationEvidence)
+            val prevFile = File(packageDir, "preview.jpg").takeIf { it.exists() }
+                ?: File(packageDir, "thumbnail.png").takeIf { it.exists() }
+            val filter = InstalledFilter(
+                id = id,
+                name = json.optString("name", id),
+                description = json.optString("description", ""),
+                previewPath = prevFile?.absolutePath,
+                packageDir = packageDir,
+                isBundled = false
+            )
+            compiledCache[id] = effect
+            if (!defersPlanPreload(effect)) {
+                preloader.putPreloaded(id, effect)
+            }
+            _installedFilters.value = _installedFilters.value.filterNot { it.id == id } + filter
+            filter
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to register package for test in ${packageDir.name}: ${e.message}", e)
+            null
+        }
     }
 
     fun deselectFilter() {
-        _activeEffect.value = null
-        _selectedFilterId.value = null
+        cancelPendingPlanSelection("Filter deselected")
+        publishSnapshot(RuntimeExecutionSnapshot.EMPTY)
         _lastSwitchError.value = null
     }
 

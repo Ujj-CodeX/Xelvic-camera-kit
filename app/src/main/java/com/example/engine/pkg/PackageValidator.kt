@@ -1,5 +1,6 @@
 package com.example.engine.pkg
 
+import com.example.engine.contract.CertificationEvidenceRegistry
 import com.example.engine.scene.AnchorResolver
 import com.example.engine.scene.BehaviorRegistry
 import com.example.engine.scene.CompiledBudgets
@@ -103,6 +104,14 @@ object PackageValidator {
         "compatibility", "renderGraph"
     )
 
+    // xfilter/4: opt-in visual contract; legacy tier profiles are not xfilter/4 visual variants.
+    private val NORMATIVE_XFILTER4_FIELDS = (
+        NORMATIVE_XFILTER3_FIELDS - setOf("tiers", "minTier")
+        ) + setOf("visualContract", "variants", "capabilityRequirements")
+
+    private fun isModernSchema(schema: String): Boolean =
+        schema == "xfilter/3" || schema == "xfilter/4"
+
     // Legacy allowed top-level fields for backward compatibility adapters
     private val LEGACY_ALLOWED_FIELDS = setOf(
         "schemaVersion", "engineContract", "units", "faceAxes", "calibration",
@@ -112,7 +121,10 @@ object PackageValidator {
         "authoringNotes"
     )
 
-    fun validateManifest(manifestJson: JSONObject): ValidationResult {
+    fun validateManifest(
+        manifestJson: JSONObject,
+        certificationEvidence: CertificationEvidenceRegistry = CertificationEvidenceRegistry.EMPTY
+    ): ValidationResult {
         val schema = manifestJson.optString(
             "schema",
             manifestJson.optString("engineContract", if (manifestJson.has("schemaVersion")) "xfilter-face-3d/1" else "")
@@ -126,11 +138,20 @@ object PackageValidator {
             return ValidationResult.fail("Missing required package 'id'")
         }
 
-        // Strict field check for xfilter/3
+        // Strict field check for xfilter/3 and xfilter/4
         if (schema == "xfilter/3") {
             for (key in manifestJson.keys()) {
                 if (key !in NORMATIVE_XFILTER3_FIELDS) {
                     return ValidationResult.fail("Unknown schema field '$key' in xfilter/3 manifest (fails closed)")
+                }
+            }
+        } else if (schema == "xfilter/4") {
+            for (key in manifestJson.keys()) {
+                if (key !in NORMATIVE_XFILTER4_FIELDS) {
+                    return ValidationResult.fail(
+                        "Unknown or legacy field '$key' in xfilter/4 manifest (fails closed; " +
+                            "legacy tier profiles are not xfilter/4 visual variants)"
+                    )
                 }
             }
         } else {
@@ -177,6 +198,16 @@ object PackageValidator {
             }
         }
 
+        // XACA X3: opt-in xfilter/4 visual contract and variants. Certified variants require
+        // engine-approved evidence; experimental variants are explicitly marked non-production.
+        if (schema == "xfilter/4") {
+            val contractResult = XFilter4ContractValidator.validate(manifestJson, certificationEvidence)
+            if (!contractResult.isValid) {
+                return ValidationResult.fail(contractResult.errorReason ?: "Invalid xfilter/4 contract")
+            }
+            warnings += contractResult.warnings
+        }
+
         // Validate parameters
         val params = manifestJson.optJSONObject("params")
         if (params != null) {
@@ -194,7 +225,7 @@ object PackageValidator {
 
         // Validate anchors (custom landmark anchors)
         val anchors = manifestJson.optJSONObject("anchors")
-        if (anchors != null && schema == "xfilter/3") {
+        if (anchors != null && isModernSchema(schema)) {
             for (aKey in anchors.keys()) {
                 val a = anchors.optJSONObject(aKey) ?: continue
                 val lms = a.optJSONArray("landmarks")
@@ -272,7 +303,7 @@ object PackageValidator {
 
         // Validate materials
         val materialsObj = manifestJson.optJSONObject("materials")
-        if (materialsObj != null && schema == "xfilter/3") {
+        if (materialsObj != null && isModernSchema(schema)) {
             val supportedTemplates = setOf(
                 "unlit@1", "lambert@1", "pbr@1", "faceTexture@1", "occluder@1"
             )
@@ -556,7 +587,7 @@ object PackageValidator {
                     }
                 }
                 }
-                if (nType == "faceMesh" && schema == "xfilter/3") {
+                if (nType == "faceMesh" && isModernSchema(schema)) {
                     val matId = n.optString("material", "")
                     if (matId.isEmpty()) {
                         return ValidationResult.fail("faceMesh node '$nId' requires a 'material' binding")
@@ -988,7 +1019,7 @@ object PackageValidator {
         val nodes = manifestJson.optJSONArray("nodes")
 
         if (root == null) {
-            if (schema == "xfilter/3" && nodes != null) {
+            if (isModernSchema(schema) && nodes != null) {
                 for (i in 0 until nodes.length()) {
                     val node = nodes.optJSONObject(i) ?: continue
                     val layerRaw = node.opt("layer")
@@ -1009,8 +1040,8 @@ object PackageValidator {
             return ValidationResult.success()
         }
 
-        if (schema != "xfilter/3") {
-            return ValidationResult.fail("renderGraph is only supported by schema xfilter/3")
+        if (!isModernSchema(schema)) {
+            return ValidationResult.fail("renderGraph is only supported by schema xfilter/3 or xfilter/4")
         }
 
         for (key in root.keys()) {

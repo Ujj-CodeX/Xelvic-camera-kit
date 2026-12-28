@@ -5,9 +5,12 @@ import android.graphics.Matrix as AndroidMatrix
 import android.opengl.EGL14
 import android.opengl.EGLContext
 import android.os.Debug
+import com.example.engine.capability.RuntimeExecutionSnapshot
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometryProvider
+import com.example.engine.runtime.RuntimeControlConfigApplier
+import com.example.engine.runtime.RuntimeControlState
 import com.example.engine.perception.FaceGeometrySnapshot
 import com.example.engine.perception.MultiFaceSupport
 import com.example.engine.scene.AnchorResolver
@@ -163,7 +166,12 @@ class StillPipeline(
          * Category 10 W4 (P-W4.3): true when the photo backend could not apply facial texture
          * transfer (CPU fallback renders the authored texture only; transfer is GL/EGL-only).
          */
-        val facialTransferUnavailable: Boolean = false
+        val facialTransferUnavailable: Boolean = false,
+        /** X5.1: execution-plan snapshot pinned at capture request time (null for legacy). */
+        val planId: String? = null,
+        val contractHash: String? = null,
+        val variantId: String? = null,
+        val activationGeneration: Long = 0L
     )
 
     /**
@@ -201,11 +209,21 @@ class StillPipeline(
         previewFaceStateToIgnore: FaceState? = null,
         stillInferenceOverride: ((Bitmap, Int, Boolean, Long) -> FaceGeometrySnapshot)? = null,
         governor: PerformanceGovernor? = null,
-        stillInferenceOverrideMulti: ((Bitmap, Int, Boolean, Long) -> List<FaceGeometrySnapshot>)? = null
+        stillInferenceOverrideMulti: ((Bitmap, Int, Boolean, Long) -> List<FaceGeometrySnapshot>)? = null,
+        runtimeSnapshot: RuntimeExecutionSnapshot? = null,
+        /** X5.4: certified runtime-control state pinned at the capture request for this plan. */
+        runtimeControlState: RuntimeControlState? = null
     ): PhotoResult {
         val runtime = Runtime.getRuntime()
         val heapBefore = runtime.totalMemory() - runtime.freeMemory()
         var heapPeak = heapBefore
+        // X5.1: pin the immutable plan identity supplied by the capture request; never re-resolve
+        // the repository/active plan on the delayed photo worker.
+        val pinnedSnapshot = runtimeSnapshot
+        val pinnedPlanId = pinnedSnapshot?.planId
+        val pinnedContractHash = pinnedSnapshot?.contractHash
+        val pinnedVariantId = pinnedSnapshot?.variantId
+        val pinnedActivationGeneration = pinnedSnapshot?.activationGeneration ?: 0L
 
         fun sampleHeapPeak() {
             val current = runtime.totalMemory() - runtime.freeMemory()
@@ -365,7 +383,11 @@ class StillPipeline(
                 noFaceReason = if (!hasValidPose) "NO_FACE_DETECTED" else "NO_ACTIVE_EFFECT",
                 userNotificationMessage = if (isNoFaceWithActiveEffect) NO_FACE_USER_MESSAGE else null,
                 canOneTapRetake = isNoFaceWithActiveEffect,
-                memoryTelemetry = memTelemetry
+                memoryTelemetry = memTelemetry,
+                planId = pinnedPlanId,
+                contractHash = pinnedContractHash,
+                variantId = pinnedVariantId,
+                activationGeneration = pinnedActivationGeneration
             )
         }
 
@@ -382,16 +404,27 @@ class StillPipeline(
         }
         val freshFaceState = authoritativeStates.first()
 
-        // D4: capture one immutable plan snapshot for this capture. Both the photo evaluation and the
-        // offscreen render below consume this exact snapshot rather than re-resolving the tier.
-        val qualityPlan = governor?.currentQualityPlan(effect)
-        val tierConfig = qualityPlan?.config
-        val effectiveTier = tierConfig
-            ?: TierPolicy.resolveEffectiveTier(
-                effect = effect,
-                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                governorMaxTextureSize = 1024
+        // D4/X5.3: capture one immutable plan snapshot for this capture. Both the photo evaluation
+        // and the offscreen render below consume this exact snapshot rather than re-resolving the
+        // tier. Plan-backed XACA execution uses the pinned authored configuration and never reads
+        // legacy tierOverrides/activeTier.
+        val pinnedPlan = pinnedSnapshot?.executionPlan
+        val pinnedXacaPlan = pinnedPlan != null
+        val qualityPlan = if (pinnedXacaPlan) null else governor?.currentQualityPlan(effect)
+        val tierConfig = if (pinnedPlan != null) {
+            // X5.4: apply the exact certified control state pinned at capture request (or the
+            // governor's current state for this same plan). Uncertified controls never apply.
+            val controlState = runtimeControlState ?: governor?.runtimeControlStateFor(pinnedPlan)
+            RuntimeControlConfigApplier.apply(
+                base = TierPolicy.xacaPinnedConfig(),
+                plan = pinnedPlan,
+                state = controlState
             )
+        } else {
+            qualityPlan?.config
+        }
+        val effectiveTier = tierConfig
+            ?: TierPolicy.legacyResolvedConfig(effect, 1024)
 
         // Step 8: Evaluate on photo-owned runtime copies so the live preview's CompiledEffect is
         // never reset or mutated on the photo worker (photo/live runtime isolation). Each face gets
@@ -402,7 +435,10 @@ class StillPipeline(
         val additionalReports = ArrayList<BehaviorRunner.PhotoEvaluationReport>(authoritativeStates.size - 1)
         for ((index, state) in authoritativeStates.withIndex()) {
             val runtimeEffect = effect.newRuntimeInstance()
-            runtimeEffect.activeTier = effectiveTier.tierId
+            // Legacy photo runtime copy; plan-backed XACA consumes the resolved config directly.
+            if (!pinnedXacaPlan) {
+                TierPolicy.setLegacyActiveTier(runtimeEffect, effectiveTier.tierId)
+            }
             val evaluator = createPhotoEvaluator(runtimeEffect)
             photoRuntimeEffects.add(runtimeEffect)
             photoEvaluators.add(evaluator)
@@ -476,7 +512,11 @@ class StillPipeline(
             memoryTelemetry = memTelemetry,
             additionalFaceStates = authoritativeStates.drop(1),
             additionalSettledPhotoReports = additionalReports,
-            facialTransferUnavailable = renderOutput.facialTransferUnavailable
+            facialTransferUnavailable = renderOutput.facialTransferUnavailable,
+            planId = pinnedPlanId,
+            contractHash = pinnedContractHash,
+            variantId = pinnedVariantId,
+            activationGeneration = pinnedActivationGeneration
         )
     }
 
@@ -563,16 +603,12 @@ class StillPipeline(
         // BUG-06: when the caller does not supply an evaluator, build a photo-local one so direct
         // calls are isolated from the live preview's mutable anchor resolver as well.
         val photoEvaluator = evaluator ?: createPhotoEvaluator(effect)
-        // D4: the photo policy reads the same session plan the preview renders with.
-        val effectiveTier = tierConfig ?: governor?.currentQualityPlan(effect)?.config
-            ?: TierPolicy.applyEffectiveTier(
-                effect = effect,
-                requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-                governorMaxTextureSize = 1024
-            )
-        val tierOverride = effect.tierOverrides[effectiveTier.tierId]
-        val disabledBehaviors: Set<String> = tierOverride?.disabledBehaviors ?: emptySet()
-        val hiddenNodes: Set<Int> = tierOverride?.hideNodes ?: emptySet()
+        // D4: the photo policy reads the same session/capture plan snapshot the caller resolved.
+        val effectiveTier = tierConfig
+            ?: governor?.currentQualityPlan(effect)?.config
+            ?: TierPolicy.legacyAppliedConfig(effect, 1024)
+        val disabledBehaviors: Set<String> = effectiveTier.disabledBehaviors
+        val hiddenNodes: Set<Int> = effectiveTier.hideNodes
 
         // Reset mutable slots & transient preview state for deterministic photo output
         effect.reset()
@@ -595,7 +631,7 @@ class StillPipeline(
         // BUG-04: preview/capture parity — a still capture evaluates the settled pose, never the
         // live attachment's damped (lagging) filter state.
         photoEvaluator.resetAttachmentDamping()
-        photoEvaluator.evaluate(effect, freshFaceState, effect.propertySlots)
+        photoEvaluator.evaluate(effect, freshFaceState, effect.propertySlots, effectiveTier)
         return photoReport
     }
 

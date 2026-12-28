@@ -11,7 +11,7 @@ object LegacyAdapters {
 
     fun adapt(json: JSONObject): JSONObject {
         val explicitSchema = json.optString("schema", json.optString("engineContract", ""))
-        if (explicitSchema == "xfilter/3") return json
+        if (explicitSchema == "xfilter/3" || explicitSchema == "xfilter/4") return json
         if ((json.has("nodes") || json.has("passes") || json.has("masks")) && !json.has("layer") && !json.has("layers")) {
             return json
         }
@@ -23,7 +23,7 @@ object LegacyAdapters {
         val schema = explicitSchema.ifEmpty { if (json.has("schemaVersion")) "xfilter-face-3d/1" else "" }
 
         return when {
-            schema == "xfilter/3" -> json
+            schema == "xfilter/3" || schema == "xfilter/4" -> json
             schema == "xfilter-face-3d/1" || json.has("layer") || json.has("model") || json.has("model3d") -> adaptFace3d(json)
             schema == "v2" || json.optString("type") == "FACE_MESH_TEXTURE" -> adaptSchemaV2(json)
             schema == "v1" || json.has("layers") -> adaptSchemaV1(json)

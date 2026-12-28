@@ -155,6 +155,44 @@ class TextureCache @JvmOverloads constructor(
         stagedKeys.clear()
     }
 
+    /**
+     * X5.1 plan/version/resource isolation: drops cached and staged textures for the given asset
+     * paths. GL deletions are queued through [GlResourceOwner] so in-flight frame work finishes
+     * before old handles are deleted; only call after a replacement activation has committed.
+     */
+    fun invalidateAssets(assetPaths: Collection<String>): Int {
+        if (assetPaths.isEmpty()) return 0
+        val targets = assetPaths.toHashSet()
+        var evicted = 0
+        synchronized(lruMap) {
+            val iterator = lruMap.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next().value
+                if (entry.assetPath in targets) {
+                    iterator.remove()
+                    totalBytes = (totalBytes - entry.byteCount).coerceAtLeast(0L)
+                    evictionCount++
+                    if (entry.textureId != 0) {
+                        resourceOwner.queueDeleteTexture(entry.textureId)
+                    }
+                    evicted++
+                }
+            }
+        }
+        val keep = ArrayList<StagedBitmapUpload>()
+        while (true) {
+            val staged = pendingUploadsQueue.poll() ?: break
+            if (staged.assetPath in targets) {
+                stagedKeys.remove(staged.key)
+                if (staged.bitmap != null && !staged.bitmap.isRecycled) staged.bitmap.recycle()
+            } else {
+                keep.add(staged)
+            }
+        }
+        keep.forEach { pendingUploadsQueue.add(it) }
+        return evicted
+    }
+
     private fun purgeInvalidGenerationEntriesLocked() {
         val currentGen = resourceOwner.contextGeneration
         val iterator = lruMap.entries.iterator()

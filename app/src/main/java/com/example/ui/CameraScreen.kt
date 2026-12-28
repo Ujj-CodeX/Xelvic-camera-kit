@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.rememberAsyncImagePainter
 import com.example.camera.CameraController
+import com.example.engine.capability.RuntimeExecutionSnapshot
 import com.example.engine.debug.DebugOverlay
 import com.example.engine.render.XelvicGlSurfaceView
 import com.example.engine.pkg.PackagePreloader
@@ -280,6 +281,7 @@ fun CameraScreen(
     }
     val installedFilters by filterRepository.installedFilters.collectAsState()
     val activeEffect by filterRepository.activeEffect.collectAsState()
+    val activeSnapshot by filterRepository.activeSnapshot.collectAsState()
     val selectedId by filterRepository.selectedFilterId.collectAsState()
 
     var glSurfaceView by remember { mutableStateOf<XelvicGlSurfaceView?>(null) }
@@ -429,8 +431,26 @@ fun CameraScreen(
             noFaceRetakeMessage = null
             coroutineScope.launch {
                 try {
-                    val currentEffect = filterRepository.activeEffect.value ?: activeEffect
-                    glSurfaceView?.activeEffect = currentEffect
+                    // X5.1: pin the active package/effect/plan snapshot at the shutter request, not
+                    // on the delayed camera callback/photo worker.
+                    val snapshotAtRequest = filterRepository.activeSnapshot.value
+                    val currentEffect = snapshotAtRequest.effect ?: activeEffect
+                    val captureSnapshot = if (snapshotAtRequest.effect != null || snapshotAtRequest.executionPlan != null) {
+                        snapshotAtRequest
+                    } else {
+                        currentEffect?.let {
+                            RuntimeExecutionSnapshot(
+                                filterId = snapshotAtRequest.filterId,
+                                packageId = it.packageId,
+                                effect = it,
+                                executionPlan = null,
+                                activationGeneration = 0L
+                            )
+                        }
+                    }
+                    glSurfaceView?.applyRuntimeSnapshot(captureSnapshot)
+                    // X5.4: pin certified runtime-control state at the same shutter boundary.
+                    val runtimeControlState = glSurfaceView?.captureRuntimeControlState()
 
                     val pv = previewViewRef
                     val previewBmp = pv?.bitmap
@@ -442,7 +462,9 @@ fun CameraScreen(
                     val result = cameraController.capturePhoto(
                         activeEffect = currentEffect,
                         previewBitmap = previewBmp,
-                        targetAspectRatio = previewAspect
+                        targetAspectRatio = previewAspect,
+                        runtimeSnapshot = captureSnapshot,
+                        runtimeControlState = runtimeControlState
                     )
                     if (result != null) {
                         lastCapturedPhoto = result.bitmap
@@ -502,13 +524,29 @@ fun CameraScreen(
 
     // Update active effect in GL view and dynamically adjust tracker output flags without restarting camera/tracker.
     // Unified SINGLE_SCENE_GL pipeline handles 3D AR/VR, Beauty, and 3D+Beauty combo filters seamlessly with zero surface hot-swap.
-    LaunchedEffect(activeEffect, previewViewRef, glSurfaceView) {
-        glSurfaceView?.activeEffect = activeEffect
+    LaunchedEffect(activeSnapshot, activeEffect, previewViewRef, glSurfaceView) {
+        val snapshot = activeSnapshot
+        val effective = snapshot.effect ?: activeEffect
+        if (snapshot.effect != null || snapshot.executionPlan != null) {
+            glSurfaceView?.applyRuntimeSnapshot(snapshot)
+        } else if (effective != null) {
+            glSurfaceView?.applyRuntimeSnapshot(
+                RuntimeExecutionSnapshot(
+                    filterId = snapshot.filterId,
+                    packageId = effective.packageId,
+                    effect = effective,
+                    executionPlan = null,
+                    activationGeneration = 0L
+                )
+            )
+        } else {
+            glSurfaceView?.applyRuntimeSnapshot(RuntimeExecutionSnapshot.EMPTY)
+        }
         debugOverlay.anchorResolver = com.example.engine.scene.AnchorResolver(
-            activeEffect?.anchorResolver?.customAnchors ?: emptyMap()
+            effective?.anchorResolver?.customAnchors ?: emptyMap()
         )
-        cameraController.applyEffectRequirements(activeEffect)
-        val needsSingleSceneGl = activeEffect?.nodes?.any {
+        cameraController.applyEffectRequirements(effective)
+        val needsSingleSceneGl = effective?.nodes?.any {
             it.type == "post" || it.type == "recolor" || it.type == "eyeColor"
         } == true
         if (needsSingleSceneGl &&
@@ -586,7 +624,7 @@ fun CameraScreen(
                     bindCameraInputSurface(cameraController.cameraInputSurface)
                     setRequestedPathMode(pathMode)
                     this.isPredictionEnabled = isPredictionEnabled
-                    this.activeEffect = filterRepository.activeEffect.value
+                    applyRuntimeSnapshot(filterRepository.activeSnapshot.value)
                     onVideoRecordingAutoStopped = { autoResult ->
                         isRecordingVideo = false
                         coroutineScope.launch {
@@ -618,6 +656,16 @@ fun CameraScreen(
                     }
                 }
                 glSurfaceView = glView
+                // X5.1: wire plan-aware activation providers and the GL-thread readiness callback.
+                filterRepository.textureCacheProvider = { glSurfaceView?.renderGraph?.textures }
+                filterRepository.planTextureMaxSizeProvider = { cameraController.governor.maxTextureSize }
+                filterRepository.capabilitySnapshotProvider = {
+                    glSurfaceView?.deviceIntelligence?.stableSnapshot
+                        ?: filterRepository.deviceIntelligence.stableSnapshot
+                }
+                glView.onAfterPreloadStep = { contextGeneration ->
+                    filterRepository.onPreloadFrameStepped(contextGeneration)
+                }
                 // BUG-09: authoritative camera configuration (lens + display rotation + bind
                 // generation) comes from CameraController, never from a stale FaceState.
                 cameraController.onCameraConfigChanged = { front, rotation, generation ->
@@ -638,7 +686,7 @@ fun CameraScreen(
                 container
             },
             update = {
-                glSurfaceView?.activeEffect = activeEffect
+                glSurfaceView?.applyRuntimeSnapshot(activeSnapshot)
                 glSurfaceView?.isPredictionEnabled = isPredictionEnabled
             },
             modifier = Modifier.fillMaxSize()

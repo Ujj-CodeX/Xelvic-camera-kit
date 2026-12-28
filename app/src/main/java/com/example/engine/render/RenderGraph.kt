@@ -425,7 +425,8 @@ class RenderGraph {
     private var taaLastWidth: Int = 0
     private var taaLastHeight: Int = 0
     private var taaLastContext: Int = -1
-    private var taaTierOverride: TierOverride? = null
+    /** X5.3: immutable resolved frame config for TAA velocity visibility (never tierOverrides). */
+    private var taaFrameTierConfig: TierPolicy.EffectiveTierConfig? = null
     private var taaEffect: CompiledEffect? = null
     private var taaEvaluator: SceneEvaluator? = null
     private var taaSceneCamera: CompiledCamera? = null
@@ -1086,10 +1087,9 @@ class RenderGraph {
         }
 
         val nodes = effect.nodes
-        // D4: `effectiveTier` above is the same published snapshot CompositionSurface consumed;
-        // never republish mid-frame.
-        val tierOverride = effect.tierOverrides[effectiveTier.tierId]
-        taaTierOverride = tierOverride
+        // D4/X5.3: `effectiveTier` above is the one immutable resolved snapshot for this frame;
+        // every visibility/material/post decision below reads it, never tierOverrides/activeTier.
+        taaFrameTierConfig = effectiveTier
         val tierTexMaxSize = effectiveTier.textureMaxSize
         // When the tier cap falls, drop the now-superseded larger texture copies.
         if (tierTexMaxSize < lastAppliedTextureCap) {
@@ -1113,7 +1113,6 @@ class RenderGraph {
                     effect = effect,
                     faceState = faceState,
                     evaluator = evaluator,
-                    tierOverride = tierOverride,
                     frameTier = effectiveTier,
                     tierTexMaxSize = tierTexMaxSize,
                     additionalInstances = additionalInstances
@@ -1157,7 +1156,7 @@ class RenderGraph {
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.captureScreenRect == null && !evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
             if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
             when (node.type) {
@@ -1365,7 +1364,7 @@ class RenderGraph {
                             passRenderedCameraPixelCount += renderCameraPixelInstance(
                                 instance = instance,
                                 nodeCount = nodeCount,
-                                tierOverride = tierOverride,
+                                frameTier = effectiveTier,
                                 tierTexMaxSize = tierTexMaxSize
                             )
                         }
@@ -1417,7 +1416,8 @@ class RenderGraph {
                             opacity = 1.0f,
                             viewportWidth = this.viewportWidth,
                             viewportHeight = this.viewportHeight,
-                            maskTextureId = maskRt.texId
+                            maskTextureId = maskRt.texId,
+                            tierConfig = effectiveTier
                         )
                         renderedNodeIdsScratch.add(passNode.id)
                         passRenderedCameraPixelCount += 1
@@ -1445,7 +1445,7 @@ class RenderGraph {
                     for (i in 0 until nodeCount) {
                         val node = nodes[i]
                         if (node.type == "occluder" && evaluator.isNodeVisible[i]) {
-                            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+                            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
                             if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
                             val worldOffset = i * 16
@@ -1486,7 +1486,7 @@ class RenderGraph {
                         occluderCount += renderOccluderInstance(
                             instance = instance,
                             nodeCount = nodeCount,
-                            tierOverride = tierOverride,
+                            frameTier = effectiveTier,
                             govLatSegs = govLatSegments,
                             aspect = aspect
                         )
@@ -1515,7 +1515,7 @@ class RenderGraph {
                             instance = instance,
                             nodeCount = nodeCount,
                             transparent = false,
-                            tierOverride = tierOverride,
+                            frameTier = effectiveTier,
                             tierTexMaxSize = tierTexMaxSize
                         )
                     }
@@ -1612,7 +1612,7 @@ class RenderGraph {
                             instance = instance,
                             nodeCount = nodeCount,
                             transparent = true,
-                            tierOverride = tierOverride,
+                            frameTier = effectiveTier,
                             tierTexMaxSize = tierTexMaxSize
                         )
                     }
@@ -1649,7 +1649,8 @@ class RenderGraph {
                         frameContext = frameContext,
                         postScales = resolvePostScales(effect, postIndices, postCount, effectiveTier),
                         invalidator = transientInvalidator,
-                        occlusionGate = beautyOcclusionGate
+                        occlusionGate = beautyOcclusionGate,
+                        tierConfig = effectiveTier
                     )
                     lastRenderedPostCount = post.lastExecutedPasses.size
                     for (p in post.lastExecutedPasses) {
@@ -1786,11 +1787,8 @@ class RenderGraph {
         tierConfig: TierPolicy.EffectiveTierConfig?
     ): TierPolicy.EffectiveTierConfig = tierConfig
         ?: governor?.currentQualityPlan(effect)?.config
-        ?: TierPolicy.applyEffectiveTier(
-            effect = effect,
-            requestedTier = TierPolicy.tierFromActiveTier(effect.activeTier),
-            governorMaxTextureSize = 1024
-        )
+        // Legacy fallback only; routes the mutable activeTier read through the TierPolicy adapter.
+        ?: TierPolicy.legacyAppliedConfig(effect, 1024)
 
     /**
      * P4.1: per-post-node scale aligned with [postIndices]. Only the beauty allow-list is scalable;
@@ -1838,7 +1836,7 @@ class RenderGraph {
         this.viewportHeight = viewportHeight.coerceAtLeast(1)
 
         val effectiveTier = resolveFrameTier(effect, governor, tierConfig)
-        val tierOverride = effect.tierOverrides[effectiveTier.tierId]
+        activeFrameTierConfig = effectiveTier
         val tierTexMaxSize = effectiveTier.textureMaxSize
 
         val nodes = effect.nodes
@@ -1848,7 +1846,7 @@ class RenderGraph {
             val node = nodes[i]
             if (node.type != "overlay") continue
             if (i >= evaluator.isNodeVisible.size || !evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
             if (!isNodeOnActiveCameraLayer(node, effect)) continue
             overlayIndices[count++] = i
         }
@@ -1933,7 +1931,7 @@ class RenderGraph {
             val node = nodes[i]
             if (!TaaPolicy.isRigidVelocityCandidate(node, effect.materials)) continue
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, taaTierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, taaFrameTierConfig)) continue
             if (node.layer !in sceneCamera.layers) continue
             val asset = node.modelAssetId?.let { effect.assets[it] } ?: continue
             val model = getOrLoadModelForVelocity(asset.id, asset.localPath)
@@ -1952,7 +1950,7 @@ class RenderGraph {
                 currentViewProjection = viewProjectionMatrix,
                 previousViewProjection = previousViewProjection,
                 taa = taa,
-                activeTier = effect.activeTier,
+                activeTier = frameTierId(),
                 allMaterials = effect.materials,
                 poseState = poseStateFor(effect, 0, i, model)
             )
@@ -2030,7 +2028,6 @@ class RenderGraph {
         effect: CompiledEffect,
         faceState: FaceState,
         evaluator: SceneEvaluator,
-        tierOverride: TierOverride?,
         frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int,
         additionalInstances: List<FaceRenderInstance>
@@ -2109,7 +2106,7 @@ class RenderGraph {
                 effect = effect,
                 faceState = faceState,
                 evaluator = evaluator,
-                tierOverride = tierOverride,
+                frameTier = frameTier,
                 tierTexMaxSize = tierTexMaxSize,
                 targetFbo = target.fboId,
                 targetWidth = tw,
@@ -2127,7 +2124,7 @@ class RenderGraph {
                 effect = instance.effect,
                 faceState = instance.faceState,
                 evaluator = instance.evaluator,
-                tierOverride = tierOverride,
+                frameTier = frameTier,
                 tierTexMaxSize = tierTexMaxSize,
                 targetFbo = target.fboId,
                 targetWidth = tw,
@@ -2147,7 +2144,7 @@ class RenderGraph {
             val node = nodes[i]
             if (node.type != "post") continue
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
             if (node.layer !in camera.layers) continue
             if (postCount < MAX_SCENE_NODES) postIndices[postCount++] = i
         }
@@ -2180,7 +2177,8 @@ class RenderGraph {
                 frameContext = lastFrameContext,
                 pingPongInternalFormat = glFormatFor(declared?.format),
                 postScales = resolvePostScales(effect, postIndices, postCount, frameTier),
-                invalidator = transientInvalidator
+                invalidator = transientInvalidator,
+                tierConfig = frameTier
             )
             if (cameraPostRecordsScratch.size < RenderGraphContract.MAX_CAMERAS) {
                 cameraPostRecordsScratch.add(
@@ -2197,7 +2195,7 @@ class RenderGraph {
             val node = nodes[i]
             if (node.type != "overlay") continue
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
             if (node.layer !in camera.layers) continue
             if (overlayCount < MAX_SCENE_NODES) overlayIndices[overlayCount++] = i
         }
@@ -2240,7 +2238,7 @@ class RenderGraph {
         effect: CompiledEffect,
         faceState: FaceState,
         evaluator: SceneEvaluator,
-        tierOverride: TierOverride?,
+        frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int,
         targetFbo: Int,
         targetWidth: Int,
@@ -2258,7 +2256,7 @@ class RenderGraph {
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
             if (node.layer !in camera.layers) continue
             when (node.type) {
                 "faceMesh", "eyeColor", "recolor" -> cameraPixelIndices[cameraPixelCount++] = i
@@ -2296,7 +2294,7 @@ class RenderGraph {
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.type != "occluder" || !evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
             if (node.layer !in camera.layers) continue
             val worldOffset = i * 16
             Matrix.multiplyMM(
@@ -2379,18 +2377,25 @@ class RenderGraph {
         )
     }
 
-    private fun resolveMaterialOpacity(mat: CompiledMaterial?, effect: CompiledEffect): Float {
+    /**
+     * X5.3: material opacity override comes from the resolved immutable frame config, never a
+     * direct `effect.tierOverrides[effect.activeTier]` lookup.
+     */
+    private fun resolveMaterialOpacity(
+        mat: CompiledMaterial?,
+        effect: CompiledEffect,
+        frameTier: TierPolicy.EffectiveTierConfig?
+    ): Float {
         if (mat == null) return 1f
         var op = mat.opacity
-        val tierOverride = effect.tierOverrides[effect.activeTier]
-        if (tierOverride != null && tierOverride.paramOverrides.isNotEmpty()) {
-            val tierVal = tierOverride.paramOverrides["mat:${mat.id}.opacity"]
-                ?: tierOverride.paramOverrides["${mat.id}.opacity"]
-            if (tierVal != null) op = tierVal
-        }
+        val tierVal = frameTier?.materialOpacityOverride(mat.id)
+        if (tierVal != null) op = tierVal
         op = effect.propertySlots.getDynamicParam("mat:${mat.id}.opacity", op)
         return op.coerceIn(0f, 1f)
     }
+
+    /** X5.3: resolved frame tier id for GLB LOD filtering (never mutable effect.activeTier). */
+    private fun frameTierId(): String = activeFrameTierConfig?.tierId ?: "A"
 
     /**
      * Shared-effect multi-face: draw this instance's camera-pixel nodes (faceMesh/eyeColor/recolor)
@@ -2399,7 +2404,7 @@ class RenderGraph {
     private fun renderCameraPixelInstance(
         instance: FaceRenderInstance,
         nodeCount: Int,
-        tierOverride: TierOverride?,
+        frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int
     ): Int {
         val nodes = instance.effect.nodes
@@ -2411,7 +2416,7 @@ class RenderGraph {
             val node = nodes[i]
             if (node.type != "faceMesh" && node.type != "eyeColor" && node.type != "recolor") continue
             if (!instance.evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
             if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
             instanceNodeIndices[count++] = i
         }
@@ -2438,7 +2443,7 @@ class RenderGraph {
         instance: FaceRenderInstance,
         nodeCount: Int,
         transparent: Boolean,
-        tierOverride: TierOverride?,
+        frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int
     ): Int {
         val nodes = instance.effect.nodes
@@ -2450,7 +2455,7 @@ class RenderGraph {
             if (node.captureScreenRect != null) continue // capture canvas is global, not per face
             if (!isStageRenderableNode(node.type)) continue
             if (!instance.evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
             if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
             val material = ModelRenderer.resolvePrimaryModelMaterial(node, instance.effect.materials)
             if (transparent) {
@@ -2488,7 +2493,7 @@ class RenderGraph {
     private fun renderOccluderInstance(
         instance: FaceRenderInstance,
         nodeCount: Int,
-        tierOverride: TierOverride?,
+        frameTier: TierPolicy.EffectiveTierConfig,
         govLatSegs: Int,
         aspect: Float
     ): Int {
@@ -2503,7 +2508,7 @@ class RenderGraph {
         for (i in 0 until bound) {
             val node = nodes[i]
             if (node.type != "occluder" || !instance.evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)) continue
+            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
             if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
 
             val worldOffset = i * 16
@@ -2746,7 +2751,7 @@ class RenderGraph {
             Matrix.multiplyMM(nodeMvp, 0, viewProjectionMatrix, 0, evaluator.worldMatrices, worldOffset)
         }
         val mat = ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
-        val matOpacity = resolveMaterialOpacity(mat, effect)
+        val matOpacity = resolveMaterialOpacity(mat, effect, activeFrameTierConfig)
         val opacity = (if (screenRect != null) node.baseOpacity * matOpacity
             else effect.propertySlots.opacity[i] * effect.propertySlots.visible[i] * matOpacity).coerceIn(0f, 1f)
 
@@ -3070,7 +3075,8 @@ class RenderGraph {
                     opacity = opacity,
                     viewportWidth = viewportWidth,
                     viewportHeight = viewportHeight,
-                    maskTextureId = maskRt?.texId ?: 0
+                    maskTextureId = maskRt?.texId ?: 0,
+                    tierConfig = activeFrameTierConfig
                 )
             }
             "model" -> {
@@ -3124,7 +3130,7 @@ class RenderGraph {
                         programs = materials,
                         textureId = matTexId,
                         clips = effect.behaviorRunner.clips,
-                        activeTier = effect.activeTier,
+                        activeTier = frameTierId(),
                         frontFacing = faceState.isFrontCamera,
                         normalMapTexId = normalMapTexId,
                         metallicRoughnessMapTexId = mrMapTexId,

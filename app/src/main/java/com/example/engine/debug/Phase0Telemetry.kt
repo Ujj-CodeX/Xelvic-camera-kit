@@ -133,6 +133,33 @@ class Phase0Telemetry(
     var epochPackage: String? = null
         private set
 
+    // XACA X5.1: plan identity travels on the existing telemetry epoch/report; no second stack.
+    @Volatile
+    var executionPlanId: String? = null
+        private set
+    @Volatile
+    var executionPlanContractHash: String? = null
+        private set
+    @Volatile
+    var executionPlanVariantId: String? = null
+        private set
+    @Volatile
+    var executionPlanActivationGeneration: Long = 0L
+        private set
+
+    /** Publish the active immutable plan identity for the current telemetry epoch/report. */
+    fun setExecutionPlanIdentity(
+        planId: String?,
+        contractHash: String?,
+        variantId: String?,
+        activationGeneration: Long
+    ) {
+        executionPlanId = planId
+        executionPlanContractHash = contractHash
+        executionPlanVariantId = variantId
+        executionPlanActivationGeneration = activationGeneration
+    }
+
     /** Measured CPU frame-processing time (FPT) for the most recent frame, in ms. */
     var lastCpuFrameMs: Float = Float.NaN
         private set
@@ -419,6 +446,12 @@ class Phase0Telemetry(
             "Phase 0 telemetry (monotonic FrameClock domain) epoch=$epochId " +
                 "lens=${epochPackage ?: "none"} windowMs=$statsWindowMs"
         )
+        appendLine(
+            "  executionPlan planId=${executionPlanId ?: "none"} " +
+                "contractHash=${executionPlanContractHash ?: "none"} " +
+                "variant=${executionPlanVariantId ?: "none"} " +
+                "activationGeneration=$executionPlanActivationGeneration"
+        )
         for ((name, state) in availabilityReport()) {
             appendLine("  availability $name = ${state.name}")
         }
@@ -503,6 +536,10 @@ class Phase0Telemetry(
         resetSession()
         epochId++
         epochPackage = packageId
+        executionPlanId = null
+        executionPlanContractHash = null
+        executionPlanVariantId = null
+        executionPlanActivationGeneration = 0L
     }
 
     @Synchronized

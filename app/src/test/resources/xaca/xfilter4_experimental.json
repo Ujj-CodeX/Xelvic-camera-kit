@@ -1,0 +1,71 @@
+{
+  "schema": "xfilter/4",
+  "id": "xaca_fixture_experimental",
+  "name": "XACA Fixture Experimental",
+  "version": "1.0.0",
+  "description": "Synthetic xfilter/4 fixture: universal experimental variant.",
+  "assets": [
+    {
+      "id": "tex_main",
+      "type": "image",
+      "path": "assets/tex.png"
+    }
+  ],
+  "params": {
+    "strength": {
+      "type": "float",
+      "default": 0.5
+    }
+  },
+  "nodes": [],
+  "visualContract": {
+    "requiredEffects": [
+      {
+        "id": "main_overlay",
+        "nodes": [],
+        "passes": [],
+        "materials": [],
+        "assets": ["tex_main"],
+        "parameters": ["strength"]
+      }
+    ],
+    "preserve": {
+      "conditionalVisibility": true,
+      "animations": true,
+      "triggers": true,
+      "faceLifecycle": true,
+      "userParameters": true,
+      "multiFace": true
+    }
+  },
+  "capabilityRequirements": [
+    {
+      "key": "gpu.requiredGlEsVersion",
+      "type": "string",
+      "op": "==",
+      "value": "3.0"
+    }
+  ],
+  "variants": [
+    {
+      "id": "universal",
+      "status": "experimental",
+      "assets": ["tex_main"],
+      "execution": {
+        "main_overlay": "universal_unlit"
+      },
+      "capabilityRequirements": [
+        {
+          "key": "compute.entryDeviceClass",
+          "type": "boolean",
+          "op": "==",
+          "value": false
+        }
+      ]
+    }
+  ],
+  "budgets": {
+    "maxPackageBytes": 65536,
+    "maxNodes": 8
+  }
+}

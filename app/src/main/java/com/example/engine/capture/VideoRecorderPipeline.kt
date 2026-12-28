@@ -18,7 +18,9 @@ import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.util.Log
 import android.view.Surface
+import com.example.engine.capability.RuntimeExecutionSnapshot
 import com.example.engine.debug.FrameTraceSections
+import com.example.engine.runtime.RuntimeControlState
 import com.example.engine.debug.FrameTracing
 import java.io.File
 import java.nio.ByteBuffer
@@ -123,8 +125,31 @@ class VideoRecorderPipeline {
         val errorMessage: String? = null,
         val audioRecorded: Boolean = false,
         val recordedAudioSampleCount: Int = 0,
-        val blittedGlFrameCount: Int = 0
+        val blittedGlFrameCount: Int = 0,
+        /** X5.1: execution-plan snapshot pinned when recording started (null for legacy). */
+        val pinnedPlanId: String? = null,
+        val pinnedContractHash: String? = null,
+        val pinnedVariantId: String? = null,
+        val pinnedActivationGeneration: Long = 0L
     )
+
+    @Volatile
+    var pinnedExecutionSnapshot: RuntimeExecutionSnapshot? = null
+        private set
+
+    /** X5.1: pin the active immutable plan snapshot at recording start. */
+    fun pinExecutionSnapshot(snapshot: RuntimeExecutionSnapshot?) {
+        pinnedExecutionSnapshot = snapshot
+    }
+
+    /** X5.4: certified runtime-control state pinned at recording start (same plan snapshot). */
+    @Volatile
+    var pinnedRuntimeControlState: RuntimeControlState? = null
+        private set
+
+    fun pinRuntimeControlState(state: RuntimeControlState?) {
+        pinnedRuntimeControlState = state
+    }
 
     @Volatile
     var state: State = State.IDLE
@@ -998,7 +1023,11 @@ class VideoRecorderPipeline {
                 errorMessage = lastError ?: "Recorder was not in RECORDING state",
                 audioRecorded = recordedAudioSamples.get() > 0L,
                 recordedAudioSampleCount = recordedAudioSampleCount,
-                blittedGlFrameCount = blittedGlFrameCount
+                blittedGlFrameCount = blittedGlFrameCount,
+                pinnedPlanId = pinnedExecutionSnapshot?.planId,
+                pinnedContractHash = pinnedExecutionSnapshot?.contractHash,
+                pinnedVariantId = pinnedExecutionSnapshot?.variantId,
+                pinnedActivationGeneration = pinnedExecutionSnapshot?.activationGeneration ?: 0L
             )
         }
 
@@ -1061,7 +1090,11 @@ class VideoRecorderPipeline {
             errorMessage = lastError,
             audioRecorded = hadAudio && lastError == null,
             recordedAudioSampleCount = recordedAudioSampleCount,
-            blittedGlFrameCount = blittedGlFrameCount
+            blittedGlFrameCount = blittedGlFrameCount,
+            pinnedPlanId = pinnedExecutionSnapshot?.planId,
+            pinnedContractHash = pinnedExecutionSnapshot?.contractHash,
+            pinnedVariantId = pinnedExecutionSnapshot?.variantId,
+            pinnedActivationGeneration = pinnedExecutionSnapshot?.activationGeneration ?: 0L
         )
         lastResult = result
         Log.i(

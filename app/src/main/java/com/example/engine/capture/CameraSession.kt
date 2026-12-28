@@ -263,7 +263,8 @@ class CameraSession @JvmOverloads constructor(
                 ageAtRenderMs = latencyProbe.lastAgeAtRenderMs,
                 conversionMs = primarySnapshot.conversionMs,
                 inferenceMs = primarySnapshot.inferenceMs,
-                nowMs = nowNs / 1_000_000L
+                nowMs = nowNs / 1_000_000L,
+                cameraArrivalRateHz = measuredCameraArrivalRateHz
             )
 
             if (snapshots.size == 1) {

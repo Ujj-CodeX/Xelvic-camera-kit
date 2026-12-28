@@ -37,7 +37,84 @@ object TierPolicy {
          * [resolveDeviceGatedPostScale]; part of the immutable QualityPlan config (D4).
          */
         val deviceGatedPassScales: Map<String, Float> = emptyMap()
+    ) {
+        /** Visibility under this resolved snapshot (overrides legacy TierOverride lookup). */
+        fun isNodeVisible(index: Int, baseVisible: Boolean): Boolean = when {
+            hideNodes.contains(index) -> false
+            showNodes.contains(index) -> true
+            else -> baseVisible
+        }
+
+        fun isBehaviorEnabled(behaviorId: String): Boolean =
+            behaviorId !in disabledBehaviors
+
+        fun postParamOverride(nodeId: String, key: String): Float? =
+            paramOverrides["post:$nodeId.$key"]
+                ?: paramOverrides["pass:$nodeId.$key"]
+                ?: paramOverrides["$nodeId.$key"]
+
+        fun materialOpacityOverride(materialId: String): Float? =
+            paramOverrides["mat:$materialId.opacity"] ?: paramOverrides["$materialId.opacity"]
+    }
+
+    /**
+     * XACA X5.3: immutable visual snapshot for an activation-pinned ExecutionPlan. Authored
+     * appearance is preserved: no legacy tier overrides, no runtime parameter/visibility changes,
+     * no AA/OIT/post-scale demotion. Safety suppression is handled separately by the safety path.
+     */
+    fun xacaPinnedConfig(): EffectiveTierConfig = EffectiveTierConfig(
+        tierId = "A",
+        showNodes = emptySet(),
+        hideNodes = emptySet(),
+        disabledBehaviors = emptySet(),
+        textureMaxSize = PerformanceGovernor.TEXTURE_MAX_HIGH,
+        disabledPasses = emptySet(),
+        passScaleOverrides = emptyMap(),
+        paramOverrides = emptyMap(),
+        disableMsaa = false,
+        disableTaa = false,
+        disableOit = false,
+        deviceGatedPassScales = emptyMap()
     )
+
+    /**
+     * Legacy adapter boundary: the only place that reads/writes `CompiledEffect.activeTier` and
+     * `tierOverrides` directly. XACA/plan-backed execution uses the pinned EffectiveTierConfig.
+     */
+    fun legacyVisualOverride(effect: CompiledEffect): TierOverride? =
+        effect.tierOverrides[effect.activeTier]
+
+    fun legacyTierId(effect: CompiledEffect): String = effect.activeTier
+
+    fun setLegacyActiveTier(effect: CompiledEffect, tierId: String): Boolean {
+        val changed = effect.activeTier != tierId
+        effect.activeTier = tierId
+        return changed
+    }
+
+    fun legacyResolvedConfig(
+        effect: CompiledEffect,
+        governorMaxTextureSize: Int = 1024
+    ): EffectiveTierConfig = resolveEffectiveTier(
+        effect,
+        tierFromActiveTier(effect.activeTier),
+        governorMaxTextureSize
+    )
+
+    fun legacyAppliedConfig(
+        effect: CompiledEffect,
+        governorMaxTextureSize: Int = 1024
+    ): EffectiveTierConfig = applyEffectiveTier(
+        effect,
+        tierFromActiveTier(effect.activeTier),
+        governorMaxTextureSize
+    )
+
+    fun isNodeVisibleInTier(
+        nodeIndex: Int,
+        baseVisible: Boolean,
+        config: EffectiveTierConfig?
+    ): Boolean = config?.isNodeVisible(nodeIndex, baseVisible) ?: baseVisible
 
     private val TIER_ORDER = listOf(
         PerformanceGovernor.Tier.A,
@@ -102,8 +179,7 @@ object TierPolicy {
         governorMaxTextureSize: Int = 1024
     ): EffectiveTierConfig {
         val plan = resolveEffectiveTier(effect, requestedTier, governorMaxTextureSize)
-        val tierChanged = plan.tierId != effect.activeTier
-        effect.activeTier = plan.tierId
+        val tierChanged = setLegacyActiveTier(effect, plan.tierId)
         // D5: a tier change is an epoch boundary — re-anchor springs for the next frame.
         if (tierChanged) {
             effect.behaviorRunner.requestSpringRebase()

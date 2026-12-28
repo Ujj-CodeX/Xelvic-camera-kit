@@ -1,6 +1,7 @@
 package com.example.engine.scene
 
 import android.opengl.Matrix
+import com.example.engine.governor.TierPolicy
 import com.example.engine.render.SpriteRenderer
 import com.example.engine.signal.FaceLifecycle
 import com.example.engine.signal.FaceState
@@ -98,7 +99,9 @@ class SceneEvaluator(
     fun evaluate(
         effect: CompiledEffect,
         faceState: FaceState,
-        slots: PropertySlots
+        slots: PropertySlots,
+        /** X5.3: immutable visual snapshot for this evaluation; null falls back to legacy adapter. */
+        tierConfig: TierPolicy.EffectiveTierConfig? = null
     ) {
         val nowNs = faceState.timestampNs
 
@@ -155,14 +158,18 @@ class SceneEvaluator(
         headRotationMat[8] = pose[8]; headRotationMat[9] = pose[9]; headRotationMat[10] = pose[10]; headRotationMat[11] = 0f
         headRotationMat[12] = 0f; headRotationMat[13] = 0f; headRotationMat[14] = 0f; headRotationMat[15] = 1f
 
-        val tierOverride = effect.tierOverrides[effect.activeTier]
+        val legacyOverride = if (tierConfig == null) TierPolicy.legacyVisualOverride(effect) else null
         val anchorResolver = anchorResolverOverride ?: effect.anchorResolver
 
         for (i in 0 until count) {
             val node = nodes[i]
 
-            // Check visibility including active tier show/hide overrides
-            val baseVisInTier = com.example.engine.governor.TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierOverride)
+            // Check visibility including resolved visual snapshot overrides
+            val baseVisInTier = if (tierConfig != null) {
+                TierPolicy.isNodeVisibleInTier(i, node.baseVisible, tierConfig)
+            } else {
+                TierPolicy.isNodeVisibleInTier(i, node.baseVisible, legacyOverride)
+            }
             val slotVis = slots.visible[i]
             val isVis = baseVisInTier && (slotVis > 0.5f) && (slots.opacity[i] > 0.001f)
             isNodeVisible[i] = isVis

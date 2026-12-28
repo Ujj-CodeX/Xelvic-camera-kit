@@ -65,6 +65,7 @@ object PackageBudgets {
     const val DEFAULT_MAX_PACKAGE_BYTES: Long = 8L * 1024 * 1024
 
     private const val SCHEMA_XFILTER3 = "xfilter/3"
+    private const val SCHEMA_XFILTER4 = "xfilter/4"
 
     /**
      * Outcome of checking a manifest's `budgets` declaration.
@@ -168,10 +169,10 @@ object PackageBudgets {
         val core = read(manifestJson)
 
         val firstUnknown = core.unknownKeys.firstOrNull()
-        if (firstUnknown != null && schema == SCHEMA_XFILTER3) {
+        if (firstUnknown != null && (schema == SCHEMA_XFILTER3 || schema == SCHEMA_XFILTER4)) {
             return Resolution(
                 CompiledBudgets.DEFAULT,
-                "${CODE_PREFIX}unknownKey: unknown budgets key '$firstUnknown' in xfilter/3 manifest (fails closed)"
+                "${CODE_PREFIX}unknownKey: unknown budgets key '$firstUnknown' in $schema manifest (fails closed)"
             )
         }
         core.defects.firstOrNull()?.let { return Resolution(CompiledBudgets.DEFAULT, it) }
