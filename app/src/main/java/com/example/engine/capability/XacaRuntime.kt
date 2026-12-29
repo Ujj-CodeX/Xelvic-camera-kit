@@ -1,14 +1,54 @@
 package com.example.engine.capability
 
+import android.util.Log
+import com.example.BuildConfig
 import com.example.engine.scene.CompiledEffect
 
 /**
- * XACA X5.1 runtime integration flag. OFF by default: legacy xfilter/3 and the existing governor
- * tier path remain the default experience until a release explicitly enables plan activation.
+ * XACA runtime integration flag.
+ *
+ * Temporary debug verification default: debug builds enable plan activation by default; release
+ * builds remain OFF and the setter clamps to false outside debug, so production can never enter the
+ * plan path implicitly. xfilter/3 packages still take the legacy path even when enabled, because
+ * they have no xfilter/4 visual contract.
  */
 object XacaFeatureFlags {
+    /** Compile-time build-type default (debug = enabled, release = disabled). */
+    val debugBuildDefaultEnabled: Boolean
+        get() = BuildConfig.DEBUG
+
     @Volatile
-    var executionPlanActivationEnabled: Boolean = false
+    var executionPlanActivationEnabled: Boolean = BuildConfig.DEBUG
+        set(value) {
+            field = value && BuildConfig.DEBUG
+        }
+}
+
+/**
+ * Temporary X5 activation-verification diagnostics. Every decision line records: XACA enabled,
+ * package id/schema, actual runtime path, planId, variantId and fallback reason (or `-`).
+ */
+object XacaRuntimeDiagnostics {
+    const val TAG = "XacaActivation"
+
+    fun log(
+        site: String,
+        packageId: String?,
+        packageSchema: String?,
+        runtimePath: String,
+        planId: String? = null,
+        variantId: String? = null,
+        fallbackReason: String? = null,
+        enabled: Boolean = XacaFeatureFlags.executionPlanActivationEnabled
+    ) {
+        Log.i(
+            TAG,
+            "XACA xacaEnabled=$enabled packageId=${packageId ?: "-"} " +
+                "packageSchema=${packageSchema ?: "-"} runtimePath=$runtimePath " +
+                "planId=${planId ?: "-"} variantId=${variantId ?: "-"} " +
+                "fallbackReason=${fallbackReason ?: "-"} site=$site"
+        )
+    }
 }
 
 /**

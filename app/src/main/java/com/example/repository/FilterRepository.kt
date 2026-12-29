@@ -9,6 +9,7 @@ import com.example.engine.capability.ExecutionPlanResolverOptions
 import com.example.engine.capability.PlanResolution
 import com.example.engine.capability.RuntimeExecutionSnapshot
 import com.example.engine.capability.XacaFeatureFlags
+import com.example.engine.capability.XacaRuntimeDiagnostics
 import com.example.engine.contract.CertificationEvidenceRegistry
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.PackageBudgets
@@ -86,7 +87,10 @@ class FilterRepository(private val context: Context) {
     private data class PendingPlanSelection(
         val filterId: String,
         val activationGeneration: Long,
-        val textureCache: TextureCache?
+        val textureCache: TextureCache?,
+        val planId: String? = null,
+        val variantId: String? = null,
+        val packageSchema: String? = null
     )
     private val pendingLock = Any()
     private var pendingPlanSelection: PendingPlanSelection? = null
@@ -273,10 +277,19 @@ class FilterRepository(private val context: Context) {
                 Compiler.compile(json, dir, certificationEvidence = certificationEvidence)
             }.getOrNull()?.also { compiledCache[filterId] = it }
         }
-        val usePlanPath = XacaFeatureFlags.executionPlanActivationEnabled &&
-            effectForPlan?.visualContract != null
+        val xacaEnabled = XacaFeatureFlags.executionPlanActivationEnabled
+        val usePlanPath = xacaEnabled && effectForPlan?.visualContract != null
 
         if (!usePlanPath) {
+            val targetSchema = effectForPlan?.schemaVersion
+                ?: installed?.packageDir?.let { readPackageSchema(it) }
+            val fallbackReason = when {
+                !xacaEnabled -> "flag_disabled"
+                effectForPlan == null && installed?.packageDir == null -> "package_not_installed"
+                effectForPlan == null -> "compiled_effect_unavailable"
+                effectForPlan.visualContract == null -> "no_xfilter4_visual_contract"
+                else -> "plan_path_unavailable"
+            }
             cancelPendingPlanSelection("Superseded by legacy selection '$filterId'")
             if (cached != null) {
                 preloader.putPreloaded(filterId, cached)
@@ -300,6 +313,14 @@ class FilterRepository(private val context: Context) {
                     )
                     _lastSwitchError.value = null
                     Log.i(TAG, "Switched active filter to: $filterId")
+                    XacaRuntimeDiagnostics.log(
+                        site = "FilterRepository.selectFilter",
+                        packageId = switchRes.activeEffect.packageId,
+                        packageSchema = switchRes.activeEffect.schemaVersion,
+                        runtimePath = "legacy",
+                        fallbackReason = fallbackReason,
+                        enabled = xacaEnabled
+                    )
 
                     // Preload neighbors in the carousel in background
                     val selectedIdx = list.indexOfFirst { it.id == filterId }
@@ -317,8 +338,23 @@ class FilterRepository(private val context: Context) {
                     _activeEffect.value = switchRes.preservedEffect
                     _lastSwitchError.value = switchRes.failureReason
                     Log.w(TAG, "Filter switch to '$filterId' failed (${switchRes.failureReason}); preserved active filter")
+                    XacaRuntimeDiagnostics.log(
+                        site = "FilterRepository.selectFilter",
+                        packageId = filterId,
+                        packageSchema = targetSchema,
+                        runtimePath = "legacy_rollback",
+                        fallbackReason = switchRes.failureReason,
+                        enabled = xacaEnabled
+                    )
                 }
-                is PackagePreloader.SwitchResult.Preparing -> Unit
+                is PackagePreloader.SwitchResult.Preparing -> XacaRuntimeDiagnostics.log(
+                    site = "FilterRepository.selectFilter",
+                    packageId = filterId,
+                    packageSchema = targetSchema,
+                    runtimePath = "legacy_unexpected_preparing",
+                    fallbackReason = fallbackReason,
+                    enabled = xacaEnabled
+                )
             }
             return switchRes
         }
@@ -328,7 +364,12 @@ class FilterRepository(private val context: Context) {
         val dir = installed?.packageDir
         val effect = effectForPlan
         if (dir == null || effect == null) {
-            return rollbackPlanSelection(filterId, "Package directory or compiled effect unavailable for '$filterId'")
+            return rollbackPlanSelection(
+                filterId = filterId,
+                reason = "Package directory or compiled effect unavailable for '$filterId'",
+                packageSchema = effect?.schemaVersion,
+                runtimePath = "xaca_plan_unavailable"
+            )
         }
         val packageVersion = readPackageVersion(dir)
         val resolution = ExecutionPlanResolver.resolve(
@@ -340,13 +381,28 @@ class FilterRepository(private val context: Context) {
             options = planResolverOptions
         )
         if (resolution !is PlanResolution.Selected) {
-            val reason = (resolution as? PlanResolution.Unsupported)?.explanation
+            val unsupported = resolution as? PlanResolution.Unsupported
+            val reason = unsupported?.explanation
                 ?: "No compatible execution plan for '$filterId'"
-            return rollbackPlanSelection(filterId, reason)
+            val diagnosticReason = unsupported?.let { "${it.reason}: ${it.explanation}" } ?: reason
+            return rollbackPlanSelection(
+                filterId = filterId,
+                reason = reason,
+                packageSchema = effect.schemaVersion,
+                runtimePath = "xaca_plan_unsupported",
+                diagnosticFallbackReason = diagnosticReason
+            )
         }
         val cache = textureCacheProvider()
         if (cache == null) {
-            return rollbackPlanSelection(filterId, "GPU resources not ready: TextureCache unavailable for '$filterId'")
+            return rollbackPlanSelection(
+                filterId = filterId,
+                reason = "GPU resources not ready: TextureCache unavailable for '$filterId'",
+                planId = resolution.plan.planId,
+                variantId = resolution.plan.variantId,
+                packageSchema = effect.schemaVersion,
+                runtimePath = "xaca_plan_gpu_not_ready"
+            )
         }
         val prepared = preloader.preparePlanActivation(
             packageId = filterId,
@@ -357,18 +413,37 @@ class FilterRepository(private val context: Context) {
         )
         if (prepared !is PlanPreparationResult.Prepared) {
             val reason = (prepared as? PlanPreparationResult.Failed)?.reason ?: "Plan preparation failed for '$filterId'"
-            return rollbackPlanSelection(filterId, reason)
+            return rollbackPlanSelection(
+                filterId = filterId,
+                reason = reason,
+                planId = resolution.plan.planId,
+                variantId = resolution.plan.variantId,
+                packageSchema = effect.schemaVersion,
+                runtimePath = "xaca_plan_prepare_failed"
+            )
         }
         synchronized(pendingLock) {
             pendingPlanSelection = PendingPlanSelection(
                 filterId = filterId,
                 activationGeneration = prepared.ticket.activationGeneration,
-                textureCache = cache
+                textureCache = cache,
+                planId = resolution.plan.planId,
+                variantId = resolution.plan.variantId,
+                packageSchema = effect.schemaVersion
             )
             _pendingPlanFilterId.value = filterId
         }
         _lastSwitchError.value = null
         Log.i(TAG, "Preparing XACA plan activation for '$filterId' generation=${prepared.ticket.activationGeneration}")
+        XacaRuntimeDiagnostics.log(
+            site = "FilterRepository.selectFilter",
+            packageId = filterId,
+            packageSchema = effect.schemaVersion,
+            runtimePath = "xaca_plan_preparing",
+            planId = resolution.plan.planId,
+            variantId = resolution.plan.variantId,
+            enabled = xacaEnabled
+        )
         return PackagePreloader.SwitchResult.Preparing(
             activationGeneration = prepared.ticket.activationGeneration,
             packageId = filterId
@@ -413,6 +488,14 @@ class FilterRepository(private val context: Context) {
                 )
                 _lastSwitchError.value = null
                 Log.i(TAG, "Activated XACA plan '${pending.filterId}' generation=${result.activationGeneration} plan=${result.plan.planId}")
+                XacaRuntimeDiagnostics.log(
+                    site = "FilterRepository.onPreloadFrameStepped",
+                    packageId = pending.filterId,
+                    packageSchema = result.activeEffect.schemaVersion,
+                    runtimePath = "xaca_plan_active",
+                    planId = result.plan.planId,
+                    variantId = result.plan.variantId
+                )
             }
             is PlanActivationResult.RolledBack -> {
                 synchronized(pendingLock) {
@@ -421,6 +504,15 @@ class FilterRepository(private val context: Context) {
                 }
                 _lastSwitchError.value = result.failureReason
                 Log.w(TAG, "XACA plan activation for '${pending.filterId}' rolled back: ${result.failureReason}")
+                XacaRuntimeDiagnostics.log(
+                    site = "FilterRepository.onPreloadFrameStepped",
+                    packageId = pending.filterId,
+                    packageSchema = pending.packageSchema,
+                    runtimePath = "xaca_plan_rolled_back",
+                    planId = pending.planId,
+                    variantId = pending.variantId,
+                    fallbackReason = result.failureReason
+                )
             }
         }
     }
@@ -441,9 +533,26 @@ class FilterRepository(private val context: Context) {
         }
     }
 
-    private fun rollbackPlanSelection(filterId: String, reason: String): PackagePreloader.SwitchResult.RolledBack {
+    private fun rollbackPlanSelection(
+        filterId: String,
+        reason: String,
+        planId: String? = null,
+        variantId: String? = null,
+        packageSchema: String? = null,
+        runtimePath: String = "xaca_plan_rolled_back",
+        diagnosticFallbackReason: String = reason
+    ): PackagePreloader.SwitchResult.RolledBack {
         _lastSwitchError.value = reason
         Log.w(TAG, "Filter switch to '$filterId' failed before activation ($reason); preserved active snapshot")
+        XacaRuntimeDiagnostics.log(
+            site = "FilterRepository.selectFilter",
+            packageId = filterId,
+            packageSchema = packageSchema,
+            runtimePath = runtimePath,
+            planId = planId,
+            variantId = variantId,
+            fallbackReason = diagnosticFallbackReason
+        )
         return PackagePreloader.SwitchResult.RolledBack(
             preservedEffect = _activeSnapshot.value.effect ?: _activeEffect.value,
             failedPackageId = filterId,
@@ -467,6 +576,10 @@ class FilterRepository(private val context: Context) {
     private fun readPackageVersion(dir: File): String = runCatching {
         JSONObject(File(dir, "manifest.json").readText()).optString("version", "0.0.0")
     }.getOrDefault("0.0.0")
+
+    private fun readPackageSchema(dir: File): String? = runCatching {
+        JSONObject(File(dir, "manifest.json").readText()).optString("schema", "").takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     /**
      * X5.1 test-only registration helper: adds a pre-existing package directory (for example the

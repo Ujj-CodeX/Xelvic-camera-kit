@@ -44,6 +44,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.rememberAsyncImagePainter
 import com.example.camera.CameraController
 import com.example.engine.capability.RuntimeExecutionSnapshot
+import com.example.engine.capability.XacaFeatureFlags
+import com.example.engine.capability.XacaRuntimeDiagnostics
 import com.example.engine.debug.DebugOverlay
 import com.example.engine.render.XelvicGlSurfaceView
 import com.example.engine.pkg.PackagePreloader
@@ -530,6 +532,15 @@ fun CameraScreen(
         if (snapshot.effect != null || snapshot.executionPlan != null) {
             glSurfaceView?.applyRuntimeSnapshot(snapshot)
         } else if (effective != null) {
+            val xacaEnabled = XacaFeatureFlags.executionPlanActivationEnabled
+            XacaRuntimeDiagnostics.log(
+                site = "CameraScreen.applyActiveSnapshot",
+                packageId = effective.packageId,
+                packageSchema = effective.schemaVersion,
+                runtimePath = "legacy_preview_synthesized",
+                fallbackReason = if (!xacaEnabled) "flag_disabled" else "active_snapshot_missing_plan",
+                enabled = xacaEnabled
+            )
             glSurfaceView?.applyRuntimeSnapshot(
                 RuntimeExecutionSnapshot(
                     filterId = snapshot.filterId,

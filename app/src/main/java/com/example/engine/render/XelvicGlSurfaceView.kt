@@ -17,6 +17,7 @@ import com.example.engine.capability.ExecutionPlan
 import com.example.engine.capability.RuntimeExecutionSnapshot
 import com.example.engine.capability.TransientWorkloadEvidence
 import com.example.engine.capability.XacaFeatureFlags
+import com.example.engine.capability.XacaRuntimeDiagnostics
 import com.example.engine.capture.CameraInputSurface
 import com.example.engine.capture.CameraSession
 import com.example.engine.capture.FrameClock
@@ -177,6 +178,47 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                 snapshot?.activationGeneration ?: 0L
             )
         }
+        logXacaRuntimePath(snapshot)
+    }
+
+    private var lastXacaDiagnosticKey: String? = null
+
+    /** X5.4 debug verification: record the actual preview path taken for the applied snapshot. */
+    private fun logXacaRuntimePath(snapshot: RuntimeExecutionSnapshot?) {
+        val enabled = XacaFeatureFlags.executionPlanActivationEnabled
+        val effect = snapshot?.effect
+        val plan = snapshot?.executionPlan
+        val runtimePath: String
+        val fallbackReason: String?
+        when {
+            plan != null -> {
+                runtimePath = "xaca_plan_preview"
+                fallbackReason = if (enabled) null else "flag_disabled_plan_snapshot_present"
+            }
+            effect != null -> {
+                runtimePath = "legacy_preview"
+                fallbackReason = if (!enabled) "flag_disabled" else "no_execution_plan"
+            }
+            else -> {
+                runtimePath = "empty"
+                fallbackReason = if (!enabled) "flag_disabled" else "no_active_effect"
+            }
+        }
+        val key = "$enabled|${effect?.packageId}|${effect?.schemaVersion}|" +
+            "${plan?.planId}|${plan?.variantId}|${snapshot?.activationGeneration}|" +
+            "$runtimePath|$fallbackReason"
+        if (key == lastXacaDiagnosticKey) return
+        lastXacaDiagnosticKey = key
+        XacaRuntimeDiagnostics.log(
+            site = "XelvicGlSurfaceView.applyRuntimeSnapshot",
+            packageId = effect?.packageId,
+            packageSchema = effect?.schemaVersion,
+            runtimePath = runtimePath,
+            planId = plan?.planId,
+            variantId = plan?.variantId,
+            fallbackReason = fallbackReason,
+            enabled = enabled
+        )
     }
 
     private fun syncXacaPinnedPlanMode() {
