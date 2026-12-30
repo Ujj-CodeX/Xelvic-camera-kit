@@ -197,7 +197,7 @@ class DebugAdditionsUnitTest {
         overlay.refreshCachedHudStringsIfNeeded(
             faceState = FaceState(timestampNs = fakeClockNs, lifecycle = FaceLifecycle.State.TRACKING, isVisible = true),
             fps = 60f,
-            tier = "A"
+            planLabel = "Normal"
         )
 
         assertEquals(2.5f / 3f, probe.rollingIdleGapPendingMs, 0.1f)
@@ -405,7 +405,7 @@ class DebugAdditionsUnitTest {
         // 4. Verify separate rolling inference times for BLEND:ON (18.0ms) and BLEND:OFF (11.0ms) and HUD stale label
         probe.recordRenderFrame(renderTimestampNs = fakeClockNs, faceState = stateOff)
         fakeClockNs += LatencyProbe.DEFAULT_HUD_REFRESH_INTERVAL_NS
-        overlay.refreshCachedHudStringsIfNeeded(stateOff, fps = 60f, tier = "A")
+        overlay.refreshCachedHudStringsIfNeeded(stateOff, fps = 60f, planLabel = "Normal")
         assertEquals(18.0f, probe.rollingInferenceBlendOnMs, 0.1f)
         assertEquals(11.0f, probe.rollingInferenceBlendOffMs, 0.1f)
         assertTrue(
@@ -459,7 +459,7 @@ class DebugAdditionsUnitTest {
         overlay.refreshCachedHudStringsIfNeeded(
             faceState = FaceState(timestampNs = fakeClockNs, lifecycle = FaceLifecycle.State.TRACKING, isVisible = true),
             fps = 60f,
-            tier = "A"
+            planLabel = "Normal"
         )
 
         assertTrue(

@@ -2,7 +2,7 @@ package com.example
 
 import android.opengl.GLES30
 import android.opengl.Matrix
-import com.example.engine.governor.TierPolicy
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.pkg.Compiler as EffectCompiler
 import com.example.engine.pkg.PackageValidator
 import com.example.engine.render.GlDepthFormat
@@ -392,31 +392,26 @@ class Category8R0ContractLockUnitTest {
         )
         val graph = PassGraph(listOf(pass), isCustomManifestGraph = true)
 
-        val tierC = TierPolicy.EffectiveTierConfig(
-            tierId = "C",
-            showNodes = emptySet(),
-            hideNodes = emptySet(),
-            disabledBehaviors = emptySet(),
+        val scaledConfig = RuntimeVisualConfig(
+            planId = "r0_plan",
+            variantId = "universal",
             textureMaxSize = 512,
-            disabledPasses = setOf("beauty_pass"),
-            passScaleOverrides = mapOf("beauty_pass" to 0.25f),
-            paramOverrides = mapOf("pass:beauty_pass.x" to 2f)
+            passScaleOverrides = mapOf("beauty_pass" to 0.25f)
         )
 
-        assertFalse(
-            "A tier-disabled pass must not execute",
-            graph.isPassEnabledInTier(pass, tierC)
+        assertTrue(
+            "Certified postScale visualConfig never disables required passes",
+            graph.isPassEnabled(pass)
         )
         assertFalse(
-            "enabledByDefault=false must disable a pass regardless of tier",
-            graph.isPassEnabledInTier(pass.copy(enabledByDefault = false), null)
+            "enabledByDefault=false must disable a pass",
+            graph.isPassEnabled(pass.copy(enabledByDefault = false))
         )
-        assertTrue("A pass enabled by default runs without a tier", graph.isPassEnabledInTier(pass, null))
 
         assertEquals(
-            "Tier scale override wins over the pass scale",
+            "Certified runtime visualConfig scale override wins over authored pass scale",
             0.25f,
-            graph.resolveEffectiveScale(pass, tierC),
+            graph.resolveEffectiveScale(pass, scaledConfig),
             1e-6f
         )
         assertEquals(
@@ -432,16 +427,16 @@ class Category8R0ContractLockUnitTest {
             1e-6f
         )
 
-        // Precedence: compiled params -> tier override -> dynamic PropertySlots binding.
+        // Precedence: compiled params -> dynamic PropertySlots binding.
         val slots = PropertySlots(nodeCount = 0).apply {
             setDynamicParam("pass:beauty_pass.x", 3f)
         }
-        val resolved = graph.resolvePassParams(pass, slots, tierC)
-        assertEquals("Dynamic slot wins over tier and compiled value", 3f, resolved["x"]!!, 1e-6f)
+        val resolved = graph.resolvePassParams(pass, slots)
+        assertEquals("Dynamic slot wins over compiled value", 3f, resolved["x"]!!, 1e-6f)
         assertEquals("Untouched compiled param is preserved", 2f, resolved["y"]!!, 1e-6f)
 
-        val tierOnly = graph.resolvePassParams(pass, null, tierC)
-        assertEquals("Tier wins over compiled value", 2f, tierOnly["x"]!!, 1e-6f)
+        val compiledOnly = graph.resolvePassParams(pass, null)
+        assertEquals("Authored compiled value is preserved when no dynamic slot writes it", 1f, compiledOnly["x"]!!, 1e-6f)
     }
 
     // ---------------------------------------------------------------------------------------------

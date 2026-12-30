@@ -1,13 +1,14 @@
 package com.example
 
 import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.PostRenderer
+import com.example.engine.render.RenderGraph
+import com.example.engine.runtime.RuntimeVisualConfig
+import com.example.engine.scene.CompiledEffect
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.signal.FaceState
-import com.example.engine.render.RenderGraph
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -20,35 +21,36 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * P4.1 — canonical post-node scale resolution and the actual reduced-resolution pass plan.
+ * P4.1 + XACA A01 — canonical post-node scale resolution and the actual reduced-resolution pass plan.
  * Headless: the plan records the selected target dimensions; GL binding parity is the device gate.
+ *
+ * A01: post scale comes exclusively from [RuntimeVisualConfig.passScaleOverrides] (derived from
+ * certified `ExecutionPlan.runtimeControls`). Legacy `TierPolicy` overrides no longer exist.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Category9Phase4PostScaleUnitTest {
 
     @Test
-    fun postScalePrecedenceSnapsAndHonoursTheNodePostAndEffectKeys() {
-        val config = TierPolicy.EffectiveTierConfig(
-            tierId = "B",
-            showNodes = emptySet(),
-            hideNodes = emptySet(),
-            disabledBehaviors = emptySet(),
+    fun postScalePrecedenceSnapsAndHonoursTheNodeAndEffectKeys() {
+        val config = RuntimeVisualConfig(
+            planId = "p41",
+            variantId = "universal",
             textureMaxSize = 512,
             passScaleOverrides = mapOf(
                 "skin_pass" to 0.5f,
-                "post:soft_pass" to 0.25f,
+                "soft_pass" to 0.25f,
                 "bilateral" to 0.25f
             )
         )
-        assertEquals(0.5f, TierPolicy.resolvePostScale("skin_pass", "bilateral", config))
-        assertEquals(0.25f, TierPolicy.resolvePostScale("other", "bilateral", config))
-        assertEquals(0.25f, TierPolicy.resolvePostScale("soft_pass", "softFocus", config))
-        assertEquals(1f, TierPolicy.resolvePostScale("none", "colorGrade", config))
-        assertEquals(0.25f, TierPolicy.snapPostScale(0.125f))
-        assertEquals(0.5f, TierPolicy.snapPostScale(0.4f))
-        assertEquals(1f, TierPolicy.snapPostScale(0.9f))
-        assertEquals(1f, TierPolicy.snapPostScale(Float.NaN))
+        assertEquals(0.5f, config.resolvePostScale("skin_pass", "bilateral"))
+        assertEquals(0.25f, config.resolvePostScale("other", "bilateral"))
+        assertEquals(0.25f, config.resolvePostScale("soft_pass", "softFocus"))
+        assertEquals(1f, config.resolvePostScale("none", "colorGrade"))
+        assertEquals(0.25f, RuntimeVisualConfig.snapPostScale(0.125f))
+        assertEquals(0.5f, RuntimeVisualConfig.snapPostScale(0.4f))
+        assertEquals(1f, RuntimeVisualConfig.snapPostScale(0.9f))
+        assertEquals(1f, RuntimeVisualConfig.snapPostScale(Float.NaN))
     }
 
     @Test
@@ -61,17 +63,21 @@ class Category9Phase4PostScaleUnitTest {
     }
 
     @Test
-    fun tierOverrideProducesARealHalfResPlanAndLeavesUnsupportedEffectsFullRes() {
+    fun visualConfigOverrideProducesARealHalfResPlanAndLeavesUnsupportedEffectsFullRes() {
         val effect = Compiler.compile(manifest(), File("."))
-        effect.activeTier = "B"
         // P4.6a: the coverage gate skips mask-driven beauty for an invisible face, so use a
         // visible tracking face to exercise the scale plan.
         val faceState = visibleFaceState()
         val evaluator = SceneEvaluator(maxNodes = 16)
         evaluator.evaluate(effect, faceState, effect.propertySlots)
 
+        val config = RuntimeVisualConfig(
+            planId = "p41_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf("skin_pass" to 0.5f, "grade_pass" to 0.25f)
+        )
         val graph = RenderGraph()
-        graph.render(effect, faceState, evaluator, 256, 256)
+        graph.render(effect, faceState, evaluator, 256, 256, visualConfig = config)
 
         val skin = graph.post.lastPostPassPlans.first { it.nodeId == "skin_pass" }
         assertEquals(0.5f, skin.appliedScale)
@@ -79,7 +85,7 @@ class Category9Phase4PostScaleUnitTest {
         assertEquals(128, skin.outputHeight)
         assertTrue(skin.usedScaledTarget)
 
-        // A tier key on a non-allow-listed effect is ignored: no accidental grading at half-res.
+        // A scale key on a non-allow-listed effect is ignored: no accidental grading at half-res.
         val grade = graph.post.lastPostPassPlans.first { it.nodeId == "grade_pass" }
         assertEquals(1.0f, grade.appliedScale)
         assertEquals(256, grade.outputWidth)
@@ -87,15 +93,35 @@ class Category9Phase4PostScaleUnitTest {
     }
 
     @Test
-    fun aTierOverrideDoesNotChangeTheQualityPlanShape() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
+    fun visualConfigOverridesRemainIsolatedFromAuthoredRenderingAndCarryNoLegacyTierState() {
         val effect = Compiler.compile(manifest(), File("."))
-        effect.activeTier = "B"
-        val plan = gov.publishQualityPlan(effect)
-        assertEquals("B", plan.config.tierId)
-        assertEquals(0.5f, plan.config.passScaleOverrides["skin_pass"])
-        // The plan still exposes only the existing config shape; no budget/scale side channel.
-        assertEquals(plan, gov.currentQualityPlan(effect))
+        val effectFields = CompiledEffect::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("A01: legacy activeTier must be retired", "activeTier" in effectFields)
+        assertFalse("A01: legacy tierOverrides must be retired", "tierOverrides" in effectFields)
+        assertFalse("A01: legacy minTier must be retired", "minTier" in effectFields)
+
+        val faceState = visibleFaceState()
+        val evaluator = SceneEvaluator(maxNodes = 16)
+        evaluator.evaluate(effect, faceState, effect.propertySlots)
+        val graph = RenderGraph()
+
+        // Authored rendering without a RuntimeVisualConfig executes every post pass full-res.
+        graph.render(effect, faceState, evaluator, 256, 256)
+        val authored = graph.post.lastPostPassPlans.first { it.nodeId == "skin_pass" }
+        assertEquals(1.0f, authored.appliedScale)
+        assertEquals(256, authored.outputWidth)
+        assertFalse(authored.usedScaledTarget)
+
+        // Governor never mutates visual configuration; the plan-derived config is the sole owner.
+        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
+        gov.reset(nowMs = 10_000L)
+        val config = RuntimeVisualConfig(
+            planId = "p41_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf("skin_pass" to 0.5f)
+        )
+        graph.render(effect, faceState, evaluator, 256, 256, governor = gov, visualConfig = config)
+        assertEquals(0.5f, graph.post.lastPostPassPlans.first { it.nodeId == "skin_pass" }.appliedScale)
     }
 
     private fun visibleFaceState(): FaceState {
@@ -146,12 +172,6 @@ class Category9Phase4PostScaleUnitTest {
                 put("renderOrder", 2)
             })
         })
-        val tierB = JSONObject()
-        tierB.put("passScaleOverrides", JSONObject().apply {
-            put("skin_pass", 0.5)
-            put("grade_pass", 0.25)
-        })
-        json.put("tiers", JSONObject().apply { put("B", tierB) })
         return json
     }
 }

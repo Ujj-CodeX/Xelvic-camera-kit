@@ -123,7 +123,12 @@ class X4PlanActivationSwitchingUnitTest {
         assertEquals(gen, activated.activationGeneration)
         assertFalse(activated.cameraRestarted)
         assertFalse(activated.trackerRestarted)
-        assertEquals("Authored asset table is preserved", 4, activated.activeEffect.assets.size)
+        assertEquals(
+            "A03: active bound effect restricts assets to the authoritative plan closure",
+            setOf("tex_main", "tex_normal"),
+            activated.activeEffect.assets.keys
+        )
+        assertEquals(plan.planId, activated.activeEffect.executionClosure?.planId)
         assertSame(activated.activeEffect, preloader.getPreloaded("x4_3_pkg_a"))
         val active = preloader.getActivePlanActivation()
         assertNotNull(active)
@@ -329,7 +334,7 @@ class X4PlanActivationSwitchingUnitTest {
     }
 
     @Test
-    fun legacyPreloadAndSwitchFilterBehaviourIsIsolatedFromPlanActivation() {
+    fun directPreloadSyncWithoutPlanRemainsIsolatedFromPlanActivation() {
         val dir = writePackageDir("x4_3_legacy", legacyManifest("x4_3_legacy"), mapOf(
             "assets/tex.png" to realPng,
             "assets/unused.png" to realPng
@@ -347,16 +352,9 @@ class X4PlanActivationSwitchingUnitTest {
 
         val preload = preloader.preloadSync("x4_3_legacy", dir, cache, 512)
         assertTrue(preload is PackagePreloader.PreloadResult.Success)
-        assertEquals("Legacy preload still stages every declared asset", 2, preloader.getPendingGpuUploadCount())
+        assertEquals("Direct preloadSync without an ExecutionPlan stages every declared asset", 2, preloader.getPendingGpuUploadCount())
+        assertEquals("x4_3_legacy", (preload as PackagePreloader.PreloadResult.Success).effect.packageId)
         assertEquals(0L, preloader.getLatestActivationGeneration())
-        assertNull(preloader.getActivePlanActivation())
-
-        // Legacy switchFilter remains synchronous and does not require GPU uploads to have drained.
-        val switchResult = preloader.switchFilter("x4_3_legacy", dir, currentActive = null, textureCache = cache, tierMaxTextureSize = 512)
-        assertTrue("Legacy switch must stay Activated: $switchResult", switchResult is PackagePreloader.SwitchResult.Activated)
-        assertEquals("x4_3_legacy", (switchResult as PackagePreloader.SwitchResult.Activated).activeEffect.packageId)
-        assertFalse(switchResult.cameraRestarted)
-        assertFalse(switchResult.trackerRestarted)
         assertNull(preloader.getActivePlanActivation())
         preloader.shutdown()
     }
@@ -492,7 +490,7 @@ class X4PlanActivationSwitchingUnitTest {
             put("id", "universal")
             put("status", "experimental")
             put("assets", JSONArray().put("tex_main"))
-            put("execution", JSONObject().put("effect_main", "impl_universal"))
+            put("execution", JSONObject().put("effect_main", "node.sprite@1"))
         }))
         put("budgets", JSONObject().apply {
             put("maxPackageBytes", 1048576)

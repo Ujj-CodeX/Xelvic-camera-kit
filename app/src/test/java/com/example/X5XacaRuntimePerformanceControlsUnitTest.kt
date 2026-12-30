@@ -17,7 +17,6 @@ import com.example.engine.contract.CompiledVisualContract
 import com.example.engine.contract.RuntimeControlKind
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.ThermalMonitor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.PackageValidator
 import com.example.engine.render.XelvicGlSurfaceView
@@ -25,6 +24,7 @@ import com.example.engine.runtime.RuntimeControlConfigApplier
 import com.example.engine.runtime.RuntimeControlState
 import com.example.engine.runtime.RuntimePerformanceController
 import com.example.engine.runtime.RuntimePerformanceEvidence
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.capture.VideoRecorderPipeline
 import org.json.JSONArray
 import org.json.JSONObject
@@ -258,7 +258,7 @@ class X5XacaRuntimePerformanceControlsUnitTest {
     fun controllerRequiresSustainedEvidenceAndRecoversWithoutFlipFlop() {
         val plan = selectedPlan(fixtureManifest())
         val controller = RuntimePerformanceController(demoteDelayMs = 1_000L, recoveryDelayMs = 2_000L)
-        val base = TierPolicy.xacaPinnedConfig()
+        val base = RuntimeVisualConfig.fromExecutionPlan(plan)
         controller.setPlan(plan)
 
         val initial = controller.snapshotFor(plan)!!
@@ -277,15 +277,11 @@ class X5XacaRuntimePerformanceControlsUnitTest {
 
         val applied = RuntimeControlConfigApplier.apply(base, plan, active)
         assertEquals(mapOf("skin_pass" to 0.5f), applied.passScaleOverrides)
-        // Only the certified post-scale override changes; no required element is removed/altered.
+        // Only the certified post-scale override changes; plan identity and textureMaxSize stay intact.
         assertEquals(base, applied.copy(passScaleOverrides = base.passScaleOverrides))
-        assertTrue(applied.hideNodes.isEmpty())
-        assertTrue(applied.disabledBehaviors.isEmpty())
-        assertTrue(applied.disabledPasses.isEmpty())
-        assertTrue(applied.paramOverrides.isEmpty())
-        assertTrue(applied.deviceGatedPassScales.isEmpty())
+        assertEquals(base.planId, applied.planId)
+        assertEquals(base.variantId, applied.variantId)
         assertEquals(base.textureMaxSize, applied.textureMaxSize)
-        assertFalse(applied.disableMsaa || applied.disableTaa || applied.disableOit)
 
         val headroom = evidence()
         controller.observe(1_200L, headroom)
@@ -311,7 +307,7 @@ class X5XacaRuntimePerformanceControlsUnitTest {
     fun controllerFreezesUnderSafetyWarmupAndMemoryPressureAndResetsOnPlanSwitch() {
         val plan = selectedPlan(fixtureManifest())
         val controller = RuntimePerformanceController(demoteDelayMs = 1_000L, recoveryDelayMs = 2_000L)
-        val base = TierPolicy.xacaPinnedConfig()
+        val base = RuntimeVisualConfig.fromExecutionPlan(plan)
         controller.setPlan(plan)
 
         val overload = evidence(gpuBound = true)
@@ -386,7 +382,7 @@ class X5XacaRuntimePerformanceControlsUnitTest {
         assertEquals(mapOf("skin_pass" to 0.25f), state.activeScales)
         assertEquals(setOf("skin_half_res", "skin_quarter_res"), state.activeControlIds)
 
-        val base = TierPolicy.xacaPinnedConfig()
+        val base = RuntimeVisualConfig.fromExecutionPlan(twoControlPlan)
         val applied = RuntimeControlConfigApplier.apply(base, twoControlPlan, state)
         assertEquals(mapOf("skin_pass" to 0.25f), applied.passScaleOverrides)
         assertEquals(base, applied.copy(passScaleOverrides = base.passScaleOverrides))
@@ -439,7 +435,6 @@ class X5XacaRuntimePerformanceControlsUnitTest {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
         var t = 0L
         gov.reset(nowMs = t)
-        gov.setXacaPinnedPlanMode(true)
         gov.setRuntimeControlPlan(plan)
 
         t = 10_000L
@@ -456,18 +451,13 @@ class X5XacaRuntimePerformanceControlsUnitTest {
         val activeState = gov.runtimeControlStateFor(plan)
         assertNotNull("Governor evaluate must feed the runtime controller", activeState)
         assertTrue("Sustained GPU-bound frames must activate the certified control", activeState!!.isActive)
+        val base = RuntimeVisualConfig.fromExecutionPlan(plan)
         assertEquals(
             mapOf("skin_pass" to 0.5f),
-            RuntimeControlConfigApplier.apply(
-                TierPolicy.xacaPinnedConfig(), plan, activeState
-            ).passScaleOverrides
+            RuntimeControlConfigApplier.apply(base, plan, activeState).passScaleOverrides
         )
-        // X5.3 guarantee: ordinary runtime control never runs the legacy visual tier ladder.
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_HIGH, gov.maxTextureSize)
-        assertFalse(gov.governorDisableTaa || gov.governorDisableMsaa || gov.governorDisableOit)
 
-        // Thermal safety floor remains operational and does not alter the pinned visual state.
+        // Thermal safety floor remains operational and freezes active runtime control without flipping it.
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_CRITICAL)
         var tt = t
         tt += PerformanceGovernor.DWELL_WINDOW_MS + 100L
@@ -483,9 +473,6 @@ class X5XacaRuntimePerformanceControlsUnitTest {
         assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, gov.lastAppliedThermalAction)
         assertEquals(15, gov.targetTrackerCadenceHz)
         assertEquals(PerformanceGovernor.DegradationStep.THERMAL_FLOOR, gov.lastDegradationStep)
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_HIGH, gov.maxTextureSize)
-        assertFalse(gov.governorDisableTaa || gov.governorDisableMsaa || gov.governorDisableOit)
         // Safety froze the active control instead of flipping it.
         assertTrue(gov.runtimeControlStateFor(plan)!!.isActive)
 
@@ -523,7 +510,7 @@ class X5XacaRuntimePerformanceControlsUnitTest {
         recorder.pinRuntimeControlState(pinnedForCapture)
         assertEquals(pinnedForCapture, recorder.pinnedRuntimeControlState)
 
-        // Legacy snapshot/plan has no pinned runtime controls.
+        // Rejected planless xfilter/4 snapshot fails closed: the active plan and pinned controls survive.
         view.applyRuntimeSnapshot(
             RuntimeExecutionSnapshot(
                 filterId = "legacy",
@@ -533,6 +520,12 @@ class X5XacaRuntimePerformanceControlsUnitTest {
                 activationGeneration = 0L
             )
         )
+        assertEquals(plan.planId, view.activeExecutionPlan?.planId)
+        assertEquals(pinnedForCapture, view.captureRuntimeControlState())
+
+        // Explicit Normal deselection clears the active plan and its pinned runtime controls.
+        view.applyRuntimeSnapshot(RuntimeExecutionSnapshot.EMPTY)
+        assertNull(view.activeExecutionPlan)
         assertNull(view.captureRuntimeControlState())
     }
 

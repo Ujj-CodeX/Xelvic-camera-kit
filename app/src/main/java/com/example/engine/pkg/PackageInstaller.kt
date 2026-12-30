@@ -2,6 +2,7 @@ package com.example.engine.pkg
 
 import android.content.Context
 import android.util.Log
+import com.example.engine.contract.CertificationEvidenceRegistry
 import com.example.engine.scene.CompiledEffect
 import org.json.JSONObject
 import java.io.File
@@ -51,15 +52,26 @@ class PackageInstaller(private val context: Context) {
 
     private val filtersRootDir = File(context.filesDir, "filters").apply { mkdirs() }
 
-    fun installFromZip(zipFile: File): InstallResult {
+    @JvmOverloads
+    fun installFromZip(
+        zipFile: File,
+        certificationEvidence: CertificationEvidenceRegistry = CertificationEvidenceRegistry.EMPTY
+    ): InstallResult {
         return try {
-            zipFile.inputStream().use { installFromStream(it, zipFile.nameWithoutExtension) }
+            zipFile.inputStream().use {
+                installFromStream(it, zipFile.nameWithoutExtension, certificationEvidence)
+            }
         } catch (e: Exception) {
             InstallResult.Failure("Failed to open package: ${e.message}", e)
         }
     }
 
-    fun installFromStream(inputStream: InputStream, packageId: String): InstallResult {
+    @JvmOverloads
+    fun installFromStream(
+        inputStream: InputStream,
+        packageId: String,
+        certificationEvidence: CertificationEvidenceRegistry = CertificationEvidenceRegistry.EMPTY
+    ): InstallResult {
         val tempBase = safeDirectoryName(packageId) ?: "pkg"
         val tempDir = File(filtersRootDir, "${tempBase}_tmp_${System.nanoTime()}")
         tempDir.mkdirs()
@@ -133,7 +145,7 @@ class PackageInstaller(private val context: Context) {
 
             val manifestText = manifestFile.readText()
             val manifestJson = JSONObject(manifestText)
-            val valResult = PackageValidator.validateManifest(manifestJson)
+            val valResult = PackageValidator.validateManifest(manifestJson, certificationEvidence)
             if (!valResult.isValid) {
                 tempDir.deleteRecursively()
                 return InstallResult.Failure("Manifest validation failed: ${valResult.errorReason}")
@@ -170,7 +182,7 @@ class PackageInstaller(private val context: Context) {
 
             // 4. Compile effect (resolves selectors, paths, params, expressions, cycles, topology, budgets)
             val compiled = try {
-                Compiler.compile(manifestJson, tempDir)
+                Compiler.compile(manifestJson, tempDir, certificationEvidence = certificationEvidence)
             } catch (e: Exception) {
                 tempDir.deleteRecursively()
                 return InstallResult.Failure("Compilation failed: ${e.message}", e)
@@ -208,7 +220,7 @@ class PackageInstaller(private val context: Context) {
             // Re-compile pointing to the committed directory path. On failure, delete the new
             // directory and restore the previous package (if one existed).
             val finalCompiled = try {
-                Compiler.compile(manifestJson, finalTargetDir)
+                Compiler.compile(manifestJson, finalTargetDir, certificationEvidence = certificationEvidence)
             } catch (e: Exception) {
                 finalTargetDir.deleteRecursively()
                 val restored = if (backupCreated) backupDir.renameTo(finalTargetDir) else true
@@ -231,7 +243,11 @@ class PackageInstaller(private val context: Context) {
     /**
      * Revalidate persisted package content before trusting it (README Section 6).
      */
-    fun revalidatePersistedPackage(packageDir: File): PackageValidator.ValidationResult {
+    @JvmOverloads
+    fun revalidatePersistedPackage(
+        packageDir: File,
+        certificationEvidence: CertificationEvidenceRegistry = CertificationEvidenceRegistry.EMPTY
+    ): PackageValidator.ValidationResult {
         if (!packageDir.exists() || !packageDir.isDirectory) {
             return PackageValidator.ValidationResult.fail("Package directory does not exist: ${packageDir.path}")
         }
@@ -246,7 +262,7 @@ class PackageInstaller(private val context: Context) {
             return PackageValidator.ValidationResult.fail("Corrupted manifest.json: ${e.message}")
         }
 
-        val manifestVal = PackageValidator.validateManifest(manifestJson)
+        val manifestVal = PackageValidator.validateManifest(manifestJson, certificationEvidence)
         if (!manifestVal.isValid) return manifestVal
         for (warning in manifestVal.warnings) Log.w(TAG, "revalidate ${packageDir.name}: $warning")
 

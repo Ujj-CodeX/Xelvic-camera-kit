@@ -598,7 +598,7 @@ class ChunkR1RegionMaskAndTelemetryUnitTest {
         overlay.refreshCachedHudStringsIfNeeded(
             faceState = stillState,
             fps = 60f,
-            tier = "A",
+            planLabel = "Normal",
             force = true
         )
         assertTrue(
@@ -624,7 +624,7 @@ class ChunkR1RegionMaskAndTelemetryUnitTest {
         overlay.refreshCachedHudStringsIfNeeded(
             faceState = stillState,
             fps = 60f,
-            tier = "A",
+            planLabel = "Normal",
             force = true
         )
         assertTrue(overlay.cachedMaskViewerLine.contains("MASK:SKIN"))
@@ -666,7 +666,7 @@ class ChunkR1RegionMaskAndTelemetryUnitTest {
         overlay.refreshCachedHudStringsIfNeeded(
             faceState = fastState,
             fps = 60f,
-            tier = "A",
+            planLabel = "Normal",
             force = true
         )
         val fastLine = overlay.cachedMaskOffsetLine

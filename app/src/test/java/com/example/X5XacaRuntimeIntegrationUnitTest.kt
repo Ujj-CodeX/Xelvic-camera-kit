@@ -11,7 +11,7 @@ import com.example.engine.capability.PlanCacheIdentity
 import com.example.engine.capability.PlanExecutionMode
 import com.example.engine.capability.PlanIdentity
 import com.example.engine.capability.RuntimeExecutionSnapshot
-import com.example.engine.capability.XacaFeatureFlags
+import com.example.engine.capability.XacaRuntime
 import com.example.engine.contract.PreservedSemantics
 import com.example.engine.contract.VariantStatus
 import com.example.engine.photo.StillPipeline
@@ -27,7 +27,6 @@ import com.example.engine.scene.PropertySlots
 import com.example.engine.scene.SignalBus
 import com.example.repository.FilterRepository
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -42,8 +41,12 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * XACA X5.1 — end-to-end runtime activation integration (flag OFF by default; opt-in plan path
- * exercised with a temporary test-only xfilter/4 fixture and real headless TextureCache uploads).
+ * XACA X5.1 + A01 — end-to-end standalone XACA runtime activation integration:
+ * - Exclusive XACA runtime is always ON in both debug and release (`PRODUCTION` resolver mode by default);
+ * - Legacy schemas and unapproved experimental packages are excluded from the production catalog;
+ * - Atomic plan activation publishes only after genuine GPU upload readiness;
+ * - Rapid switching, deselection to Normal, and upload failure preserve previous valid active state;
+ * - Phase0 telemetry, StillPipeline capture pinning, and PlanCacheIdentity enforce plan identity.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -64,56 +67,50 @@ class X5XacaRuntimeIntegrationUnitTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
-        XacaFeatureFlags.executionPlanActivationEnabled = false
-    }
-
-    @After
-    fun tearDown() {
-        XacaFeatureFlags.executionPlanActivationEnabled = false
     }
 
     @Test
-    fun featureFlagDefaultsOffAndLegacyBehaviourIsPreserved() {
-        assertFalse("XACA feature flag must be OFF by default", XacaFeatureFlags.executionPlanActivationEnabled)
+    fun standaloneXacaDefaultsToProductionNormalCameraAndRejectsLegacyAndExperimentalInProduction() {
+        assertTrue(XacaRuntime.EXCLUSIVE_XACA_ENABLED)
 
         val repo = FilterRepository(context)
-        val legacy = installLegacyFixture(repo, "x5_legacy_off")
-        val selected = repo.selectFilter(legacy.id)
-        assertTrue("Legacy switch must stay Activated: $selected", selected is PackagePreloader.SwitchResult.Activated)
-        val snapshot = repo.activeSnapshot.value
-        assertEquals(legacy.id, snapshot.packageId)
-        assertEquals(legacy.id, snapshot.effect?.packageId)
-        assertNull("Legacy snapshot has no execution plan", snapshot.executionPlan)
-        assertNull(snapshot.planId)
-        assertEquals(0L, snapshot.activationGeneration)
-        assertSame(snapshot.effect, repo.activeEffect.value)
+        assertEquals(PlanExecutionMode.PRODUCTION, repo.planResolverOptions.mode)
+        assertEquals(RuntimeExecutionSnapshot.EMPTY, repo.activeSnapshot.value)
+        assertNull(repo.activeEffect.value)
 
-        // Even an xfilter/4 manifest keeps legacy behaviour while the flag is OFF.
-        val tmp = installTemporaryXfilter4Fixture(repo, "xaca_runtime_tmp_pkg")
-        val offSwitch = repo.selectFilter(tmp.id)
-        assertTrue(offSwitch is PackagePreloader.SwitchResult.Activated)
-        assertNull("Flag OFF must not publish an execution plan", repo.activeSnapshot.value.executionPlan)
-        assertEquals(tmp.id, repo.activeSnapshot.value.effect?.packageId)
+        // Legacy xfilter/3 is excluded from usable catalog and fails closed on selectFilter.
+        val legacyDir = writeLegacyPackage("x5_legacy_rejected")
+        assertNull(repo.registerInstalledPackageForTest(legacyDir))
+        val legacySwitch = repo.selectFilter("x5_legacy_rejected")
+        assertTrue(legacySwitch is PackagePreloader.SwitchResult.RolledBack)
+        assertEquals(RuntimeExecutionSnapshot.EMPTY, repo.activeSnapshot.value)
+
+        // Experimental xfilter/4 is also excluded in PRODUCTION mode.
+        val expDir = writeTemporaryXfilter4Dir("xaca_exp_rejected")
+        assertNull(repo.registerInstalledPackageForTest(expDir))
+        assertTrue(repo.installedFilters.value.isEmpty())
+        repo.preloader.shutdown()
     }
 
     @Test
     fun endToEndPlanActivationPublishesAtomicallyOnlyAfterGenuineGpuReadiness() {
-        XacaFeatureFlags.executionPlanActivationEnabled = true
         val owner = GlResourceOwner().apply { bindGlThread() }
         val cache = TextureCache(resourceOwner = owner, maxEntries = 16, maxTotalBytes = 1024 * 1024L)
         val repo = configuredRepository(cache)
-        val legacy = installLegacyFixture(repo, "x5_legacy_base")
-        val legacyResult = repo.selectFilter(legacy.id)
-        assertTrue(legacyResult is PackagePreloader.SwitchResult.Activated)
-        val legacySnapshot = repo.activeSnapshot.value
-        assertEquals(legacy.id, legacySnapshot.effect?.packageId)
+        val base = installTemporaryXfilter4Fixture(repo, "xaca_runtime_base_pkg")
+        assertTrue(repo.selectFilter(base.id) is PackagePreloader.SwitchResult.Preparing)
+        repo.preloader.stepGlUploads(null, cache, maxUploadsPerFrame = 4, prioritizePackageId = base.id)
+        repo.onPreloadFrameStepped(owner.contextGeneration)
+        val baseSnapshot = repo.activeSnapshot.value
+        assertEquals(base.id, baseSnapshot.effect?.packageId)
+        assertNotNull(baseSnapshot.executionPlan)
 
         val tmp = installTemporaryXfilter4Fixture(repo, "xaca_runtime_tmp_pkg")
         val preparing = repo.selectFilter(tmp.id)
         assertTrue("Expected Preparing but was $preparing", preparing is PackagePreloader.SwitchResult.Preparing)
-        // Not published yet: previous snapshot stays active until GPU uploads complete.
-        assertSame(legacySnapshot.effect, repo.activeSnapshot.value.effect)
-        assertNull(repo.activeSnapshot.value.executionPlan)
+        // Not published yet: previous XACA snapshot stays active until GPU uploads complete.
+        assertSame(baseSnapshot.effect, repo.activeSnapshot.value.effect)
+        assertEquals(baseSnapshot.planId, repo.activeSnapshot.value.planId)
         assertEquals(tmp.id, repo.pendingPlanFilterId.value)
         assertNull(repo.preloader.getPreloaded(tmp.id))
         assertEquals(
@@ -124,8 +121,7 @@ class X5XacaRuntimeIntegrationUnitTest {
 
         // Before stepping uploads, a commit attempt cannot activate.
         repo.onPreloadFrameStepped(owner.contextGeneration)
-        assertNull(repo.activeSnapshot.value.executionPlan)
-        assertEquals(legacy.id, repo.activeSnapshot.value.effect?.packageId)
+        assertEquals(base.id, repo.activeSnapshot.value.effect?.packageId)
 
         // Drive real GPU uploads on the GL path, then let the repository commit.
         repo.preloader.stepGlUploads(
@@ -146,7 +142,7 @@ class X5XacaRuntimeIntegrationUnitTest {
         assertEquals(plan.contractHash, active.contractHash)
         assertEquals("universal", active.variantId)
         assertTrue(active.activationGeneration > 0L)
-        assertEquals(active.activationGeneration, plan.activationGeneration) // pinned plan binds activation gen
+        assertEquals(active.activationGeneration, plan.activationGeneration)
         assertSame(active.effect, repo.activeEffect.value)
         assertEquals(tmp.id, repo.selectedFilterId.value)
         assertNull(repo.pendingPlanFilterId.value)
@@ -155,38 +151,48 @@ class X5XacaRuntimeIntegrationUnitTest {
         // Cache identity includes package/version, plan, variant, texture setting and EGL generation.
         val cacheKey = repo.preloader.getActivePlanActivation()!!.cacheKey
         assertNotNull(cacheKey)
-        assertEquals(tmp.id, cacheKey!!.packageId)
-        assertEquals("1.0.0", cacheKey.packageVersion)
-        assertEquals(active.planId, cacheKey.planId)
-        assertEquals("universal", cacheKey.variantId)
-        assertEquals(512, cacheKey.textureMaxSize)
-        assertEquals(owner.contextGeneration, cacheKey.contextGeneration)
-        assertSame(active.effect, repo.preloader.getPreloadedForPlan(cacheKey))
+        val key = cacheKey!!
+        assertEquals(tmp.id, key.packageId)
+        assertEquals("1.0.0", key.packageVersion)
+        assertEquals(active.planId, key.planId)
+        assertEquals("universal", key.variantId)
+        assertEquals(512, key.textureMaxSize)
+        assertEquals(owner.contextGeneration, key.contextGeneration)
+        assertSame(active.effect, repo.preloader.getPreloadedForPlan(key))
 
         // Selected asset consumption: only plan-selected assets were decoded/uploaded; unused/alt are not.
         assertNotNull(cache.getEntry(tmp.packageDir.resolve("assets/tex_main.png").absolutePath, 512))
         assertNotNull(cache.getEntry(tmp.packageDir.resolve("assets/tex_normal.png").absolutePath, 512))
         assertNull(cache.getEntry(tmp.packageDir.resolve("assets/tex_alt.png").absolutePath, 512))
         assertNull(cache.getEntry(tmp.packageDir.resolve("assets/tex_unused.png").absolutePath, 512))
-        assertEquals("Compiled effect retains the full authored asset table", 4, active.effect!!.assets.size)
+        assertEquals(
+            "A03: active bound effect restricts assets to the authoritative plan closure",
+            setOf("tex_main", "tex_normal"),
+            active.effect!!.assets.keys
+        )
+        assertEquals(plan.planId, active.effect!!.executionClosure?.planId)
 
-        // Legacy isolation: switching back to the legacy package publishes plan=null atomically.
-        val back = repo.selectFilter(legacy.id)
-        assertTrue(back is PackagePreloader.SwitchResult.Activated)
-        assertNull(repo.activeSnapshot.value.executionPlan)
-        assertEquals(legacy.id, repo.activeSnapshot.value.effect?.packageId)
-        assertEquals(0L, repo.activeSnapshot.value.activationGeneration)
+        // Deselecting returns cleanly to Normal camera without an ExecutionPlan.
+        repo.deselectFilter()
+        val normal = repo.activeSnapshot.value
+        assertTrue("Deselecting must publish a Normal snapshot", normal.isNormal)
+        assertNull(normal.filterId)
+        assertNull(normal.packageId)
+        assertNull(normal.effect)
+        assertNull(normal.executionPlan)
+        assertNull(repo.activeEffect.value)
+        repo.preloader.shutdown()
     }
 
     @Test
     fun rapidSwitchCancellationAndUploadFailureRollBackToPreviousSnapshot() {
-        XacaFeatureFlags.executionPlanActivationEnabled = true
         val owner = GlResourceOwner().apply { bindGlThread() }
         val cache = TextureCache(resourceOwner = owner, maxEntries = 16, maxTotalBytes = 1024 * 1024L)
         val repo = configuredRepository(cache)
-        val legacy = installLegacyFixture(repo, "x5_legacy_rollback")
-        assertTrue(repo.selectFilter(legacy.id) is PackagePreloader.SwitchResult.Activated)
-        val legacySnapshot = repo.activeSnapshot.value
+        val base = installTemporaryXfilter4Fixture(repo, "x5_xaca_base")
+        assertTrue(repo.selectFilter(base.id) is PackagePreloader.SwitchResult.Preparing)
+        repo.preloader.stepGlUploads(null, cache, maxUploadsPerFrame = 4, prioritizePackageId = base.id)
+        repo.onPreloadFrameStepped(owner.contextGeneration)
 
         // Rapid switch A -> B before uploads: A is superseded and can never become active.
         val tmpA = installTemporaryXfilter4Fixture(repo, "xaca_runtime_tmp_pkg_a")
@@ -203,47 +209,55 @@ class X5XacaRuntimeIntegrationUnitTest {
         repo.onPreloadFrameStepped(owner.contextGeneration)
         assertEquals(tmpB.id, repo.activeSnapshot.value.effect?.packageId)
         assertNotNull(repo.activeSnapshot.value.executionPlan)
-        assertFalse(repo.activeSnapshot.value.planId == null)
 
-        // Cancellation via legacy selection clears pending plan tasks and preserves legacy behaviour.
+        // Cancellation via deselectFilter clears pending plan tasks and returns to Normal camera.
         assertTrue(repo.selectFilter(tmpA.id) is PackagePreloader.SwitchResult.Preparing)
-        assertTrue(repo.selectFilter(legacy.id) is PackagePreloader.SwitchResult.Activated)
-        assertEquals(legacy.id, repo.activeSnapshot.value.effect?.packageId)
+        repo.deselectFilter()
+        assertNull(repo.activeSnapshot.value.effect)
         assertNull(repo.activeSnapshot.value.executionPlan)
         assertNull(repo.pendingPlanFilterId.value)
         assertEquals(0, repo.preloader.getPendingGpuUploadCount())
 
-        // Upload failure: maxEntries=1 evicts tex_main from staging, deleting it forces upload failure.
-        val failingCache = TextureCache(resourceOwner = owner, maxEntries = 1, maxTotalBytes = 1024 * 1024L)
+        // Upload failure: maxEntries=1 evicts tex_main from staging, deleting it forces upload failure
+        // while preserving the previously active XACA filter!
+        val failingCache = TextureCache(resourceOwner = owner, maxEntries = 4, maxTotalBytes = 1024 * 1024L)
         val failingRepo = configuredRepository(failingCache)
-        val failingLegacy = installLegacyFixture(failingRepo, "x5_legacy_rollback_2")
-        assertTrue(failingRepo.selectFilter(failingLegacy.id) is PackagePreloader.SwitchResult.Activated)
-        val legacyBeforeFail = failingRepo.activeSnapshot.value
+        val workingBase = installTemporaryXfilter4Fixture(failingRepo, "x5_xaca_rollback_base")
+        assertTrue(failingRepo.selectFilter(workingBase.id) is PackagePreloader.SwitchResult.Preparing)
+        failingRepo.preloader.stepGlUploads(null, failingCache, maxUploadsPerFrame = 4, prioritizePackageId = workingBase.id)
+        failingRepo.onPreloadFrameStepped(owner.contextGeneration)
+        val beforeFail = failingRepo.activeSnapshot.value
+        assertNotNull(beforeFail.executionPlan)
+
+        val singleSlotCache = TextureCache(resourceOwner = owner, maxEntries = 1, maxTotalBytes = 1024 * 1024L)
+        failingRepo.textureCacheProvider = { singleSlotCache }
         val tmpFail = installTemporaryXfilter4Fixture(failingRepo, "xaca_runtime_tmp_pkg_fail")
         assertTrue(failingRepo.selectFilter(tmpFail.id) is PackagePreloader.SwitchResult.Preparing)
         val failingAsset = File(tmpFail.packageDir, "assets/tex_main.png")
         assertTrue(failingAsset.delete())
         failingRepo.preloader.stepGlUploads(
             renderGraph = null,
-            textureCache = failingCache,
+            textureCache = singleSlotCache,
             maxUploadsPerFrame = 4,
             prioritizePackageId = tmpFail.id
         )
         failingRepo.onPreloadFrameStepped(owner.contextGeneration)
-        assertSame("Rollback must preserve previous working effect", legacyBeforeFail.effect, failingRepo.activeSnapshot.value.effect)
-        assertEquals(legacyBeforeFail.activationGeneration, failingRepo.activeSnapshot.value.activationGeneration)
-        assertNull(failingRepo.activeSnapshot.value.executionPlan)
+        assertSame("Rollback must preserve previous working XACA effect", beforeFail.effect, failingRepo.activeSnapshot.value.effect)
+        assertEquals(beforeFail.planId, failingRepo.activeSnapshot.value.planId)
+        assertEquals(beforeFail.activationGeneration, failingRepo.activeSnapshot.value.activationGeneration)
         assertNull(failingRepo.pendingPlanFilterId.value)
         assertTrue(
             failingRepo.lastSwitchError.value.orEmpty(),
             failingRepo.lastSwitchError.value.orEmpty().contains("GPU upload failed")
         )
+        repo.preloader.shutdown()
+        failingRepo.preloader.shutdown()
     }
 
     @Test
     fun executionPlanTelemetryTravelsOnExistingPhase0ReportAndPreviewSnapshot() {
         val view = XelvicGlSurfaceView(context)
-        val effect = legacyEffect("x5_plan_view")
+        val effect = minimalEffect("x5_plan_view")
         val plan = fakePlan("x5_plan_view", "view")
         val snapshot = RuntimeExecutionSnapshot(
             filterId = "x5_plan_view",
@@ -267,40 +281,45 @@ class X5XacaRuntimeIntegrationUnitTest {
         assertTrue(report.contains("variant=universal"))
         assertTrue(report.contains("activationGeneration=7"))
 
-        // Legacy direct effect assignment clears stale plan identity.
-        view.activeEffect = legacyEffect("x5_legacy_view")
+        // Returning to Normal clears plan identity; planless filter snapshot fails closed.
+        view.applyRuntimeSnapshot(RuntimeExecutionSnapshot.EMPTY)
+        assertNull(view.activeEffect)
         assertNull(view.activeExecutionPlan)
         assertNull(view.phase0Telemetry.executionPlanId)
         assertEquals(0L, view.phase0Telemetry.executionPlanActivationGeneration)
     }
 
     @Test
-    fun stillPipelinePinsPlanSnapshotSuppliedAtCaptureRequestAndAdditionalFaceResultsShareIt() {
+    fun stillPipelinePinsPlanSnapshotSuppliedAtCaptureRequest() {
         val snapshotA = RuntimeExecutionSnapshot(
             filterId = "pkg_a",
             packageId = "pkg_a",
-            effect = legacyEffect("pkg_a"),
+            effect = minimalEffect("pkg_a"),
             executionPlan = fakePlan("pkg_a", "a"),
             activationGeneration = 4L
         )
-        val resultA = StillPipeline().processStillPhoto(
-            rawCaptureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888),
-            effect = snapshotA.effect,
-            isFrontCamera = true,
-            rotationDegrees = 0,
-            targetAspectRatio = 1f,
-            sourceAlreadyMirrored = false,
-            runtimeSnapshot = snapshotA
-        )
-        assertEquals(snapshotA.planId, resultA.planId)
-        assertEquals(snapshotA.contractHash, resultA.contractHash)
-        assertEquals("universal", resultA.variantId)
-        assertEquals(4L, resultA.activationGeneration)
+        val pipeline = StillPipeline()
+        try {
+            val resultA = pipeline.processStillPhoto(
+                rawCaptureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888),
+                effect = snapshotA.effect,
+                isFrontCamera = true,
+                rotationDegrees = 0,
+                targetAspectRatio = 1f,
+                sourceAlreadyMirrored = false,
+                runtimeSnapshot = snapshotA
+            )
+            assertEquals(snapshotA.planId, resultA.planId)
+            assertEquals(snapshotA.contractHash, resultA.contractHash)
+            assertEquals("universal", resultA.variantId)
+            assertEquals(4L, resultA.activationGeneration)
+        } finally {
+            pipeline.release()
+        }
     }
 
     @Test
     fun planCacheIdentityAndTextureInvalidationPreventCrossPlanReuse() {
-        val effect = legacyEffect("pkg_cache")
         val plan = fakePlan("pkg_cache", "cache")
         val owner = GlResourceOwner().apply { bindGlThread() }
         val cache = TextureCache(resourceOwner = owner, maxEntries = 8, maxTotalBytes = 1024 * 1024L)
@@ -320,26 +339,18 @@ class X5XacaRuntimeIntegrationUnitTest {
 
         cache.invalidateAssets(listOf(path))
         assertNull("Invalidated asset must not survive cross-plan reuse", cache.getEntry(path, 512))
-        assertSame(effect, effect)
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------------------------------
 
     private fun configuredRepository(cache: TextureCache): FilterRepository {
         val repo = FilterRepository(context)
         repo.planResolverOptions = ExecutionPlanResolverOptions(mode = PlanExecutionMode.DEBUG_TESTING)
         repo.capabilitySnapshotProvider = { DeviceCapabilitySnapshot.unknown(compatKeys()) }
         repo.textureCacheProvider = { cache }
-        repo.planTextureMaxSizeProvider = { 512 }
+        repo.planTextureMaxSizeOverride = { 512 }
         return repo
     }
 
-    private fun installLegacyFixture(repo: FilterRepository, id: String) =
-        repo.registerInstalledPackageForTest(writeLegacyPackage(id)) ?: error("legacy fixture failed")
-
-    private fun installTemporaryXfilter4Fixture(repo: FilterRepository, id: String): com.example.repository.InstalledFilter {
+    private fun writeTemporaryXfilter4Dir(id: String): File {
         val fixture = JSONObject(
             javaClass.classLoader!!.getResourceAsStream("xaca/xfilter4_runtime_temporary.json")!!
                 .bufferedReader().use { it.readText() }
@@ -351,9 +362,12 @@ class X5XacaRuntimeIntegrationUnitTest {
             file.parentFile?.mkdirs()
             file.writeBytes(realPng)
         }
-        return repo.registerInstalledPackageForTest(dir)
-            ?: error("Registering temporary xfilter/4 fixture '$id' failed")
+        return dir
     }
+
+    private fun installTemporaryXfilter4Fixture(repo: FilterRepository, id: String): com.example.repository.InstalledFilter =
+        repo.registerInstalledPackageForTest(writeTemporaryXfilter4Dir(id))
+            ?: error("Registering temporary xfilter/4 fixture '$id' failed")
 
     private fun writeLegacyPackage(id: String): File {
         val dir = File(context.filesDir, "filters/$id").apply { deleteRecursively(); mkdirs() }
@@ -399,23 +413,23 @@ class X5XacaRuntimeIntegrationUnitTest {
         variantId = "universal",
         variantStatus = VariantStatus.EXPERIMENTAL,
         productionCompatible = false,
-        selectedAssets = listOf("tex_main"),
-        requiredEffects = listOf("effect_main"),
+        selectedAssets = emptyList(),
+        requiredEffects = emptyList(),
         preserve = PreservedSemantics(true, true, true, true, true, true),
-        execution = mapOf("effect_main" to "impl"),
+        execution = emptyMap(),
         budgets = CompiledBudgets(maxPackageBytes = 1024),
         compatibilityKeys = compatKeys()
     )
 
-    private fun legacyEffect(packageId: String): CompiledEffect = CompiledEffect(
+    private fun minimalEffect(packageId: String): CompiledEffect = CompiledEffect(
         packageId = packageId,
         packageName = packageId,
-        schemaVersion = "xfilter/3",
+        schemaVersion = "xfilter/4",
         nodes = emptyList(),
         materials = emptyMap(),
         assets = emptyMap(),
         lighting = null,
-        signalBus = SignalBus(0, emptyList(), emptyMap()),
+        signalBus = SignalBus(1, emptyList(), emptyMap()),
         behaviorRunner = BehaviorRunner(emptyList(), emptyList(), emptyList(), emptyList(), 0),
         anchorResolver = AnchorResolver(emptyMap()),
         propertySlots = PropertySlots(0)

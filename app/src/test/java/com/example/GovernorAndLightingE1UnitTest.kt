@@ -14,16 +14,19 @@ import java.io.File
 import kotlin.math.sqrt
 
 /**
- * Pure-JVM unit tests for Chunk E1:
- * 1. Governor startup tier by device class: low-end starts at Tier B (never Tier C), high-end starts at Tier A.
+ * Pure-JVM unit tests for Chunk E1 (XACA A01 migration: legacy tier plane retired):
+ * 1. Governor startup tracker analysis size by device class: low-end starts at the low analysis size,
+ *    high-end starts at the high analysis size; the default analysis floor still applies.
  * 2. Separate configurable HEADROOM_P95_MS (34.0 ms) strictly below MAX_P95_MS (40.0 ms), and p95 values
  *    in the deadband (34.0 ms < p95 <= 40.0 ms) neither promote nor demote.
- * 3. Promotion timing: after warm-up, promotes one step after 3 s of sustained headroom with a 3 s dwell.
- * 4. Promotion backoff after a frame-p95 demotion: waits 3 s, then 6 s, 12 s, 30 s on repeated demotions;
- *    resets the backoff after 60 s on one tier.
- * 5. Borderline load flip-flop test: p95 alternating 41 ms at Tier A and 30 ms at Tier B settles on Tier B
- *    instead of oscillating every few seconds.
- * 6. Filter-switch hitch inside warm-up does not demote, and resultAge alone never demotes.
+ * 3. Promotion timing: after warm-up, promotes one tracker analysis step after 3 s of sustained
+ *    headroom with a 3 s dwell.
+ * 4. Promotion backoff after a frame-p95 tracker demotion: waits 3 s, then 6 s, 12 s, 30 s on repeated
+ *    demotions; resets the backoff after 60 s on one quality level.
+ * 5. Borderline load flip-flop test: p95 alternating 41 ms at max cadence and 30 ms at the demoted
+ *    cadence settles on the demoted cadence instead of oscillating every few seconds.
+ * 6. Filter-switch hitch inside warm-up does not demote, and resultAge/throttle-off contention alone
+ *    never demotes.
  * 7. HUD governor line displays transition reason, time-to-promotion, lowEnd=true/false, and current backoff.
  * 8. Multi-light Lambert compilation & shading: real lighting blocks from `sunflower_forehead` and
  *    `periwinkle_forehead` assets (2 lights + ambient), empty-lights case (ambient only), and golden
@@ -53,30 +56,43 @@ class GovernorAndLightingE1UnitTest {
         }
     }
 
+    private fun assertNoLegacyTierState() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf(
+            "currentTier", "packageMinTier", "tierTransitionCount",
+            "governorDisableTaa", "governorDisableMsaa", "governorDisableOit",
+            "maxTextureSize", "occluderLatSegments", "occluderLonSegments"
+        )) {
+            assertFalse("PerformanceGovernor must not retain legacy state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("publishQualityPlan must be retired", "publishQualityPlan" in methodNames)
+    }
+
     @Test
-    fun testStartupTierForLowEndIsTierBAndHighEndIsTierA() {
+    fun testStartupAnalysisSizeForLowEndAndHighEnd() {
         val lowEndGov = PerformanceGovernor(context = null, isLowEndDevice = true)
         assertEquals(
-            "Low-end device must start at Tier B (never Tier C)",
-            PerformanceGovernor.Tier.B,
-            lowEndGov.currentTier
+            "Low-end device must start at the low analysis size",
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            lowEndGov.capability.startingAnalysisSizePx
         )
-        assertNotEquals(PerformanceGovernor.Tier.C, lowEndGov.currentTier)
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_MED, lowEndGov.maxTextureSize)
         assertEquals(30, lowEndGov.targetTrackerCadenceHz)
-        assertEquals(320, lowEndGov.targetAnalysisSizePx)
-        assertEquals(16, lowEndGov.occluderLatSegments)
-        assertEquals(24, lowEndGov.occluderLonSegments)
+        assertEquals(
+            "Default analysis floor (320) still applies at startup",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            lowEndGov.targetAnalysisSizePx
+        )
 
         val highEndGov = PerformanceGovernor(context = null, isLowEndDevice = false)
         assertEquals(
-            "High-end device must start at Tier A",
-            PerformanceGovernor.Tier.A,
-            highEndGov.currentTier
+            "High-end device must start at the high analysis size",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            highEndGov.capability.startingAnalysisSizePx
         )
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_HIGH, highEndGov.maxTextureSize)
         assertEquals(30, highEndGov.targetTrackerCadenceHz)
         assertEquals(320, highEndGov.targetAnalysisSizePx)
+        assertNoLegacyTierState()
     }
 
     @Test
@@ -88,7 +104,11 @@ class GovernorAndLightingE1UnitTest {
             PerformanceGovernor.HEADROOM_P95_MS < PerformanceGovernor.MAX_P95_MS
         )
 
-        val lowEndGov = PerformanceGovernor(context = null, isLowEndDevice = true)
+        val lowEndGov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
         val highEndGov = PerformanceGovernor(context = null, isLowEndDevice = false)
         assertTrue(lowEndGov.headroomFrameP95Ms < lowEndGov.maxFrameP95Ms)
 
@@ -106,16 +126,17 @@ class GovernorAndLightingE1UnitTest {
         }
 
         assertEquals(
-            "Deadband p95 (34..40 ms) must NOT promote low-end governor from Tier B to Tier A",
-            PerformanceGovernor.Tier.B,
-            lowEndGov.currentTier
+            "Deadband p95 (34..40 ms) must NOT promote the low-end tracker analysis size",
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            lowEndGov.targetAnalysisSizePx
         )
+        assertEquals(30, lowEndGov.targetTrackerCadenceHz)
         assertEquals("none", lowEndGov.lastTransitionReason)
 
         assertEquals(
-            "Deadband p95 (34..40 ms) must NOT demote high-end governor from Tier A",
-            PerformanceGovernor.Tier.A,
-            highEndGov.currentTier
+            "Deadband p95 (34..40 ms) must NOT demote the high-end tracker",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            highEndGov.targetAnalysisSizePx
         )
         assertEquals(30, highEndGov.targetTrackerCadenceHz)
         assertEquals("none", highEndGov.lastTransitionReason)
@@ -123,7 +144,11 @@ class GovernorAndLightingE1UnitTest {
 
     @Test
     fun testPromotionTimingAfterWarmup3sHeadroomAnd3sDwell() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
         assertEquals(3_000L, PerformanceGovernor.PROMOTE_HEADROOM_MS)
         assertEquals(3_000L, PerformanceGovernor.DWELL_WINDOW_MS)
         assertEquals(3_000L, gov.promoteHeadroomMs)
@@ -131,7 +156,7 @@ class GovernorAndLightingE1UnitTest {
 
         var tMs = 10_000L
         gov.reset(nowMs = tMs)
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
 
         // Start a 3s warm-up window (10_000 .. 13_000 ms)
         gov.startWarmup(nowMs = tMs, durationMs = 3_000L, reason = "startup")
@@ -143,35 +168,34 @@ class GovernorAndLightingE1UnitTest {
         }
         assertEquals(
             "Must NOT promote while warm-up is still active",
-            PerformanceGovernor.Tier.B,
-            gov.currentTier
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            gov.targetAnalysisSizePx
         )
 
         // First post-warmup frame at t = 13_000 ms starts the 3s headroom timer (and 3s dwell from 10_000 ms is satisfied)
         tMs = 13_000L
         gov.recordFrameDuration(durationMs = 20.0f, nowMs = tMs, isContinuousRender = true)
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
 
-        // At t = 15_900 ms (2.9 s of post-warmup headroom): still Tier B
+        // At t = 15_900 ms (2.9 s of post-warmup headroom): still at the low analysis size
         while (tMs < 15_900L) {
             tMs += 50L
             gov.recordFrameDuration(durationMs = 20.0f, nowMs = tMs, isContinuousRender = true)
         }
         assertEquals(
             "Must NOT promote before 3s of post-warmup sustained headroom",
-            PerformanceGovernor.Tier.B,
-            gov.currentTier
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            gov.targetAnalysisSizePx
         )
 
-        // At t = 16_000 ms (3.0 s of post-warmup sustained headroom): promotes Tier B -> Tier A!
+        // At t = 16_000 ms (3.0 s of post-warmup sustained headroom): promotes one analysis step!
         tMs = 16_000L
         gov.recordFrameDuration(durationMs = 20.0f, nowMs = tMs, isContinuousRender = true)
         assertEquals(
-            "Must promote from Tier B to Tier A after 3s of post-warmup sustained headroom",
-            PerformanceGovernor.Tier.A,
-            gov.currentTier
+            "Must promote one tracker analysis step after 3s of post-warmup sustained headroom",
+            PerformanceGovernor.ANALYSIS_SIZE_MED_PX,
+            gov.targetAnalysisSizePx
         )
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_HIGH, gov.maxTextureSize)
         assertTrue(gov.lastTransitionReason.startsWith("promote:headroom"))
     }
 
@@ -257,37 +281,40 @@ class GovernorAndLightingE1UnitTest {
     }
 
     @Test
-    fun testBorderlineLoad41msAtTierAAnd30msAtTierBSettlesOnTierBInsteadOfOscillating() {
-        // Start a low-end governor at Tier B (or high-end governor); promote to Tier A, then apply
-        // borderline load: 41.0 ms whenever at Tier A (> 40 ms threshold) and 30.0 ms whenever at Tier B (<= 34 ms headroom).
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
+    fun testBorderlineLoad41msAtMaxCadenceAnd30msAtDemotedCadenceSettlesInsteadOfOscillating() {
+        // Borderline load: 41.0 ms whenever at max cadence (> 40 ms threshold) and 30.0 ms whenever
+        // demoted (<= 34 ms headroom). The governor must settle predominantly on the demoted cadence
+        // instead of oscillating every few seconds.
+        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
         var tMs = 10_000L
         gov.reset(nowMs = tMs)
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
 
-        var currentLoadedTier: PerformanceGovernor.Tier? = null
+        var currentLoadedCadence: Int? = null
         fun stepBorderlineFrame(dtMs: Long) {
             tMs += dtMs
-            val tier = gov.currentTier
-            val frameMs = if (tier == PerformanceGovernor.Tier.A) 41.0f else 30.0f
-            if (tier != currentLoadedTier) {
-                currentLoadedTier = tier
-                // Fill window so p95 immediately reflects the active tier's steady-state load (41ms at A, 30ms at B)
+            val cadence = gov.targetTrackerCadenceHz
+            val frameMs = if (cadence == PerformanceGovernor.MAX_TRACKER_CADENCE_HZ) 41.0f else 30.0f
+            // Demonstrated CPU contention makes the tracker step eligible.
+            gov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = tMs,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
+            if (cadence != currentLoadedCadence) {
+                currentLoadedCadence = cadence
+                // Fill window so p95 immediately reflects the active cadence's steady-state load.
                 feedWindowAt(gov, durationMs = frameMs, nowMs = tMs, count = 60)
             } else {
                 gov.recordFrameDuration(durationMs = frameMs, nowMs = tMs, isContinuousRender = true)
             }
         }
 
-        // One steady-state cycle is: the promotion backoff (30s) sitting on Tier B, then the dwell
-        // window (3s) plus demote delay (1.5s) spent back on Tier A before the next demotion.
-        //
-        // Measure exactly one whole cycle, starting the instant the governor demotes back to Tier B
-        // with the backoff saturated. This makes the Tier-B fraction phase-independent: an arbitrary
-        // window catches either one or two Tier-A excursions depending on where its boundary lands
-        // relative to the cycle, and the initial ladder descent shifts that phase. (Adding the S3-1
-        // OIT rung lengthened that descent by one dwell, which is what moved this test's old
-        // fixed 45s window from one excursion onto two.)
+        // One steady-state cycle is: the promotion backoff (30s) sitting on the demoted cadence, then
+        // the dwell window (3s) plus demote delay (1.5s) spent back at max cadence before the next
+        // demotion. Measure exactly one whole cycle starting the instant the governor demotes back to
+        // the demoted cadence with the backoff saturated.
         val maxBackoffMs = PerformanceGovernor.PROMOTE_BACKOFF_SCHEDULE_MS.last()
         val cycleSteps = (
             (maxBackoffMs + PerformanceGovernor.DWELL_WINDOW_MS +
@@ -295,44 +322,44 @@ class GovernorAndLightingE1UnitTest {
             ).toInt()
 
         var windowEndStep: Int? = null
-        var tierBFramesInWindow = 0
+        var demotedFramesInWindow = 0
         var framesInWindow = 0
         var transitionsInWindow = 0
-        var prevTier = gov.currentTier
+        var prevCadence = gov.targetTrackerCadenceHz
 
         // Simulate 200 seconds of borderline load (4,000 steps of 50 ms).
         for (step in 1..4000) {
             stepBorderlineFrame(50L)
             if (windowEndStep == null &&
                 gov.currentPromotionBackoffMs == maxBackoffMs &&
-                gov.currentTier == PerformanceGovernor.Tier.B &&
-                prevTier == PerformanceGovernor.Tier.A
+                gov.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ &&
+                prevCadence == PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
             ) {
-                // Just demoted back to Tier B with the backoff saturated: open one whole cycle here.
+                // Just demoted back to the demoted cadence with the backoff saturated: open one whole cycle here.
                 windowEndStep = step + cycleSteps
             }
             if (windowEndStep != null && step <= windowEndStep) {
                 framesInWindow++
-                if (gov.currentTier == PerformanceGovernor.Tier.B) {
-                    tierBFramesInWindow++
+                if (gov.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ) {
+                    demotedFramesInWindow++
                 }
-                if (gov.currentTier != prevTier) {
+                if (gov.targetTrackerCadenceHz != prevCadence) {
                     transitionsInWindow++
                 }
             }
-            prevTier = gov.currentTier
+            prevCadence = gov.targetTrackerCadenceHz
         }
 
         assertTrue("Steady-state window must have opened", windowEndStep != null)
         assertEquals(
-            "Promotion backoff must reach 30s under repeated borderline Tier A -> Tier B demotions",
+            "Promotion backoff must reach 30s under repeated borderline demotions",
             maxBackoffMs,
             gov.currentPromotionBackoffMs
         )
-        val tierBFraction = tierBFramesInWindow.toFloat() / framesInWindow.toFloat()
+        val demotedFraction = demotedFramesInWindow.toFloat() / framesInWindow.toFloat()
         assertTrue(
-            "Governor must settle predominantly on Tier B (expected >= 85% of one steady-state cycle on Tier B, got ${(tierBFraction * 100f).toInt()}%)",
-            tierBFraction >= 0.85f
+            "Governor must settle predominantly on the demoted cadence (expected >= 85% of one steady-state cycle, got ${(demotedFraction * 100f).toInt()}%)",
+            demotedFraction >= 0.85f
         )
         assertTrue(
             "Governor must not oscillate every few seconds once settled (transitions in one cycle=$transitionsInWindow)",
@@ -374,7 +401,7 @@ class GovernorAndLightingE1UnitTest {
             tMs += 50L
             gov.recordFrameDuration(durationMs = 16.6f, nowMs = tMs, isContinuousRender = true)
         }
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
         assertEquals(30, gov.targetTrackerCadenceHz)
         assertEquals("none", gov.lastTransitionReason)
 
@@ -392,23 +419,29 @@ class GovernorAndLightingE1UnitTest {
             )
         }
         assertEquals(
-            "Governor must NEVER demote tier on resultAge alone",
-            PerformanceGovernor.Tier.A,
-            gov.currentTier
+            "Governor must NEVER demote on resultAge alone (throttle off, no attribution)",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            gov.targetAnalysisSizePx
         )
         assertEquals(30, gov.targetTrackerCadenceHz)
+        assertEquals("none", gov.lastTransitionReason)
     }
 
     @Test
     fun testHudGovernorLineShowsReasonTimeToPromotionLowEndAndBackoff() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
         val probe = LatencyProbe()
         gov.onTransitionLogged = { reason -> probe.recordGovernorTransition(reason) }
 
         val t0Ms = 10_000L
         gov.reset(nowMs = t0Ms)
 
-        // At t = 11_000 ms on low-end Tier B: dwell remaining is 2.0s, headroom remaining is 3.0s -> timeToPromotion = 3.0s
+        // At t = 11_000 ms on a low-end governor below max analysis size: dwell remaining is 2.0s,
+        // headroom remaining is 3.0s -> timeToPromotion = 3.0s.
         val hudAtStartup = gov.formatHudGovernorSummary(nowMs = 11_000L)
         assertTrue("HUD summary must show lowEnd=true: $hudAtStartup", hudAtStartup.contains("lowEnd=true"))
         assertTrue("HUD summary must show backoff=3s: $hudAtStartup", hudAtStartup.contains("backoff=3s"))
@@ -430,7 +463,7 @@ class GovernorAndLightingE1UnitTest {
             overlay.refreshCachedHudStringsIfNeeded(
                 faceState = fs,
                 fps = 60f,
-                tier = gov.currentTier.name,
+                planLabel = "Normal",
                 fovYCropDeg = 50f,
                 fovYViewDeg = 50f,
                 force = true
@@ -440,16 +473,21 @@ class GovernorAndLightingE1UnitTest {
             assertTrue("Overlay HUD line must contain backoff=3s: $hudLine", hudLine.contains("backoff=3s"))
             assertTrue("Overlay HUD line must contain promo=1.8s: $hudLine", hudLine.contains("promo=1.8s"))
 
-            // Complete promotion to Tier A at t = 16_000 ms -> promo=max
+            // First promotion at t = 16_000 ms: analysis 224 -> 256.
             gov.recordFrameDuration(durationMs = 20.0f, nowMs = 16_000L, isContinuousRender = true)
-            assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-            assertEquals(-1L, gov.timeToPromotionMs(16_000L))
+            assertEquals(PerformanceGovernor.ANALYSIS_SIZE_MED_PX, gov.targetAnalysisSizePx)
+            // Second promotion after another dwell + 3s headroom: analysis 256 -> 320 -> max quality.
+            gov.recordFrameDuration(durationMs = 20.0f, nowMs = 19_100L, isContinuousRender = true)
+            gov.recordFrameDuration(durationMs = 20.0f, nowMs = 22_200L, isContinuousRender = true)
+            assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+            assertTrue(gov.isAtMaxQuality())
+            assertEquals(-1L, gov.timeToPromotionMs(22_200L))
 
-            fakeClockNs = 17_000_000_000L
+            fakeClockNs = 22_300_000_000L
             overlay.refreshCachedHudStringsIfNeeded(
                 faceState = fs.copy(timestampNs = fakeClockNs),
                 fps = 60f,
-                tier = gov.currentTier.name,
+                planLabel = "Normal",
                 fovYCropDeg = 50f,
                 fovYViewDeg = 50f,
                 force = true
@@ -460,7 +498,7 @@ class GovernorAndLightingE1UnitTest {
                 hudAfterPromote.contains("promote:headroom(frameP95=20.0ms)")
             )
             assertTrue(
-                "Overlay HUD line must show promo=max when at Tier A max quality: $hudAfterPromote",
+                "Overlay HUD line must show promo=max when at max quality: $hudAfterPromote",
                 hudAfterPromote.contains("promo=max")
             )
         } finally {

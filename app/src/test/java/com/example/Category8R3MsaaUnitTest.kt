@@ -1,8 +1,6 @@
 package com.example
 
 import android.opengl.Matrix
-import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.CapabilityRegistry
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.PackageValidator
@@ -60,22 +58,11 @@ class Category8R3MsaaUnitTest {
     }
 
     @Test
-    fun tierDisableMsaa_isParsedAndHonoured() {
-        val manifest = msaaManifest(with3D = true).apply {
-            put(
-                "tiers",
-                org.json.JSONArray().put(
-                    JSONObject().put("id", "C").put("disableMsaa", true)
-                )
-            )
-        }
+    fun msaaSamples_preserveAuthoredPolicyWithoutLegacyTierDemotion() {
+        val manifest = msaaManifest(with3D = true)
         val effect = compile(manifest)
-        assertTrue(effect.tierOverrides["C"]?.disableMsaa == true)
-        val tier = TierPolicy.resolveEffectiveTier(
-            effect, PerformanceGovernor.Tier.C, 1024
-        )
-        assertTrue(tier.disableMsaa)
-        assertEquals(1, MsaaPolicy.resolveSamples(effect, tier.disableMsaa))
+        assertEquals(4, MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = false))
+        assertEquals(1, MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = true))
     }
 
     // ---------------------------------------------------------------------------------------------

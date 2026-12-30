@@ -517,20 +517,19 @@ class ChunkPrimitives1Fm1Ec1UnitTest {
             lifecycle = FaceLifecycle.State.TRACKING,
             landmarks = baseLandmarks
         )
-        overlay.refreshCachedHudStringsIfNeeded(state, fps = 30f, tier = "A", force = true)
+        overlay.refreshCachedHudStringsIfNeeded(state, fps = 30f, planLabel = "Normal", force = true)
         assertTrue(overlay.cachedIrisJitterLine.contains("IrisJitter[480px]"))
         assertTrue(overlay.cachedIrisJitterLine.contains("320:"))
         assertTrue(overlay.cachedIrisJitterLine.contains("480:"))
         assertTrue(overlay.cachedIrisJitterLine.contains("640:"))
 
-        // Verify PerformanceGovernor scopes 480 analysis size to tracker.iris@1 filters only (even on low-end Tier B start)
+        // Verify PerformanceGovernor scopes 480 analysis size to tracker.iris@1 filters only (even on low-end 320px start)
         val lowEndGov = PerformanceGovernor(isLowEndDevice = true)
-        assertEquals(PerformanceGovernor.Tier.B, lowEndGov.currentTier)
         assertEquals(320, lowEndGov.targetAnalysisSizePx)
 
         lowEndGov.setFilterIrisRequirement(requiresIris = true, nowMs = 1000L)
         assertEquals(
-            "Activating a tracker.iris@1 filter must raise targetAnalysisSizePx to 480 even on Tier B low-end start",
+            "Activating a tracker.iris@1 filter must raise targetAnalysisSizePx to 480 even on low-end start",
             480,
             lowEndGov.targetAnalysisSizePx
         )
@@ -549,10 +548,9 @@ class ChunkPrimitives1Fm1Ec1UnitTest {
             lowEndGov.targetAnalysisSizePx
         )
 
-        // Verify high resultAgeMs alone never demotes visual tier
+        // Verify high resultAgeMs alone keeps iris analysis resolution intact
         val highEndGov = PerformanceGovernor(isLowEndDevice = false)
         highEndGov.setFilterIrisRequirement(requiresIris = true, nowMs = 1000L)
-        assertEquals(PerformanceGovernor.Tier.A, highEndGov.currentTier)
         assertEquals(480, highEndGov.targetAnalysisSizePx)
         for (step in 1..20) {
             highEndGov.recordFrameDuration(
@@ -564,10 +562,6 @@ class ChunkPrimitives1Fm1Ec1UnitTest {
                 inferenceMs = 22.0f
             )
         }
-        assertEquals(
-            "High resultAgeMs alone must NEVER demote visual tier (Tier A)",
-            PerformanceGovernor.Tier.A,
-            highEndGov.currentTier
-        )
+        assertEquals(480, highEndGov.targetAnalysisSizePx)
     }
 }

@@ -98,6 +98,9 @@ class TextureCache @JvmOverloads constructor(
 
     private val pendingUploadsQueue = ConcurrentLinkedQueue<StagedBitmapUpload>()
     private val stagedKeys = ConcurrentHashMap<String, Boolean>()
+    /** A06: active/recording texture leases and deferred invalidations (guarded by `lruMap`). */
+    private val leases = HashMap<Any, Set<String>>()
+    private val pendingInvalidations = LinkedHashSet<String>()
 
     // Pre-allocated 1-element array for glGenTextures on the GL thread
     private val genScratch = IntArray(1)
@@ -155,20 +158,81 @@ class TextureCache @JvmOverloads constructor(
         stagedKeys.clear()
     }
 
+    /** A06: replaces the texture lease held by [owner]; an empty collection releases it. Any thread. */
+    fun setLease(owner: Any, assetPaths: Collection<String>) {
+        synchronized(lruMap) {
+            val paths = assetPaths.filterTo(HashSet()) { it.isNotBlank() }
+            if (paths.isEmpty()) leases.remove(owner) else leases[owner] = paths
+        }
+    }
+
+    fun releaseLease(owner: Any) {
+        synchronized(lruMap) { leases.remove(owner) }
+    }
+
+    fun isLeased(assetPath: String): Boolean = synchronized(lruMap) {
+        isLeasedLocked(assetPath)
+    }
+
+    fun hasPendingInvalidation(assetPath: String): Boolean = synchronized(lruMap) {
+        assetPath in pendingInvalidations
+    }
+
+    private fun isLeasedLocked(assetPath: String): Boolean =
+        leases.values.any { assetPath in it }
+
     /**
-     * X5.1 plan/version/resource isolation: drops cached and staged textures for the given asset
-     * paths. GL deletions are queued through [GlResourceOwner] so in-flight frame work finishes
-     * before old handles are deleted; only call after a replacement activation has committed.
+     * A06: drains any previously lease-blocked texture invalidations whose leases have now been
+     * released. Safe to invoke on the GL thread during frame upload stepping.
+     */
+    fun drainPendingInvalidations(): Int {
+        val readyToEvict: Set<String> = synchronized(lruMap) {
+            if (pendingInvalidations.isEmpty()) return 0
+            val ready = HashSet<String>()
+            val iter = pendingInvalidations.iterator()
+            while (iter.hasNext()) {
+                val path = iter.next()
+                if (!isLeasedLocked(path)) {
+                    ready += path
+                    iter.remove()
+                }
+            }
+            ready
+        }
+        return if (readyToEvict.isEmpty()) 0 else evictUnleasedAssets(readyToEvict)
+    }
+
+    /**
+     * X5.1 / A06 plan/version/resource isolation: drops cached and staged textures for the given
+     * asset paths. Leased assets (active effect / in-flight recording) are deferred in
+     * [pendingInvalidations] until their lease is released. GL deletions are queued through
+     * [GlResourceOwner] so in-flight frame work finishes before old handles are deleted; only call
+     * after a replacement activation has published.
      */
     fun invalidateAssets(assetPaths: Collection<String>): Int {
         if (assetPaths.isEmpty()) return 0
-        val targets = assetPaths.toHashSet()
+        val unleased = HashSet<String>()
+        synchronized(lruMap) {
+            for (path in assetPaths) {
+                if (path.isBlank()) continue
+                if (isLeasedLocked(path)) {
+                    pendingInvalidations += path
+                } else {
+                    pendingInvalidations.remove(path)
+                    unleased += path
+                }
+            }
+        }
+        return if (unleased.isEmpty()) 0 else evictUnleasedAssets(unleased)
+    }
+
+    private fun evictUnleasedAssets(targets: Set<String>): Int {
         var evicted = 0
         synchronized(lruMap) {
             val iterator = lruMap.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next().value
-                if (entry.assetPath in targets) {
+                if (entry.assetPath in targets && !isLeasedLocked(entry.assetPath)) {
                     iterator.remove()
                     totalBytes = (totalBytes - entry.byteCount).coerceAtLeast(0L)
                     evictionCount++
@@ -182,7 +246,7 @@ class TextureCache @JvmOverloads constructor(
         val keep = ArrayList<StagedBitmapUpload>()
         while (true) {
             val staged = pendingUploadsQueue.poll() ?: break
-            if (staged.assetPath in targets) {
+            if (staged.assetPath in targets && !isLeased(staged.assetPath)) {
                 stagedKeys.remove(staged.key)
                 if (staged.bitmap != null && !staged.bitmap.isRecycled) staged.bitmap.recycle()
             } else {
@@ -219,6 +283,7 @@ class TextureCache @JvmOverloads constructor(
         val currentGen = resourceOwner.contextGeneration
 
         synchronized(lruMap) {
+            pendingInvalidations.remove(assetPath)
             purgeInvalidGenerationEntriesLocked()
             if (lruMap.containsKey(key)) return true
         }
@@ -390,6 +455,7 @@ class TextureCache @JvmOverloads constructor(
         synchronized(lruMap) {
             purgeInvalidGenerationEntriesLocked()
         }
+        drainPendingInvalidations()
 
         while (uploaded < limit) {
             val staged = pendingUploadsQueue.poll() ?: break
@@ -492,6 +558,7 @@ class TextureCache @JvmOverloads constructor(
         val currentGen = resourceOwner.contextGeneration
 
         synchronized(lruMap) {
+            pendingInvalidations.remove(assetPath)
             purgeInvalidGenerationEntriesLocked()
             val existing = lruMap[key]
             if (existing != null && existing.textureId != 0 && existing.contextGeneration == currentGen) {
@@ -844,8 +911,9 @@ class TextureCache @JvmOverloads constructor(
         }
         val entriesToRestore: List<TextureEntry>
         synchronized(lruMap) {
-            entriesToRestore = lruMap.values.toList()
+            entriesToRestore = lruMap.values.filter { it.assetPath !in pendingInvalidations }
             lruMap.clear()
+            pendingInvalidations.clear()
             totalBytes = 0L
         }
 
@@ -906,6 +974,7 @@ class TextureCache @JvmOverloads constructor(
                 }
             }
             lruMap.clear()
+            pendingInvalidations.clear()
             totalBytes = 0L
         }
 

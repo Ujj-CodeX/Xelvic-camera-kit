@@ -895,15 +895,11 @@ class RecolorPass {
         viewportWidth: Int,
         viewportHeight: Int,
         cameraTextureId: Int = 0,
-        maskTextureId: Int = 0,
-        /** X5.3: immutable visual snapshot for this draw (null falls back to legacy adapter). */
-        tierConfig: com.example.engine.governor.TierPolicy.EffectiveTierConfig? = null
+        maskTextureId: Int = 0
     ) {
         val mat = node.materialId?.let { effect.materials[it] }
         val slots = effect.propertySlots
-        val tierParams = tierConfig?.paramOverrides
-            ?: com.example.engine.governor.TierPolicy.legacyVisualOverride(effect)?.paramOverrides
-            ?: emptyMap()
+        val tierParams = emptyMap<String, Float>()
         val baseParams = node.postParams
 
         val r = resolveDynamic(slots, tierParams, node.id, "colorR", baseParams["colorR"] ?: mat?.color?.getOrNull(0) ?: 0.22f).coerceIn(0f, 1f)
@@ -1162,8 +1158,7 @@ class RecolorPass {
         node: CompiledNode,
         effect: CompiledEffect,
         faceState: FaceState,
-        opacity: Float,
-        tierConfig: com.example.engine.governor.TierPolicy.EffectiveTierConfig? = null
+        opacity: Float
     ): Int {
         val lm = faceState.landmarks ?: return 0
         val maskId = node.faceMeshRegion ?: "iris"
@@ -1176,9 +1171,7 @@ class RecolorPass {
 
         val mat = node.materialId?.let { effect.materials[it] }
         val slots = effect.propertySlots
-        val tierParams = tierConfig?.paramOverrides
-            ?: com.example.engine.governor.TierPolicy.legacyVisualOverride(effect)?.paramOverrides
-            ?: emptyMap()
+        val tierParams = emptyMap<String, Float>()
         val baseParams = node.postParams
 
         val targetR = resolveDynamic(slots, tierParams, node.id, "colorR", baseParams["colorR"] ?: mat?.color?.getOrNull(0) ?: 0.22f).coerceIn(0f, 1f)

@@ -20,22 +20,14 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Category 9 S1-1 — the governor's AA demotion must reach the live render path.
+ * Category 9 S1-1 + XACA A01 — live-path AA ownership.
  *
- * Before this fix `degradeOneStep` latched `governorDisableTaa` / `governorDisableMsaa` and
- * `applyAaOverlays` folded them into the published [com.example.engine.governor.QualityPlan], but
- * both live AA decision points re-resolved the *static* tier and so never saw the overlay:
+ * A01 permanently retires legacy tier-driven AA demotion: the governor never disables TAA or MSAA
+ * and [SingleSceneCompositionSurface] always resolves the package-authored AA policy. Sustained
+ * frame-p95 overload still drives independent safety/tracking policy and certified runtime controls
+ * (which only scale allow-listed post passes — never AA), so the live preview keeps authored AA.
  *
- *  - `RenderGraph`'s `tierDisablesTaa` fallback consulted `TierPolicy.resolveEffectiveTier` directly.
- *  - `SingleSceneCompositionSurface.ensureSceneMsaa` did the same for the MSAA allocation.
- *
- * Net effect: under sustained overload the ladder's AA step consumed a dwell cycle while the live
- * preview kept paying MSAA resolve and TAA history cost, and the live and still paths could disagree
- * about AA for the same moment.
- *
- * These tests pin the *live-path wiring* rather than the latch (already covered by
- * `GovernorPreloadStep6UnitTest.testExactFiveStepDegradationPriorityOrderAnd15HzFloor`) or the
- * policy (covered by `Category8R3MsaaUnitTest` / `Category8R5TaaUnitTest`).
+ * These tests pin the live-path wiring rather than the governor's independent tracking ladder.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -46,7 +38,7 @@ class GovernorLivePathAaUnitTest {
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    fun governorAaStepDisablesTaaOnTheLiveRenderPath() {
+    fun governorOverloadNeverDisablesTaaOnLiveRenderPath() {
         val effect = compile(sceneManifest(antialiasing = "taa", depthTexture = true))
         val evaluator = SceneEvaluator()
         val face = trackingFaceState()
@@ -56,44 +48,30 @@ class GovernorLivePathAaUnitTest {
         val governor = aaTestGovernor()
         var now = FIRST_FRAME_MS
 
-        // Control: at max quality the live path runs TAA. TAA stays on only because the *plan* says
-        // so — the package declares no tiers, so the static tier carries no AA opinion either way.
-        governor.publishQualityPlan(effect)
+        // Control: at max quality the live path runs TAA.
         val graph = RenderGraph()
         graph.render(effect, face, evaluator, 64, 64, governor = governor)
         assertTrue("Control: TAA must be active at max quality", graph.lastTaaActive)
-        assertFalse(governor.governorDisableTaa)
 
-        // Walk the ladder to the AA step (priority 1c). Bounded so a regression fails loudly here
-        // rather than spinning.
-        var steps = 0
-        while (!governor.governorDisableTaa && steps < MAX_LADDER_STEPS) {
-            now = sustainOverloadAndTriggerStep(governor, now)
-            steps++
-        }
-        assertTrue(
-            "Governor must reach its AA demotion step within $MAX_LADDER_STEPS ladder steps",
-            governor.governorDisableTaa
-        )
-        assertEquals(
-            "AA demotion must be the step that fired, not a visual tier change",
-            PerformanceGovernor.DegradationStep.AA_QUALITY,
-            governor.lastDegradationStep
-        )
-
-        // Publish the next frame's plan exactly as CompositionSurface does, then render.
-        val demoted = governor.publishQualityPlan(effect)
-        assertTrue("AA overlay must be folded into the published plan", demoted.config.disableTaa)
-
+        // Sustained overload (well beyond the legacy demotion delay) must never disable TAA.
+        repeat(MAX_LADDER_STEPS) { now = sustainOverloadAndTriggerStep(governor, now) }
         graph.render(effect, face, evaluator, 64, 64, governor = governor)
-        assertFalse(
-            "S1-1: the ladder's AA step must actually disable TAA on the live path",
+        assertTrue(
+            "A01: legacy AA demotion is retired; authored TAA must remain active under overload",
             graph.lastTaaActive
         )
+
+        // Legacy tier/AA state is gone from the governor API.
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("governorDisableTaa" in fieldNames)
+        assertFalse("governorDisableMsaa" in fieldNames)
+        assertFalse("publishQualityPlan" in methodNames)
+        assertFalse("Tier" in PerformanceGovernor::class.java.declaredClasses.map { it.simpleName }.toSet())
     }
 
     @Test
-    fun explicitTierConfigAndGovernorPlanAgreeOnTaaDemotion() {
+    fun explicitVisualConfigStillRunsAuthoredTaa() {
         val effect = compile(sceneManifest(antialiasing = "taa", depthTexture = true))
         val evaluator = SceneEvaluator()
         val face = trackingFaceState()
@@ -102,20 +80,15 @@ class GovernorLivePathAaUnitTest {
 
         val governor = aaTestGovernor()
         var now = FIRST_FRAME_MS
-        var steps = 0
-        while (!governor.governorDisableTaa && steps < MAX_LADDER_STEPS) {
-            now = sustainOverloadAndTriggerStep(governor, now)
-            steps++
-        }
-        assertTrue(governor.governorDisableTaa)
+        repeat(MAX_LADDER_STEPS) { now = sustainOverloadAndTriggerStep(governor, now) }
 
-        val plan = governor.publishQualityPlan(effect)
-
-        // D4: the snapshot CompositionSurface now hands the render graph, and the plan the graph
-        // would have resolved for itself, must be the same object — live and still cannot disagree.
+        val planConfig = com.example.engine.runtime.RuntimeVisualConfig(
+            planId = "s1_1_plan",
+            variantId = "universal"
+        )
         val graph = RenderGraph()
-        graph.render(effect, face, evaluator, 64, 64, governor = governor, tierConfig = plan.config)
-        assertFalse("Explicit plan snapshot must disable TAA", graph.lastTaaActive)
+        graph.render(effect, face, evaluator, 64, 64, governor = governor, visualConfig = planConfig)
+        assertTrue("Plan-owned config carries no AA demotion; authored TAA stays active", graph.lastTaaActive)
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -123,7 +96,7 @@ class GovernorLivePathAaUnitTest {
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    fun governorAaStepDisablesSceneMsaaOnTheLivePath() {
+    fun governorOverloadNeverShedsSceneMsaaOnTheLivePath() {
         val effect = compile(sceneManifest(antialiasing = "msaa", depthTexture = false))
         val face = trackingFaceState()
 
@@ -142,32 +115,18 @@ class GovernorLivePathAaUnitTest {
             surface.lastResolvedSceneSamples
         )
 
-        // Walk the ladder until both AA halves are shed.
-        var steps = 0
-        while (!governor.governorDisableMsaa && steps < MAX_LADDER_STEPS) {
-            now = sustainOverloadAndTriggerStep(governor, now)
-            steps++
-        }
-        assertTrue(
-            "Governor must reach its MSAA demotion step within $MAX_LADDER_STEPS ladder steps",
-            governor.governorDisableMsaa
-        )
-
+        // Sustained overload must never shed MSAA.
+        repeat(MAX_LADDER_STEPS) { now = sustainOverloadAndTriggerStep(governor, now) }
         surface.renderFrame(face, dtSec = 0.016f, renderTimeSec = 0.033f, nowMs = now, governor = governor)
         assertEquals(
-            "S1-1: the ladder's AA step must actually drop the live scene target to 1x",
-            1,
+            "A01: legacy AA demotion is retired; authored 4x MSAA must remain requested",
+            4,
             surface.lastResolvedSceneSamples
         )
     }
 
-    /**
-     * Non-regression guard: this passes before *and* after the S1-1 fix, because the old code path
-     * also read the package's own tier array. It pins the other half of the contract — a package's
-     * static `disableMsaa` must keep reaching the live allocation once the plan takes over.
-     */
     @Test
-    fun staticTierDisableMsaaStillReachesTheLiveAllocation() {
+    fun legacyStaticTierDisableMsaaIsIgnoredByLiveAllocation() {
         val effect = compile(sceneManifest(antialiasing = "msaa", depthTexture = false))
         val face = trackingFaceState()
 
@@ -179,13 +138,13 @@ class GovernorLivePathAaUnitTest {
         surface.renderFrame(face, dtSec = 0.016f, renderTimeSec = 0f, nowMs = FIRST_FRAME_MS, governor = governor)
         assertEquals(4, surface.lastResolvedSceneSamples)
 
-        // A package tier that disables MSAA statically must still be honoured.
+        // A legacy package tier that disables MSAA must no longer reach the live allocation.
         val tiered = compile(sceneManifest(antialiasing = "msaa", depthTexture = false, tierDisableMsaa = true))
         surface.activeEffect = tiered
         surface.renderFrame(face, dtSec = 0.016f, renderTimeSec = 0.033f, nowMs = FIRST_FRAME_MS + 33L, governor = governor)
         assertEquals(
-            "A static tier disableMsaa must still reach the live allocation",
-            1,
+            "A01: legacy tier disableMsaa must be ignored; authored MSAA stays 4x",
+            4,
             surface.lastResolvedSceneSamples
         )
     }
@@ -197,13 +156,13 @@ class GovernorLivePathAaUnitTest {
     private fun aaTestGovernor() = PerformanceGovernor(
         context = null,
         isLowEndDevice = false,
-        // Reach the analysis-size floor so the ladder is not blocked short of the AA step.
+        // Reach the analysis-size floor so the tracker ladder is not blocked.
         minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
     )
 
     /**
-     * Advances past the dwell window and the demotion delay so exactly one ladder step fires, and
-     * returns the new clock. Mirrors the `feedWindowAt` style already used by the governor suite.
+     * Advances past the dwell window and the demotion delay so overload evaluation runs, and
+     * returns the new clock.
      */
     private fun sustainOverloadAndTriggerStep(governor: PerformanceGovernor, nowMs: Long): Long {
         var now = nowMs

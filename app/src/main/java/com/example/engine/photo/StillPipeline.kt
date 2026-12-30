@@ -2,15 +2,17 @@ package com.example.engine.photo
 
 import android.graphics.Bitmap
 import android.graphics.Matrix as AndroidMatrix
+import android.media.ExifInterface
 import android.opengl.EGL14
 import android.opengl.EGLContext
 import android.os.Debug
 import com.example.engine.capability.RuntimeExecutionSnapshot
+import com.example.engine.capture.CameraViewportGeometry
+import com.example.engine.capture.NormalizedCropRect
 import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometryProvider
-import com.example.engine.runtime.RuntimeControlConfigApplier
 import com.example.engine.runtime.RuntimeControlState
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.perception.FaceGeometrySnapshot
 import com.example.engine.perception.MultiFaceSupport
 import com.example.engine.scene.AnchorResolver
@@ -139,6 +141,35 @@ class StillPipeline(
                     outputBitmapBytes + inferenceBitmapBytes + transientOverlayBytes
     }
 
+    /** A08: explicit failure classification for still photo capture and rendering. */
+    enum class FailureCode {
+        JPEG_DECODE_FAILED,
+        CAMERA_CAPTURE_FAILED,
+        STALE_CAMERA_GENERATION,
+        PREVIEW_FALLBACK_UNAVAILABLE,
+        INVALID_EXECUTION_PLAN,
+        CONTRACT_FIDELITY_VIOLATION,
+        RENDER_FAILED
+    }
+
+    /**
+     * A08: explicit capture outcome separating valid captures, intentional no-face retake
+     * outcomes, and hard failures that must NEVER be silently saved.
+     */
+    sealed class CaptureOutcome {
+        data class Success(val result: PhotoResult) : CaptureOutcome()
+        data class NoFaceRetake(
+            val result: PhotoResult,
+            val reason: String,
+            val message: String
+        ) : CaptureOutcome()
+        data class Failed(
+            val reason: String,
+            val code: FailureCode,
+            val cause: Throwable? = null
+        ) : CaptureOutcome()
+    }
+
     /**
      * Authoritative result of a still photograph capture and evaluation.
      */
@@ -171,8 +202,26 @@ class StillPipeline(
         val planId: String? = null,
         val contractHash: String? = null,
         val variantId: String? = null,
-        val activationGeneration: Long = 0L
-    )
+        val activationGeneration: Long = 0L,
+        /** A08: non-null when capture/contract validation failed and the output must NOT be saved. */
+        val captureFailureReason: String? = null,
+        val captureFailureCode: FailureCode? = null
+    ) {
+        val isSaveable: Boolean get() = captureFailureReason == null
+
+        fun toCaptureOutcome(): CaptureOutcome = when {
+            captureFailureReason != null -> CaptureOutcome.Failed(
+                reason = captureFailureReason,
+                code = captureFailureCode ?: FailureCode.RENDER_FAILED
+            )
+            canOneTapRetake && noFaceReason == "NO_FACE_DETECTED" -> CaptureOutcome.NoFaceRetake(
+                result = this,
+                reason = noFaceReason,
+                message = userNotificationMessage ?: NO_FACE_USER_MESSAGE
+            )
+            else -> CaptureOutcome.Success(this)
+        }
+    }
 
     /**
      * BUG-06: the photo runtime is isolated from live preview. Each capture gets its own
@@ -212,7 +261,17 @@ class StillPipeline(
         stillInferenceOverrideMulti: ((Bitmap, Int, Boolean, Long) -> List<FaceGeometrySnapshot>)? = null,
         runtimeSnapshot: RuntimeExecutionSnapshot? = null,
         /** X5.4: certified runtime-control state pinned at the capture request for this plan. */
-        runtimeControlState: RuntimeControlState? = null
+        runtimeControlState: RuntimeControlState? = null,
+        /**
+         * A07: optional normalized CameraX/buffer crop rect in raw capture coordinates, applied
+         * ONCE before rotation and FILL_CENTER viewport fitting (matching preview & analysis).
+         */
+        sourceCropRect: NormalizedCropRect? = null,
+        /**
+         * A07: optional EXIF orientation tag when callers pass raw JPEG bitmaps directly without
+         * pre-reconciling via [CameraViewportGeometry.reconcileStillCaptureGeometry].
+         */
+        exifOrientation: Int = ExifInterface.ORIENTATION_UNDEFINED
     ): PhotoResult {
         val runtime = Runtime.getRuntime()
         val heapBefore = runtime.totalMemory() - runtime.freeMemory()
@@ -232,16 +291,42 @@ class StillPipeline(
 
         val rawW = rawCaptureBitmap.width.coerceAtLeast(1)
         val rawH = rawCaptureBitmap.height.coerceAtLeast(1)
-        val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+        val reconciled = CameraViewportGeometry.reconcileStillCaptureGeometry(
+            decodedWidth = rawW,
+            decodedHeight = rawH,
+            proxyWidth = rawW,
+            proxyHeight = rawH,
+            proxyCropRect = sourceCropRect?.takeIf { !it.isFullFrame }?.toPixelRect(rawW, rawH),
+            imageInfoRotationDegrees = rotationDegrees,
+            exifOrientation = exifOrientation,
+            isFrontCamera = isFrontCamera,
+            sourceAlreadyMirrored = sourceAlreadyMirrored,
+            targetAspectRatio = targetAspectRatio
+        )
+        val normalizedRotation = reconciled.effectiveRotationDegrees
+        val effectiveSourceAlreadyMirrored = reconciled.effectiveSourceAlreadyMirrored
+
+        // Step 0 (A07): apply reconciled raw-buffer CameraX cropRect ONCE before rotation,
+        // matching MediaPipeFaceGeometryProvider and CameraInputSurface.
+        val preCroppedBmp = if (!reconciled.bufferCropRect.isFullFrame) {
+            val px = reconciled.bufferCropRect.toPixelRect(rawW, rawH)
+            cropBitmapRegion(rawCaptureBitmap, px.left, px.top, px.width(), px.height())
+        } else {
+            rawCaptureBitmap
+        }
+        sampleHeapPeak()
 
         // Step 1: Rotate upright and bound long edge to maxOutputLongEdgePx (without mirroring yet,
         // so still inference receives unmirrored sensor orientation matching ImageAnalysis)
         val uprightUnmirroredBmp = prepareUprightUnmirroredBitmap(
-            source = rawCaptureBitmap,
+            source = preCroppedBmp,
             rotationDegrees = normalizedRotation,
-            sourceAlreadyMirrored = sourceAlreadyMirrored,
+            sourceAlreadyMirrored = effectiveSourceAlreadyMirrored,
             isFrontCamera = isFrontCamera
         )
+        if (preCroppedBmp !== rawCaptureBitmap && preCroppedBmp !== uprightUnmirroredBmp && !preCroppedBmp.isRecycled) {
+            preCroppedBmp.recycle()
+        }
         sampleHeapPeak()
 
         val orientedW = uprightUnmirroredBmp.width
@@ -349,6 +434,51 @@ class StillPipeline(
             .toList()
         val hasValidPose = validSnapshots.isNotEmpty()
 
+        // XACA A01: an xfilter/4 effect without a pinned ExecutionPlan fails closed BEFORE the
+        // no-face/authored fallback can return a saveable result (even when no face was detected).
+        if (effect != null && effect.visualContract != null && pinnedSnapshot?.executionPlan == null) {
+            val reason = "XACA still photo rejected: xfilter/4 package '${effect.packageId}' has no pinned ExecutionPlan"
+            android.util.Log.w("StillPipeline", reason)
+            val emptyPhotoState = FaceState.EMPTY.copy(
+                timestampNs = captureTimestampNs,
+                imageWidth = fullW,
+                imageHeight = fullH,
+                isFrontCamera = isFrontCamera
+            )
+            val heapAfter = runtime.totalMemory() - runtime.freeMemory()
+            val outBytes = basePhotoBmp.allocationByteCount.toLong()
+            return PhotoResult(
+                bitmap = basePhotoBmp,
+                faceDetected = hasValidPose,
+                effectApplied = false,
+                freshFaceState = emptyPhotoState,
+                downsampleTransform = downsampleTransform,
+                backendUsed = OffscreenRenderer.RenderBackend.CPU_FALLBACK,
+                renderedNodeCount = 0,
+                settledPhotoReport = null,
+                sharingReport = offscreenRenderer.getSharingReport(),
+                usedFreshInference = true,
+                ignoredPreviewPose = true,
+                noFaceReason = if (!hasValidPose) "NO_FACE_DETECTED" else null,
+                userNotificationMessage = null,
+                canOneTapRetake = false,
+                memoryTelemetry = buildMemoryTelemetry(
+                    heapBefore = heapBefore,
+                    heapPeak = max(heapPeak, heapAfter),
+                    heapAfter = heapAfter,
+                    outputBitmapBytes = outBytes,
+                    inferenceBitmapBytes = inferenceBytes,
+                    transientOverlayBytes = 0L
+                ),
+                planId = pinnedPlanId,
+                contractHash = pinnedContractHash,
+                variantId = pinnedVariantId,
+                activationGeneration = pinnedActivationGeneration,
+                captureFailureReason = reason,
+                captureFailureCode = FailureCode.INVALID_EXECUTION_PLAN
+            )
+        }
+
         // Step 6: No-Face Policy (README Section 16 point 5) — save without effect, notify user, offer one-tap retake
         if (!hasValidPose || effect == null) {
             val emptyPhotoState = FaceState.EMPTY.copy(
@@ -404,41 +534,109 @@ class StillPipeline(
         }
         val freshFaceState = authoritativeStates.first()
 
-        // D4/X5.3: capture one immutable plan snapshot for this capture. Both the photo evaluation
-        // and the offscreen render below consume this exact snapshot rather than re-resolving the
-        // tier. Plan-backed XACA execution uses the pinned authored configuration and never reads
-        // legacy tierOverrides/activeTier.
+        // XACA A01/A03: resolve the immutable capture visual configuration strictly from the pinned
+        // ExecutionPlan + certified RuntimeControlState. An xfilter/4 package without a pinned
+        // ExecutionPlan fails closed (never falls back to legacy tier overrides or hardcoded Tier A).
         val pinnedPlan = pinnedSnapshot?.executionPlan
         val pinnedXacaPlan = pinnedPlan != null
-        val qualityPlan = if (pinnedXacaPlan) null else governor?.currentQualityPlan(effect)
-        val tierConfig = if (pinnedPlan != null) {
-            // X5.4: apply the exact certified control state pinned at capture request (or the
-            // governor's current state for this same plan). Uncertified controls never apply.
-            val controlState = runtimeControlState ?: governor?.runtimeControlStateFor(pinnedPlan)
-            RuntimeControlConfigApplier.apply(
-                base = TierPolicy.xacaPinnedConfig(),
-                plan = pinnedPlan,
-                state = controlState
+        if (effect.visualContract != null && pinnedPlan == null) {
+            val reason = "XACA still photo rejected: xfilter/4 package '${effect.packageId}' has no pinned ExecutionPlan"
+            android.util.Log.w("StillPipeline", reason)
+            val heapAfter = runtime.totalMemory() - runtime.freeMemory()
+            val outBytes = basePhotoBmp.allocationByteCount.toLong()
+            return PhotoResult(
+                bitmap = basePhotoBmp,
+                faceDetected = true,
+                effectApplied = false,
+                freshFaceState = freshFaceState,
+                downsampleTransform = downsampleTransform,
+                backendUsed = OffscreenRenderer.RenderBackend.CPU_FALLBACK,
+                renderedNodeCount = 0,
+                settledPhotoReport = null,
+                sharingReport = offscreenRenderer.getSharingReport(),
+                usedFreshInference = true,
+                ignoredPreviewPose = true,
+                noFaceReason = null,
+                userNotificationMessage = null,
+                canOneTapRetake = false,
+                memoryTelemetry = buildMemoryTelemetry(
+                    heapBefore = heapBefore,
+                    heapPeak = max(heapPeak, heapAfter),
+                    heapAfter = heapAfter,
+                    outputBitmapBytes = outBytes,
+                    inferenceBitmapBytes = inferenceBytes,
+                    transientOverlayBytes = 0L
+                ),
+                additionalFaceStates = authoritativeStates.drop(1),
+                planId = pinnedPlanId,
+                contractHash = pinnedContractHash,
+                variantId = pinnedVariantId,
+                activationGeneration = pinnedActivationGeneration,
+                captureFailureReason = reason,
+                captureFailureCode = FailureCode.INVALID_EXECUTION_PLAN
             )
-        } else {
-            qualityPlan?.config
         }
-        val effectiveTier = tierConfig
-            ?: TierPolicy.legacyResolvedConfig(effect, 1024)
+        val effectiveConfig = if (pinnedPlan != null) {
+            val controlState = runtimeControlState ?: governor?.runtimeControlStateFor(pinnedPlan)
+            RuntimeVisualConfig.fromExecutionPlan(pinnedPlan, controlState)
+        } else {
+            RuntimeVisualConfig.AUTHORED_DEFAULT
+        }
 
         // Step 8: Evaluate on photo-owned runtime copies so the live preview's CompiledEffect is
         // never reset or mutated on the photo worker (photo/live runtime isolation). Each face gets
         // its own runtime (signals, slots, behaviors), evaluator and anchor resolver.
+        // A03: enforce the exact bound ExecutionPlan closure before photo evaluation/restore.
+        val boundPhotoBaseEffect: CompiledEffect = if (pinnedPlan != null && effect.visualContract != null) {
+            when (val bound = com.example.engine.capability.ExecutionPlanBinder.bind(pinnedPlan, effect)) {
+                is com.example.engine.capability.ExecutionPlanBindingResult.Bound -> bound.effect
+                is com.example.engine.capability.ExecutionPlanBindingResult.Invalid -> {
+                    val reason = "Invalid execution plan '${pinnedPlan.planId}': ${bound.reason}"
+                    android.util.Log.w("StillPipeline", "Still photo rejected: $reason")
+                    val heapAfter = runtime.totalMemory() - runtime.freeMemory()
+                    val outBytes = basePhotoBmp.allocationByteCount.toLong()
+                    return PhotoResult(
+                        bitmap = basePhotoBmp,
+                        faceDetected = true,
+                        effectApplied = false,
+                        freshFaceState = freshFaceState,
+                        downsampleTransform = downsampleTransform,
+                        backendUsed = OffscreenRenderer.RenderBackend.CPU_FALLBACK,
+                        renderedNodeCount = 0,
+                        settledPhotoReport = null,
+                        sharingReport = offscreenRenderer.getSharingReport(),
+                        usedFreshInference = true,
+                        ignoredPreviewPose = true,
+                        noFaceReason = null,
+                        userNotificationMessage = null,
+                        canOneTapRetake = false,
+                        memoryTelemetry = buildMemoryTelemetry(
+                            heapBefore = heapBefore,
+                            heapPeak = max(heapPeak, heapAfter),
+                            heapAfter = heapAfter,
+                            outputBitmapBytes = outBytes,
+                            inferenceBitmapBytes = inferenceBytes,
+                            transientOverlayBytes = 0L
+                        ),
+                        additionalFaceStates = authoritativeStates.drop(1),
+                        planId = pinnedPlanId,
+                        contractHash = pinnedContractHash,
+                        variantId = pinnedVariantId,
+                        activationGeneration = pinnedActivationGeneration,
+                        captureFailureReason = reason,
+                        captureFailureCode = FailureCode.INVALID_EXECUTION_PLAN
+                    )
+                }
+            }
+        } else {
+            effect
+        }
         val photoRuntimeEffects = ArrayList<CompiledEffect>(authoritativeStates.size)
         val photoEvaluators = ArrayList<SceneEvaluator>(authoritativeStates.size)
         var primaryReport: BehaviorRunner.PhotoEvaluationReport? = null
         val additionalReports = ArrayList<BehaviorRunner.PhotoEvaluationReport>(authoritativeStates.size - 1)
         for ((index, state) in authoritativeStates.withIndex()) {
-            val runtimeEffect = effect.newRuntimeInstance()
-            // Legacy photo runtime copy; plan-backed XACA consumes the resolved config directly.
-            if (!pinnedXacaPlan) {
-                TierPolicy.setLegacyActiveTier(runtimeEffect, effectiveTier.tierId)
-            }
+            val runtimeEffect = boundPhotoBaseEffect.newRuntimeInstance()
             val evaluator = createPhotoEvaluator(runtimeEffect)
             photoRuntimeEffects.add(runtimeEffect)
             photoEvaluators.add(evaluator)
@@ -447,7 +645,7 @@ class StillPipeline(
                 freshFaceState = state,
                 evaluator = evaluator,
                 governor = governor,
-                tierConfig = effectiveTier
+                visualConfig = effectiveConfig
             )
             if (index == 0) primaryReport = report else additionalReports.add(report)
         }
@@ -473,14 +671,33 @@ class StillPipeline(
             evaluator = photoEvaluators.first(),
             sharedContext = sharedEglContext,
             forceCpuFallback = forceCpuFallback,
-            tierMaxTexSize = effectiveTier.textureMaxSize,
-            tierConfig = effectiveTier,
+            tierMaxTexSize = effectiveConfig.textureMaxSize,
+            visualConfig = effectiveConfig,
             additionalInstances = additionalInstances
         )
         sampleHeapPeak()
 
         if (renderOutput.bitmap !== basePhotoBmp && basePhotoBmp !== rawCaptureBitmap && !basePhotoBmp.isRecycled) {
             basePhotoBmp.recycle()
+        }
+
+        // A08: for plan-backed XACA captures, permit CPU_FALLBACK ONLY when every required
+        // visual-contract effect remains supported and rendered. Never silently save degraded
+        // output with missing required effects (e.g., dropped facial transfer, GPU-only post,
+        // occluder depth masking, or custom GPU passes).
+        val contractViolationReason: String? = if (pinnedXacaPlan &&
+            boundPhotoBaseEffect.visualContract != null &&
+            renderOutput.backendUsed == OffscreenRenderer.RenderBackend.CPU_FALLBACK
+        ) {
+            validateXacaCpuFallbackFidelity(
+                effect = photoRuntimeEffects.first(),
+                evaluator = photoEvaluators.first(),
+                renderOutput = renderOutput,
+                renderedNodeIds = offscreenRenderer.lastRenderedNodeIds.toSet(),
+                missingAssetNodeIds = offscreenRenderer.lastMissingAssetNodeIds.toSet()
+            )
+        } else {
+            null
         }
 
         val heapAfter = runtime.totalMemory() - runtime.freeMemory()
@@ -497,7 +714,7 @@ class StillPipeline(
         return PhotoResult(
             bitmap = renderOutput.bitmap,
             faceDetected = true,
-            effectApplied = renderOutput.renderedNodeCount > 0,
+            effectApplied = contractViolationReason == null && renderOutput.renderedNodeCount > 0,
             freshFaceState = freshFaceState,
             downsampleTransform = downsampleTransform,
             backendUsed = renderOutput.backendUsed,
@@ -516,8 +733,93 @@ class StillPipeline(
             planId = pinnedPlanId,
             contractHash = pinnedContractHash,
             variantId = pinnedVariantId,
-            activationGeneration = pinnedActivationGeneration
+            activationGeneration = pinnedActivationGeneration,
+            captureFailureReason = contractViolationReason,
+            captureFailureCode = if (contractViolationReason != null) FailureCode.CONTRACT_FIDELITY_VIOLATION else null
         )
+    }
+
+    /**
+     * A08: validates that CPU fallback satisfied every required visual-contract effect for an
+     * XACA execution plan. Returns null when faithful, or an explicit violation reason when any
+     * required effect requires GPU-only execution or failed to render.
+     */
+    private fun validateXacaCpuFallbackFidelity(
+        effect: CompiledEffect,
+        evaluator: SceneEvaluator,
+        renderOutput: OffscreenRenderer.OffscreenRenderOutput,
+        renderedNodeIds: Set<String>,
+        missingAssetNodeIds: Set<String>
+    ): String? {
+        val contract = effect.visualContract ?: return null
+        if (renderOutput.facialTransferUnavailable) {
+            return "XACA capture requires GPU rendering: facial texture transfer is unavailable on CPU fallback"
+        }
+        val nodesById = effect.nodes.associateBy { it.id }
+        val passesById = effect.passGraph.passes.associateBy { it.id }
+        for (req in contract.requiredEffects) {
+            for (assetId in req.assets) {
+                val asset = effect.assets[assetId]
+                val file = asset?.localPath?.let { java.io.File(it) }
+                if (asset == null || file == null || !file.exists() || file.length() <= 0L) {
+                    return "XACA required effect '${req.id}' is missing required asset '$assetId' on CPU fallback"
+                }
+            }
+            for (matId in req.materials) {
+                if (effect.materials[matId]?.facialTransfer != null) {
+                    return "XACA required effect '${req.id}' uses facial transfer material '$matId', which is unsupported on CPU fallback"
+                }
+            }
+            for (passId in req.passes) {
+                val passNode = passesById[passId] ?: continue
+                if (!effect.passGraph.isPassEnabled(passNode)) continue
+                val template = passNode.templateId
+                val isCpuSupportedRecolor = template == "recolor@1" ||
+                    template == "pass.recolor@1" ||
+                    template == "pixel.recolor@1" ||
+                    template == "eyeColor@1"
+                val baseTemplate = template.substringBefore('@')
+                val isCpuSupportedPost = baseTemplate in com.example.engine.render.PostRenderer.CPU_SUPPORTED_POST_EFFECTS
+                if (!isCpuSupportedRecolor && !isCpuSupportedPost) {
+                    return "XACA required effect '${req.id}' requires GPU pass '$passId' ('$template'), unsupported on CPU fallback"
+                }
+            }
+            for (nodeId in req.nodes) {
+                val node = nodesById[nodeId] ?: continue
+                if (node.index !in evaluator.isNodeVisible.indices || !evaluator.isNodeVisible[node.index]) continue
+                if (!node.baseVisible) continue
+                if (nodeId in missingAssetNodeIds) {
+                    return "XACA required effect '${req.id}' node '$nodeId' could not load its declared asset on CPU fallback"
+                }
+                val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
+                if (mat?.facialTransfer != null) {
+                    return "XACA required effect '${req.id}' node '$nodeId' requires GPU facial transfer"
+                }
+                when (node.type) {
+                    "group", "overlay" -> Unit // groups are non-drawable; overlays are display-only (R2)
+                    "occluder" -> {
+                        return "XACA required effect '${req.id}' node '$nodeId' requires GPU depth occluder, unsupported on CPU fallback"
+                    }
+                    "post" -> {
+                        val postName = node.postEffect?.substringBefore('@') ?: ""
+                        if (postName !in com.example.engine.render.PostRenderer.CPU_SUPPORTED_POST_EFFECTS) {
+                            return "XACA required effect '${req.id}' post node '$nodeId' ('$postName') requires GPU rendering"
+                        }
+                        if (node.id !in renderedNodeIds) {
+                            return "XACA required effect '${req.id}' post node '$nodeId' did not render on CPU fallback"
+                        }
+                    }
+                    else -> {
+                        val opacity = (effect.propertySlots.opacity[node.index] *
+                            effect.propertySlots.visible[node.index]).coerceIn(0f, 1f)
+                        if (opacity > 0.001f && node.id !in renderedNodeIds) {
+                            return "XACA required effect '${req.id}' node '$nodeId' ('${node.type}') failed to render on CPU fallback"
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     /** Category 10 W1: the single still-pose validity rule used for every detected face. */
@@ -597,18 +899,12 @@ class StillPipeline(
         effect: CompiledEffect,
         freshFaceState: FaceState,
         evaluator: SceneEvaluator? = null,
-        governor: PerformanceGovernor? = null,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null
+        @Suppress("UNUSED_PARAMETER") governor: PerformanceGovernor? = null,
+        @Suppress("UNUSED_PARAMETER") visualConfig: RuntimeVisualConfig? = null
     ): BehaviorRunner.PhotoEvaluationReport {
         // BUG-06: when the caller does not supply an evaluator, build a photo-local one so direct
         // calls are isolated from the live preview's mutable anchor resolver as well.
         val photoEvaluator = evaluator ?: createPhotoEvaluator(effect)
-        // D4: the photo policy reads the same session/capture plan snapshot the caller resolved.
-        val effectiveTier = tierConfig
-            ?: governor?.currentQualityPlan(effect)?.config
-            ?: TierPolicy.legacyAppliedConfig(effect, 1024)
-        val disabledBehaviors: Set<String> = effectiveTier.disabledBehaviors
-        val hiddenNodes: Set<Int> = effectiveTier.hideNodes
 
         // Reset mutable slots & transient preview state for deterministic photo output
         effect.reset()
@@ -623,15 +919,13 @@ class StillPipeline(
             photoPolicy = effect.photoPolicy,
             signalBus = effect.signalBus,
             faceState = freshFaceState,
-            slots = effect.propertySlots,
-            disabledBehaviors = disabledBehaviors,
-            hiddenNodes = hiddenNodes
+            slots = effect.propertySlots
         )
 
         // BUG-04: preview/capture parity — a still capture evaluates the settled pose, never the
         // live attachment's damped (lagging) filter state.
         photoEvaluator.resetAttachmentDamping()
-        photoEvaluator.evaluate(effect, freshFaceState, effect.propertySlots, effectiveTier)
+        photoEvaluator.evaluate(effect, freshFaceState, effect.propertySlots)
         return photoReport
     }
 
@@ -744,16 +1038,74 @@ class StillPipeline(
             return source
         }
 
-        val matrix = AndroidMatrix().apply {
-            if (rotationDegrees != 0) {
-                postRotate(rotationDegrees.toFloat())
-            }
-            if (unmirrorX < 0f || boundScale != 1.0f) {
-                postScale(unmirrorX * boundScale, boundScale)
-            }
+        // Exact lossless 90/180/270 pixel rotation so upright orientation is pixel-accurate on
+        // every Android device and headless Robolectric JVM without bilinear rotation blur.
+        var current = if (rotationDegrees != 0) {
+            rotateBitmapClockwiseExact(source, rotationDegrees)
+        } else {
+            source
         }
-        val transformed = Bitmap.createBitmap(source, 0, 0, srcW, srcH, matrix, true)
-        return ensurePixelBufferBacked(transformed, source)
+        if (unmirrorX < 0f) {
+            val unmirrored = mirrorBitmapHorizontally(current)
+            if (current !== source && !current.isRecycled) current.recycle()
+            current = unmirrored
+        }
+        if (boundScale != 1.0f) {
+            val scaledW = (current.width * boundScale).roundToInt().coerceAtLeast(1)
+            val scaledH = (current.height * boundScale).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(current, scaledW, scaledH, true)
+            val backed = ensurePixelBufferBacked(scaled, current)
+            if (current !== source && current !== backed && !current.isRecycled) current.recycle()
+            current = backed
+        }
+        return current
+    }
+
+    private fun rotateBitmapClockwiseExact(source: Bitmap, rotationDegrees: Int): Bitmap {
+        val rot = CameraViewportGeometry.normalizeRotationDegrees(rotationDegrees)
+        if (rot == 0) return source
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+        val dstW = if (rot == 90 || rot == 270) srcH else srcW
+        val dstH = if (rot == 90 || rot == 270) srcW else srcH
+        val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        return try {
+            val srcPixels = IntArray(srcW * srcH)
+            val dstPixels = IntArray(dstW * dstH)
+            source.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+            when (rot) {
+                90 -> {
+                    for (y in 0 until srcH) {
+                        val dstX = srcH - 1 - y
+                        val srcRow = y * srcW
+                        for (x in 0 until srcW) {
+                            dstPixels[x * dstW + dstX] = srcPixels[srcRow + x]
+                        }
+                    }
+                }
+                180 -> {
+                    for (y in 0 until srcH) {
+                        val dstRow = (srcH - 1 - y) * dstW
+                        val srcRow = y * srcW
+                        for (x in 0 until srcW) {
+                            dstPixels[dstRow + (srcW - 1 - x)] = srcPixels[srcRow + x]
+                        }
+                    }
+                }
+                270 -> {
+                    for (y in 0 until srcH) {
+                        val srcRow = y * srcW
+                        for (x in 0 until srcW) {
+                            dstPixels[(srcW - 1 - x) * dstW + y] = srcPixels[srcRow + x]
+                        }
+                    }
+                }
+            }
+            out.setPixels(dstPixels, 0, dstW, 0, 0, dstW, dstH)
+            out
+        } catch (_: Throwable) {
+            out
+        }
     }
 
     private fun cloneBitmapSafe(source: Bitmap): Bitmap {
@@ -839,35 +1191,19 @@ class StillPipeline(
     )
 
     private fun centerCropWithOffsets(source: Bitmap, targetAspect: Float?): CropOutcome {
-        if (targetAspect == null || targetAspect <= 0f || !targetAspect.isFinite()) {
-            return CropOutcome(source, 0, 0)
-        }
         val w = source.width
         val h = source.height
         if (w <= 0 || h <= 0) return CropOutcome(source, 0, 0)
-
-        val currentAspect = w.toFloat() / h.toFloat()
-        if (abs(currentAspect - targetAspect) < 0.01f) {
+        // A07: shared FILL_CENTER pixel crop calculation (matches CameraInputSurface & FacePoseAdapter).
+        val box = CameraViewportGeometry.computeFillCenterPixelCrop(w, h, targetAspect)
+        if (box.leftPx == 0 && box.topPx == 0 && box.widthPx == w && box.heightPx == h) {
             return CropOutcome(source, 0, 0)
         }
-
-        return if (currentAspect > targetAspect) {
-            val newW = (h * targetAspect).roundToInt().coerceIn(1, w)
-            val left = ((w - newW) / 2).coerceAtLeast(0)
-            CropOutcome(
-                bitmap = cropBitmapRegion(source, left, 0, newW, h),
-                cropLeftPx = left,
-                cropTopPx = 0
-            )
-        } else {
-            val newH = (w / targetAspect).roundToInt().coerceIn(1, h)
-            val top = ((h - newH) / 2).coerceAtLeast(0)
-            CropOutcome(
-                bitmap = cropBitmapRegion(source, 0, top, w, newH),
-                cropLeftPx = 0,
-                cropTopPx = top
-            )
-        }
+        return CropOutcome(
+            bitmap = cropBitmapRegion(source, box.leftPx, box.topPx, box.widthPx, box.heightPx),
+            cropLeftPx = box.leftPx,
+            cropTopPx = box.topPx
+        )
     }
 
     fun centerCropToAspect(source: Bitmap, targetAspect: Float): Bitmap {

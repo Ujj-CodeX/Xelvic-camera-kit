@@ -3,8 +3,6 @@ package com.example
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.PerformanceGovernor.DegradationStep
 import com.example.engine.governor.PerformanceGovernor.LoadCause
-import com.example.engine.governor.PerformanceGovernor.RenderCostApplicability
-import com.example.engine.governor.PerformanceGovernor.Tier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,12 +13,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Low-end performance correction — WS-2: bottleneck-aware governor arbitration.
+ * Low-end performance correction — WS-2 + XACA A01: bottleneck-aware governor arbitration.
  *
- * Pins: bounded urgency across rapid filter switches without state leakage, no-op step skipping,
- * GPU vs CPU/tracker arbitration with fresh epoch-scoped attribution and conservative fallback,
- * the 60 Hz overload threshold, display-capped suppression, warm-up reconciliation, recovery and
- * thread-safe reset handoff.
+ * Pins: bounded urgency across rapid filter switches without state leakage, measured-contention-only
+ * tracker steps, GPU vs CPU/tracker arbitration with fresh epoch-scoped attribution, the 60 Hz
+ * overload threshold, display-capped suppression, warm-up reconciliation, recovery and thread-safe
+ * reset handoff.
+ *
+ * A01 migration: the legacy render-cost ladder (AA/OIT/tier/texture/occluder demotion) is retired.
+ * Only independent tracker cadence/analysis safety steps can degrade; GPU-only overload and unknown
+ * attribution never touch the tracker, and no visual state is mutated by the governor.
  */
 class Category9LowEndWs2GovernorArbitrationUnitTest {
 
@@ -30,7 +32,11 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
         lowEnd: Boolean = false,
         cadenceMs: Float = Float.NaN
     ): PerformanceGovernor {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = lowEnd)
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = lowEnd,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
         gov.reset(nowMs = 0L)
         if (cadenceMs.isFinite()) gov.setDisplayCadenceMs(cadenceMs)
         return gov
@@ -43,8 +49,8 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
     }
 
     /**
-     * Feeds overloaded frames from [startMs] every 50 ms until a degradation step fires, returning
-     * the timestamp of the first step (or null if none fired before [endMs]).
+     * Feeds overloaded frames from [startMs] every 50 ms until a tracker degradation step fires,
+     * returning the timestamp of the first step (or null if none fired before [endMs]).
      */
     private fun overloadUntilStep(
         gov: PerformanceGovernor,
@@ -66,9 +72,8 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    fun rapidSwitchTourCarriesBoundedUrgencyToHeavyFiltersOnly() {
+    fun rapidSwitchTourCarriesBoundedUrgencyForTrackerContentionOnly() {
         val gov = governor(cadenceMs = panel60Ms)
-        gov.setRenderCostApplicability(RenderCostApplicability(hasTaa = true, hasMsaa = false, hasOit = false))
         val heavy = listOf("rainbow_daydream", "botanical_blush_hybrid", "ref_natural_beauty", "light_lens")
         val light = listOf("ref_astc_texture", "ref_realistic_eyewear", "multi_prop")
         val dwells = longArrayOf(1_000L, 2_000L, 3_000L, 5_000L, 1_500L, 2_500L, 4_000L, 1_200L, 3_500L, 2_000L, 4_500L, 1_800L)
@@ -88,15 +93,15 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
                     displayCapped = false,
                     cadenceMs = panel60Ms,
                     atMs = now,
-                    loadCause = LoadCause.GPU_BOUND
+                    loadCause = LoadCause.CPU_BOUND
                 )
                 val stepAt = overloadUntilStep(gov, now + 50L, now + 2_500L)
-                assertNotNull("$pkg: an applicable GPU-relief step must fire within 2.5 s of entry", stepAt)
+                assertNotNull("$pkg: a tracker safety step must fire within 2.5 s of entry", stepAt)
                 assertTrue(
-                    "$pkg: a GPU-bound frame must not demote the CPU tracker first",
-                    gov.targetTrackerCadenceHz == PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
+                    "$pkg: overloading contest must take the tracker cadence step",
+                    gov.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
                 )
-                assertEquals(DegradationStep.AA_QUALITY, gov.lastDegradationStep)
+                assertEquals(DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE, gov.lastDegradationStep)
                 // Move on to the next filter after the step.
                 now = stepAt!! + 200L
             } else {
@@ -110,53 +115,55 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
                 assertEquals("$pkg: a healthy filter must not be demoted", DegradationStep.NONE, gov.lastDegradationStep)
             }
         }
+        assertNoLegacyVisualState()
     }
 
     @Test
     fun switchResetClearsPackageStateAndOldAttributionWithoutLeaking() {
         val gov = governor(cadenceMs = panel60Ms)
-        gov.packageMinTier = "B"
         gov.applyPackageFrameBudget(20f)
-        gov.reportFrameAttribution(displayCapped = true, cadenceMs = 40f, atMs = 3_100L, loadCause = LoadCause.GPU_BOUND)
+        gov.reportFrameAttribution(displayCapped = false, cadenceMs = panel60Ms, atMs = 3_100L, loadCause = LoadCause.CPU_BOUND)
         // Overload so the transition reason is populated.
         var t = 3_100L
         while (gov.lastDegradationStep == DegradationStep.NONE && t < 9_000L) {
             feed(gov, 50f, t)
             t += 50L
         }
-        assertNotNull(gov.lastDegradationStep.takeIf { it != DegradationStep.NONE })
+        assertTrue(gov.lastDegradationStep != DegradationStep.NONE)
         val oldGeneration = gov.sessionGeneration
+        val oldCadence = gov.targetTrackerCadenceHz
 
         gov.resetForLensSwitch(t, "new_lens")
 
-        assertNull("content floor is package-scoped and must not leak", gov.packageMinTier)
         assertNull("frame budget is package-scoped and must not leak", gov.packageMaxFrameMsP95)
-        assertNull("published plan is package-scoped and must not leak", gov.publishedQualityPlan)
         assertEquals(DegradationStep.NONE, gov.lastDegradationStep)
         assertEquals("none", gov.lastTransitionReason)
         assertFalse(gov.frameP95SuppressedByDisplayCap)
         assertTrue(gov.sessionGeneration > oldGeneration)
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
 
         // A late attribution report tagged with the previous generation is dropped.
         gov.reportFrameAttribution(
             displayCapped = false,
             cadenceMs = panel60Ms,
             atMs = t + 100L,
-            loadCause = LoadCause.GPU_BOUND,
+            loadCause = LoadCause.CPU_BOUND,
             sessionGeneration = oldGeneration
         )
         // With no fresh attribution the fallback must never reduce tracker cadence without measured
-        // contention: the applicable render-cost step fires and the tracker stays at 30 Hz.
+        // contention, and there is no visual render ladder to fall back to.
         val stepAt = overloadUntilStep(gov, t + 100L, t + 2_500L)
-        assertNotNull(stepAt)
+        assertNull("Stale attribution must never trigger a demotion", stepAt)
         assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
-        assertEquals(DegradationStep.AA_QUALITY, gov.lastDegradationStep)
+        assertEquals(DegradationStep.NONE, gov.lastDegradationStep)
+        assertTrue(oldCadence < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ)
     }
 
     @Test
     fun switchUrgencyExpiresWhenTheNewFilterStaysHealthy() {
         val gov = governor(cadenceMs = panel60Ms)
-        // Overload the first filter.
+        // Overload the first filter with demonstrated CPU contention.
+        gov.reportFrameAttribution(displayCapped = false, cadenceMs = panel60Ms, atMs = 3_100L, loadCause = LoadCause.CPU_BOUND)
         var t = 3_100L
         while (gov.lastDegradationStep == DegradationStep.NONE && t < 9_000L) {
             feed(gov, 50f, t)
@@ -174,7 +181,9 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
         }
         assertEquals(DegradationStep.NONE, gov.lastDegradationStep)
 
-        // Now overload: with the urgency expired, the normal demote delay (1.5 s) applies again.
+        // Now overload with fresh CPU contention: with the urgency expired, the normal demote delay
+        // (1.5 s) applies again.
+        gov.reportFrameAttribution(displayCapped = false, cadenceMs = panel60Ms, atMs = healthy, loadCause = LoadCause.CPU_BOUND)
         var t2 = healthy
         while (t2 < healthy + 1_400L) {
             feed(gov, 50f, t2)
@@ -188,37 +197,32 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // No-op skipping
+    // GPU-only overload never degrades the tracker or visuals
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    fun inertAaAndOitStepsAreSkippedDuringGpuBoundOverload() {
+    fun inertVisualStepsAreRetiredDuringGpuBoundOverload() {
         val gov = governor(cadenceMs = panel60Ms)
-        gov.setRenderCostApplicability(RenderCostApplicability(hasTaa = false, hasMsaa = false, hasOit = false))
         gov.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.GPU_BOUND)
 
         val stepAt = overloadUntilStep(gov, 3_100L, 9_000L)
-        assertNotNull(stepAt)
-        assertFalse("Inert TAA step must be skipped", gov.governorDisableTaa)
-        assertFalse("Inert MSAA step must be skipped", gov.governorDisableMsaa)
-        assertFalse("Inert OIT step must be skipped", gov.governorDisableOit)
-        assertEquals("The first applicable GPU-relief step is the package tier", DegradationStep.PACKAGE_TIER_AND_BEHAVIORS, gov.lastDegradationStep)
-        assertEquals(Tier.B, gov.currentTier)
-        assertEquals("Tracker cadence is not a GPU relief", PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
+        assertNull("A01: GPU-only overload must not trigger any legacy visual or tracker step", stepAt)
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
         assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+        assertEquals(DegradationStep.NONE, gov.lastDegradationStep)
+        assertNoLegacyVisualState()
     }
 
     @Test
-    fun onlyTheRequestedAaStepIsShed() {
+    fun cpuBoundOverloadShedsOnlyTrackerCadenceFirst() {
         val gov = governor(cadenceMs = panel60Ms)
-        gov.setRenderCostApplicability(RenderCostApplicability(hasTaa = false, hasMsaa = true, hasOit = false))
-        gov.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.GPU_BOUND)
+        gov.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.CPU_BOUND)
 
         assertNotNull(overloadUntilStep(gov, 3_100L, 9_000L))
-        assertFalse(gov.governorDisableTaa)
-        assertTrue(gov.governorDisableMsaa)
-        assertFalse(gov.governorDisableOit)
-        assertEquals(DegradationStep.AA_QUALITY, gov.lastDegradationStep)
+        assertEquals(PerformanceGovernor.MID_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+        assertEquals(DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE, gov.lastDegradationStep)
+        assertNoLegacyVisualState()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -227,64 +231,58 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
 
     @Test
     fun gpuBoundNeverStartsWithTrackerCadenceWhileCpuAndTrackerCausesDo() {
-        // GPU_BOUND: AA (applicable) first, tracker untouched.
+        // GPU_BOUND: no demotion at all, tracker and visuals untouched.
         val gpu = governor(cadenceMs = panel60Ms)
-        gpu.setRenderCostApplicability(RenderCostApplicability(hasTaa = true, hasMsaa = false, hasOit = false))
         gpu.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.GPU_BOUND)
-        assertNotNull(overloadUntilStep(gpu, 3_100L, 9_000L))
-        assertEquals(DegradationStep.AA_QUALITY, gpu.lastDegradationStep)
-        assertTrue(gpu.governorDisableTaa)
+        assertNull(overloadUntilStep(gpu, 3_100L, 9_000L))
+        assertEquals(DegradationStep.NONE, gpu.lastDegradationStep)
         assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gpu.targetTrackerCadenceHz)
 
         // CPU_BOUND: tracker cadence first.
         val cpu = governor(cadenceMs = panel60Ms)
-        cpu.setRenderCostApplicability(RenderCostApplicability(hasTaa = true, hasMsaa = false, hasOit = false))
         cpu.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.CPU_BOUND)
         assertNotNull(overloadUntilStep(cpu, 3_100L, 9_000L))
         assertEquals(DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE, cpu.lastDegradationStep)
         assertEquals(PerformanceGovernor.MID_TRACKER_CADENCE_HZ, cpu.targetTrackerCadenceHz)
-        assertFalse(cpu.governorDisableTaa)
 
         // TRACKER_WAIT: tracker cadence first.
         val wait = governor(cadenceMs = panel60Ms)
         wait.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.TRACKER_WAIT)
         assertNotNull(overloadUntilStep(wait, 3_100L, 9_000L))
         assertEquals(PerformanceGovernor.MID_TRACKER_CADENCE_HZ, wait.targetTrackerCadenceHz)
+        assertNoLegacyVisualState()
     }
 
     @Test
-    fun staleAttributionFallsBackToRenderLadderWithoutTouchingTrackerCadence() {
+    fun staleAttributionNeverReducesTrackerCadence() {
         val gov = governor(cadenceMs = panel60Ms)
-        gov.setRenderCostApplicability(RenderCostApplicability(hasTaa = true, hasMsaa = false, hasOit = false))
         // Reported at t=0; by the time the overload evaluates (>= 3100) it is older than 3 s.
-        gov.reportFrameAttribution(false, panel60Ms, 0L, LoadCause.GPU_BOUND)
-        assertNotNull(overloadUntilStep(gov, 3_100L, 9_000L))
+        gov.reportFrameAttribution(false, panel60Ms, 0L, LoadCause.CPU_BOUND)
+        val stepAt = overloadUntilStep(gov, 3_100L, 9_000L)
+        assertNull("Stale attribution must never trigger a demotion", stepAt)
         assertEquals(
             "Stale attribution must not reduce tracker cadence without measured contention",
             PerformanceGovernor.MAX_TRACKER_CADENCE_HZ,
             gov.targetTrackerCadenceHz
         )
-        assertEquals(DegradationStep.AA_QUALITY, gov.lastDegradationStep)
-        assertTrue(gov.governorDisableTaa)
+        assertEquals(DegradationStep.NONE, gov.lastDegradationStep)
     }
 
     @Test
     fun unknownAttributionNeverReducesTrackerCadenceWithoutMeasuredContention() {
         val gov = governor(cadenceMs = panel60Ms)
-        gov.setRenderCostApplicability(RenderCostApplicability(hasTaa = true, hasMsaa = false, hasOit = false))
-        // No attribution at all: UNKNOWN fallback.
+        // No attribution at all: UNKNOWN fallback never degrades.
         val stepAt = overloadUntilStep(gov, 3_100L, 9_000L)
-        assertNotNull(stepAt)
-        assertEquals(DegradationStep.AA_QUALITY, gov.lastDegradationStep)
+        assertNull(stepAt)
         assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
         assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+        assertEquals(DegradationStep.NONE, gov.lastDegradationStep)
 
         // High measured tracker age/cost alone, with the opt-in tracker-cost throttle OFF, is not
-        // demonstrated contention: the next step is the render ladder, not tracker cadence.
+        // demonstrated contention: nothing degrades.
         val next = governor(cadenceMs = panel60Ms)
-        next.setRenderCostApplicability(RenderCostApplicability(hasTaa = false, hasMsaa = false, hasOit = false))
         var t = 3_100L
-        while (next.lastDegradationStep == DegradationStep.NONE && t < 9_000L) {
+        while (t < 9_000L && next.lastDegradationStep == DegradationStep.NONE) {
             next.recordFrameDuration(
                 durationMs = 50f,
                 nowMs = t,
@@ -295,7 +293,7 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
             )
             t += 50L
         }
-        assertEquals(DegradationStep.PACKAGE_TIER_AND_BEHAVIORS, next.lastDegradationStep)
+        assertEquals(DegradationStep.NONE, next.lastDegradationStep)
         assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, next.targetTrackerCadenceHz)
     }
 
@@ -327,8 +325,8 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
             cycle++
         }
         assertEquals(PerformanceGovernor.MIN_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
-        assertEquals(Tier.A, gov.currentTier)
-        assertFalse("Tracker-cost contention must not shed AA", gov.governorDisableTaa)
+        assertEquals(DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE, gov.lastDegradationStep)
+        assertNoLegacyVisualState()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -349,7 +347,9 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
         assertTrue(gov.maxFrameP95Ms <= 1000f / 30f)
         assertTrue(gov.headroomFrameP95Ms < gov.maxFrameP95Ms)
 
-        // 32 ms (botanical_blush-class) frames are now overload at 60 Hz.
+        // 32 ms (botanical_blush-class) frames are now overload at 60 Hz and drive the tracker step
+        // when CPU contention is demonstrated.
+        gov.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.CPU_BOUND)
         var t = 3_100L
         while (gov.lastDegradationStep == DegradationStep.NONE && t < 9_000L) {
             feed(gov, 32f, t)
@@ -375,6 +375,7 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
     @Test
     fun demoteDelayHysteresisIsPreserved() {
         val gov = governor(cadenceMs = panel60Ms)
+        gov.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.CPU_BOUND)
         // Dwell elapsed at 3100; overload starts there and the 1.5 s demote delay must hold.
         var t = 3_100L
         while (t < 3_100L + PerformanceGovernor.DEMOTE_DELAY_MS - 100L) {
@@ -405,8 +406,9 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
         assertEquals(DegradationStep.NONE, single.lastDegradationStep)
         assertEquals(1, single.ignoredWarmupHitchCount)
 
-        // Sustained slowness during warm-up is still demoted (urgency from the overloaded Lens).
+        // Sustained slowness during warm-up is still handled (urgency from the overloaded Lens).
         val sustained = governor(cadenceMs = panel60Ms)
+        sustained.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.CPU_BOUND)
         var t = 3_100L
         while (sustained.lastDegradationStep == DegradationStep.NONE && t < 9_000L) {
             feed(sustained, 50f, t)
@@ -414,7 +416,7 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
         }
         val switchAt = t + 100L
         sustained.resetForLensSwitch(switchAt, "heavy")
-        sustained.reportFrameAttribution(false, panel60Ms, switchAt, LoadCause.GPU_BOUND)
+        sustained.reportFrameAttribution(false, panel60Ms, switchAt, LoadCause.CPU_BOUND)
         val stepAt = overloadUntilStep(sustained, switchAt + 50L, switchAt + 2_500L)
         assertNotNull("Warm-up must not hide sustained slowness", stepAt)
         assertTrue("Warm-up is active at the step", sustained.isInWarmup(stepAt!!))
@@ -423,27 +425,29 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
     @Test
     fun demotedStatePromotesBackOnSustainedHeadroomAfterWarmup() {
         val gov = governor(cadenceMs = panel60Ms)
-        gov.setRenderCostApplicability(RenderCostApplicability(hasTaa = true, hasMsaa = false, hasOit = false))
-        gov.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.GPU_BOUND)
+        gov.reportFrameAttribution(false, panel60Ms, 3_100L, LoadCause.CPU_BOUND)
         assertNotNull(overloadUntilStep(gov, 3_100L, 9_000L))
-        assertTrue(gov.governorDisableTaa)
+        assertEquals(PerformanceGovernor.MID_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
         assertTrue(gov.frameP95DemotionCount >= 1)
 
-        // Warm-up ends at 3000 (already past); sustained healthy frames restore quality.
+        // Reset is a session boundary; re-establish the demoted state via a fresh overload, then
+        // recover without resetting.
         var now = 20_000L
-        gov.reset(nowMs = now) // clears the demotion latch? No: reset is a session boundary, so
-        // re-establish the demoted state via a fresh overload, then recover without resetting.
-        gov.setRenderCostApplicability(RenderCostApplicability(hasTaa = true, hasMsaa = false, hasOit = false))
-        gov.reportFrameAttribution(false, panel60Ms, now + 3_100L, LoadCause.GPU_BOUND)
+        gov.reset(nowMs = now)
+        gov.reportFrameAttribution(false, panel60Ms, now + 3_100L, LoadCause.CPU_BOUND)
         assertNotNull(overloadUntilStep(gov, now + 3_100L, now + 9_000L))
-        assertTrue(gov.governorDisableTaa)
+        assertTrue(gov.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ)
 
         var t = now + 10_000L
         repeat(12) {
             repeat(60) { gov.recordFrameDuration(durationMs = 16.6f, nowMs = t, isContinuousRender = true) }
             t += 8_000L
         }
-        assertFalse("Sustained headroom must restore the shed AA step", gov.governorDisableTaa)
+        assertEquals(
+            "Sustained headroom must restore the tracker cadence step",
+            PerformanceGovernor.MAX_TRACKER_CADENCE_HZ,
+            gov.targetTrackerCadenceHz
+        )
         assertTrue(gov.isAtMaxQuality())
     }
 
@@ -498,7 +502,19 @@ class Category9LowEndWs2GovernorArbitrationUnitTest {
         assertTrue(gov.sessionGeneration > 0L)
         assertTrue(gov.targetTrackerCadenceHz in PerformanceGovernor.MIN_TRACKER_CADENCE_HZ..PerformanceGovernor.MAX_TRACKER_CADENCE_HZ)
         assertTrue(gov.targetAnalysisSizePx >= gov.minAnalysisLongEdgePx)
-        assertTrue(gov.currentTier in Tier.values())
-        assertTrue(gov.maxTextureSize in listOf(PerformanceGovernor.TEXTURE_MAX_LOW, PerformanceGovernor.TEXTURE_MAX_MED, PerformanceGovernor.TEXTURE_MAX_HIGH))
+        assertNoLegacyVisualState()
+    }
+
+    private fun assertNoLegacyVisualState() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf(
+            "governorDisableTaa", "governorDisableMsaa", "governorDisableOit",
+            "currentTier", "packageMinTier", "tierTransitionCount", "maxTextureSize"
+        )) {
+            assertFalse("PerformanceGovernor must not retain legacy state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("publishQualityPlan must be retired", "publishQualityPlan" in methodNames)
+        assertFalse("setRenderCostApplicability must be retired", "setRenderCostApplicability" in methodNames)
     }
 }

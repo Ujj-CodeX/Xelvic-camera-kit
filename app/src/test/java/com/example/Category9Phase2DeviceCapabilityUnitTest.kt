@@ -4,8 +4,6 @@ import com.example.engine.governor.DeviceProfile
 import com.example.engine.governor.PerformanceGovernor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,17 +11,18 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Category 9 Phase 2 (P2.3) — device capability profiling and the ceiling/promotion trap.
+ * Category 9 Phase 2 (P2.3) + XACA A01 — device capability profiling.
  *
- * The constraints under test:
+ * A01 migration: the legacy Tier A/B/C ceiling/tier plane is permanently retired. Recorded GPU
+ * facts now influence only the non-tier tracker analysis starting size (an entry GPU starts the next
+ * session at [PerformanceGovernor.ANALYSIS_SIZE_LOW_PX]); there is no ceiling that caps promotion
+ * and visual appearance is owned exclusively by the pinned `ExecutionPlan` + certified controls.
  *
- * - **No signal changes nothing.** A null context, an unrecognised renderer, or a recognised
- *   modern one must leave the capability plane byte-identical to today. That is why the three
- *   existing ceiling assertions (Preload Step 6, Reset Environment, E1) pass unmodified: headless
- *   governors never see a GL string.
- * - **The refinement is one-way.** A weak GPU lowers the ceiling to B and nothing raises it again.
- * - **The trap is closed in both halves.** The ladder stops at the ceiling, `isAtMaxQuality` agrees
- *   with the composed tier, and the HUD says "ceiling", not "max", when a device cannot reach A.
+ * The constraints still under test:
+ * - Unknown or modern GPU profiles never lower the tracker analysis starting size.
+ * - A recorded profile is never applied retroactively to the current session (D6); it takes effect
+ *   on the next session reset.
+ * - The tracker can always promote to the full analysis size on sustained headroom.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -62,15 +61,15 @@ class Category9Phase2DeviceCapabilityUnitTest {
     }
 
     // =============================================================================================
-    // No signal ⇒ capability identical
+    // No sizing signal ⇒ tracker starting analysis size identical
     // =============================================================================================
 
     @Test
-    fun anUnknownProfileLeavesTheCapabilityPlaneIdentical() {
+    fun unknownOrModernProfilesNeverLowerTheStartingAnalysisSize() {
         for (isLowEnd in listOf(true, false)) {
             val gov = PerformanceGovernor(context = null, isLowEndDevice = isLowEnd)
-            val before = gov.capability
-            val tierBefore = gov.currentTier
+            val startingBefore = gov.capability.startingAnalysisSizePx
+            val targetBefore = gov.targetAnalysisSizePx
 
             gov.applyDeviceProfile(DeviceProfile.UNKNOWN, nowMs = 10_000L)
             gov.applyDeviceProfile(
@@ -82,170 +81,146 @@ class Category9Phase2DeviceCapabilityUnitTest {
                 nowMs = 10_000L
             )
 
-            assertEquals("lowEnd=$isLowEnd: capability must not move", before, gov.capability)
-            assertEquals(tierBefore, gov.currentTier)
-            assertEquals(PerformanceGovernor.Tier.A, gov.capability.ceilingTier)
+            assertEquals("lowEnd=$isLowEnd: starting analysis size must not move", startingBefore, gov.capability.startingAnalysisSizePx)
+            assertEquals("lowEnd=$isLowEnd: current analysis target must not move", targetBefore, gov.targetAnalysisSizePx)
+            assertLegacyTierPlaneRetired()
         }
     }
 
     // =============================================================================================
-    // One-way refinement
+    // Profile recording is non-destructive and session-scoped
     // =============================================================================================
 
     @Test
-    fun aWeakGpuLowersTheCeilingAndNothingRaisesItAgain() {
+    fun aWeakGpuProfileRecordsGpuClassWithoutImposingACeiling() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        assertEquals(PerformanceGovernor.Tier.A, gov.capability.ceilingTier)
+        assertEquals(DeviceProfile.GpuClass.UNKNOWN, gov.capability.gpuClass)
 
         gov.applyDeviceProfile(weakProfile("Mali-T830"), nowMs = 10_000L)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.ceilingTier)
+        assertEquals(DeviceProfile.GpuClass.LOW, gov.capability.gpuClass)
         assertEquals(
-            "Everything except the ceiling must be untouched",
-            1024,
-            gov.capability.ceilingTextureMaxSize
+            "A LOW GPU profile must not change the starting analysis size",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            gov.capability.startingAnalysisSizePx
         )
-        assertEquals(PerformanceGovernor.Tier.A, gov.capability.startingTier)
 
-        // A later, better report cannot widen it.
+        // A later, better report simply updates the recorded class; there is no one-way ceiling.
         gov.applyDeviceProfile(
             DeviceProfile.classify("Adreno (TM) 640", "Qualcomm"),
             nowMs = 20_000L
         )
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.ceilingTier)
-
-        // Applying the same weak profile again is idempotent.
-        gov.applyDeviceProfile(weakProfile("Mali-T830"), nowMs = 30_000L)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.ceilingTier)
+        assertEquals(DeviceProfile.GpuClass.HIGH, gov.capability.gpuClass)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.capability.startingAnalysisSizePx)
+        assertLegacyTierPlaneRetired()
     }
 
     @Test
-    fun aWeakGpuNeverRetroactivelyDemotesTheRuntimeTier() {
-        // The profile arrives after the governor has started. The runtime tier is load state; the
-        // renderer already composes to the ceiling, so nothing needs to be rewritten here (D6).
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-
-        gov.applyDeviceProfile(weakProfile("Mali-T830"), nowMs = 10_000L)
-
-        assertEquals("Load state must not be rewritten", PerformanceGovernor.Tier.A, gov.currentTier)
-        assertNull("No plan was published yet, so none was replaced", gov.publishedQualityPlan)
-        assertEquals(
-            "The renderer must use the ceiling, not the runtime tier",
-            PerformanceGovernor.Tier.B,
-            gov.composeEffectiveTier()
+    fun aProfileNeverRetroactivelyRewritesTheCurrentSessionTrackerSizing() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = false,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
         )
-        assertEquals(PerformanceGovernor.Tier.B, gov.maxAttainableTier())
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+
+        gov.applyDeviceProfile(weakProfile("Mali-T830"), nowMs = 10_000L)
+        assertEquals(
+            "Load state must not be rewritten mid-session (D6)",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            gov.targetAnalysisSizePx
+        )
+
+        // An entry GPU profile lowers the next session's starting analysis size.
+        gov.applyDeviceProfile(
+            DeviceProfile.classify("Adreno (TM) 613", "Qualcomm"),
+            nowMs = 20_000L
+        )
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
+        assertEquals(
+            "Current session analysis target is still untouched",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            gov.targetAnalysisSizePx
+        )
     }
 
     @Test
-    fun theCeilingSurvivesResetSoSwitchingLensCannotEscapeIt() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        gov.applyDeviceProfile(weakProfile("Mali-T830"), nowMs = 10_000L)
+    fun capabilitySurvivesResetSoSwitchingLensCannotLoseIt() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = false,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
+        gov.applyDeviceProfile(
+            DeviceProfile.classify("Adreno (TM) 613", "Qualcomm"),
+            nowMs = 10_000L
+        )
 
         gov.reset(nowMs = 20_000L)
 
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
         assertEquals(
-            "A reset re-derives the runtime tier from the capability plane, capped by its ceiling",
-            PerformanceGovernor.Tier.B,
-            gov.currentTier
-        )
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.ceilingTier)
-        assertEquals(PerformanceGovernor.Tier.B, gov.composeEffectiveTier())
-        assertEquals(
-            "After a reset the runtime tier and what renders must agree",
-            gov.composeEffectiveTier(),
-            gov.currentTier
+            "A reset re-derives the tracker target from the capability plane",
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            gov.targetAnalysisSizePx
         )
     }
 
     // =============================================================================================
-    // The trap: promotion and "max quality"
+    // Promotion and "max quality"
     // =============================================================================================
 
     @Test
-    fun promotionStopsAtTheCeilingAndReachesMaxQualityAnyway() {
-        // Low-end CPU ⇒ starts at Tier B. The GPU profile confirms B as the ceiling.
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
+    fun promotionReachesMaxQualityOnAnEntryDevice() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
         gov.applyDeviceProfile(weakProfile("Adreno (TM) 506"), nowMs = 10_000L)
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
 
         driveSustainedHeadroom(gov, startMs = 10_000L, windows = 12, windowMs = 8_000L)
 
         assertEquals(
-            "Promotion must stop at the device ceiling, never reach A",
-            PerformanceGovernor.Tier.B,
-            gov.currentTier
+            "The tracker must be able to promote to the full analysis size on sustained headroom",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            gov.targetAnalysisSizePx
         )
-        assertEquals(
-            "The non-tier knobs must still be fully restored at the ceiling",
-            PerformanceGovernor.TEXTURE_MAX_HIGH,
-            gov.maxTextureSize
-        )
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
         assertTrue(
-            "At the ceiling with everything else maxed, the device is at its max quality",
+            "At full analysis size and max cadence the device is at its max quality",
             gov.isAtMaxQuality()
         )
         assertEquals(-1L, gov.timeToPromotionMs(120_000L))
     }
 
     @Test
-    fun theHudNamesTheCeilingRatherThanClaimingMaxQuality() {
-        val capped = PerformanceGovernor(context = null, isLowEndDevice = true)
-        capped.applyDeviceProfile(weakProfile("Adreno (TM) 506"), nowMs = 10_000L)
-        driveSustainedHeadroom(capped, startMs = 10_000L, windows = 12, windowMs = 8_000L)
-
-        val promo = capped.formatHudPromotionStatus(120_000L)
-        assertTrue("A capped device must not say promo=max: $promo", promo.contains("promo=ceiling(B)"))
-        assertFalse(promo.contains("promo=max"))
-
-        val summary = capped.formatHudGovernorSummary(120_000L)
-        assertTrue("The summary must name the ceiling: $summary", summary.contains("ceiling=B"))
-        assertTrue("The summary must still show the ordinary fields: $summary", summary.contains("Gov: "))
-    }
-
-    @Test
-    fun anUncappedDeviceStillReportsMaxQualityAsMax() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        val promo = gov.formatHudPromotionStatus(11_000L)
-        assertTrue("An A-ceiling device at max quality keeps the old wording: $promo", promo.contains("promo=max"))
-        assertFalse(promo.contains("ceiling="))
-    }
-
-    @Test
-    fun aContentFloorAboveTheCeilingIsNamedNotDiscovered() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        gov.packageMinTier = "A"
-        assertNull("No cap before any profile", gov.contentFloorCapNote())
-
-        gov.applyDeviceProfile(weakProfile("Mali-T830"), nowMs = 10_000L)
-
-        val note = gov.contentFloorCapNote()
-        assertEquals(
-            "The cap must be named exactly as the plan specifies",
-            "tier contentFloor=A capped by deviceCeiling=B",
-            note
+    fun hudReportsMaxQualityRatherThanALegacyCeiling() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
         )
-        val summary = gov.formatHudGovernorSummary(11_000L)
-        assertTrue("The HUD must carry the note: $summary", summary.contains("contentFloor=A capped by deviceCeiling=B"))
+        gov.applyDeviceProfile(weakProfile("Adreno (TM) 506"), nowMs = 10_000L)
+        driveSustainedHeadroom(gov, startMs = 10_000L, windows = 12, windowMs = 8_000L)
 
-        // A floor the device can honour is not a cap.
-        gov.packageMinTier = "B"
-        assertNull(gov.contentFloorCapNote())
+        val promo = gov.formatHudPromotionStatus(120_000L)
+        assertTrue("A device at max quality must say promo=max: $promo", promo.contains("promo=max"))
+        assertFalse("Legacy ceiling wording must be retired: $promo", promo.contains("ceiling="))
+
+        val summary = gov.formatHudGovernorSummary(120_000L)
+        assertTrue("The summary must keep the ordinary fields: $summary", summary.contains("Gov: "))
+        assertFalse("Legacy ceiling note must be retired: $summary", summary.contains("ceiling="))
+        assertFalse("Legacy contentFloor note must be retired: $summary", summary.contains("contentFloor="))
     }
 
     @Test
-    fun withoutAProfileTheCeilingIsStillAForBothDeviceClasses() {
-        // The three pre-existing ceiling assertions, restated: headless governors have no GPU
-        // signal, so the capability plane must be exactly what it was before P2.3.
-        for (isLowEnd in listOf(true, false)) {
-            val gov = PerformanceGovernor(context = null, isLowEndDevice = isLowEnd)
-            assertEquals(PerformanceGovernor.Tier.A, gov.capability.ceilingTier)
-            assertEquals(PerformanceGovernor.Tier.A, gov.maxAttainableTier())
-            assertEquals(1024, gov.capability.ceilingTextureMaxSize)
-        }
-        val low = PerformanceGovernor(context = null, isLowEndDevice = true)
-        assertEquals(PerformanceGovernor.Tier.B, low.capability.startingTier)
-        assertNotEquals(PerformanceGovernor.Tier.A, low.currentTier)
+    fun legacyContentFloorAndTierStateAreRetired() {
+        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
+        assertLegacyTierPlaneRetired()
+        val summary = gov.formatHudGovernorSummary(11_000L)
+        assertTrue(summary.contains("Gov: "))
+        assertFalse(summary.contains("tier"))
     }
 
     // =============================================================================================
@@ -259,10 +234,25 @@ class Category9Phase2DeviceCapabilityUnitTest {
         source = DeviceProfile.ProfileSource.GL_PROBE
     )
 
+    private fun assertLegacyTierPlaneRetired() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf("currentTier", "packageMinTier", "ceilingTier", "startingTier")) {
+            assertFalse("PerformanceGovernor must not retain legacy tier state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        for (legacy in listOf("composeEffectiveTier", "maxAttainableTier", "contentFloorCapNote", "publishQualityPlan")) {
+            assertFalse("PerformanceGovernor must not retain legacy tier API '$legacy'", legacy in methodNames)
+        }
+        val capabilityFields = PerformanceGovernor.DeviceCapability::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf("startingTier", "ceilingTier", "startingTextureMaxSize", "ceilingTextureMaxSize")) {
+            assertFalse("DeviceCapability must not retain legacy field '$legacy'", legacy in capabilityFields)
+        }
+    }
+
     /**
      * Feeds healthy frames for [windows] windows of [windowMs] so every dwell and headroom timer
-     * elapses, promoting as far as the device is allowed. 20 ms frames sit well under the promotion
-     * headroom, so this drives promotion and never demotion.
+     * elapses, promoting as far as the tracker policy allows. 20 ms frames sit well under the
+     * promotion headroom, so this drives promotion and never demotion.
      */
     private fun driveSustainedHeadroom(
         gov: PerformanceGovernor,

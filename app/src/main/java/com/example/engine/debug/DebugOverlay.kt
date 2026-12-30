@@ -323,7 +323,7 @@ class DebugOverlay @JvmOverloads constructor(
         "IrisJitter[480px]: 320:--px • 480:--px • 640:--px"
         private set
 
-    var cachedCameraLine: String = "Camera: FRONT (Mirrored) • PATH:A • cam texture: missing • Transform: Fallback FILL_CENTER • Tier A"
+    var cachedCameraLine: String = "Camera: FRONT (Mirrored) • PATH:A • cam texture: missing • Transform: Fallback FILL_CENTER • Plan Normal"
         private set
 
     var cachedFovLine: String = "Analysis: SMALL • YUV_420_888 • CPU • 640x360"
@@ -368,7 +368,7 @@ class DebugOverlay @JvmOverloads constructor(
         viewWidth: Float,
         viewHeight: Float,
         fps: Float = 30f,
-        tier: String = "A"
+        planLabel: String = "Normal"
     ): Boolean {
         val safeW = viewWidth.coerceAtLeast(1f)
         val safeH = viewHeight.coerceAtLeast(1f)
@@ -378,7 +378,7 @@ class DebugOverlay @JvmOverloads constructor(
         lastUsedFovYCropDeg = fovYCropDeg
         lastUsedFovYViewDeg = fovYViewDeg
 
-        refreshCachedHudStringsIfNeeded(faceState, fps, tier, fovYCropDeg, fovYViewDeg)
+        refreshCachedHudStringsIfNeeded(faceState, fps, planLabel, fovYCropDeg, fovYViewDeg)
 
         if (!faceState.isVisible) return false
 
@@ -478,7 +478,7 @@ class DebugOverlay @JvmOverloads constructor(
         viewWidth: Float,
         viewHeight: Float,
         fps: Float = 30f,
-        tier: String = "A"
+        planLabel: String = "Normal"
     ) {
         if (!isEnabled) return
 
@@ -490,11 +490,11 @@ class DebugOverlay @JvmOverloads constructor(
             canvas.drawText(renderDiagnosticsLine, 24f, 108f, paintProbeText)
         }
 
-        val hasVisibleGeometry = projectOverlayGeometry(faceState, safeW, safeH, fps, tier)
+        val hasVisibleGeometry = projectOverlayGeometry(faceState, safeW, safeH, fps, planLabel)
 
         // 1. Optional legacy Canvas HUD card (disabled by default; Compose renders the non-overlapping HUD card)
         if (drawHudCardOnCanvas) {
-            drawTelemetryCard(canvas, faceState, fps, tier, lastUsedFovYCropDeg, lastUsedFovYViewDeg)
+            drawTelemetryCard(canvas, faceState, fps, planLabel, lastUsedFovYCropDeg, lastUsedFovYViewDeg)
         }
 
         if (!hasVisibleGeometry) return
@@ -799,7 +799,7 @@ class DebugOverlay @JvmOverloads constructor(
     fun refreshCachedHudStringsIfNeeded(
         faceState: FaceState,
         fps: Float,
-        tier: String,
+        planLabel: String = "Normal",
         fovYCropDeg: Float = faceState.projectionParams.fovYDeg,
         fovYViewDeg: Float = faceState.projectionParams.fovYDeg,
         force: Boolean = false
@@ -825,7 +825,7 @@ class DebugOverlay @JvmOverloads constructor(
         val pathLabel = latencyProbe.pathModeLabel.ifEmpty { "A" }
         val camTexStatus = if (latencyProbe.cameraTextureOk) "OK" else "missing"
         cachedCameraLine =
-            "Camera: $cam • PATH:$pathLabel • cam texture: $camTexStatus • Transform: $rotLabel • Tier $tier"
+            "Camera: $cam • PATH:$pathLabel • cam texture: $camTexStatus • Transform: $rotLabel • Plan $planLabel"
         val prov = faceProvider
         val sess = cameraSession
         val statusSuffix = if (latencyProbe.trackerStatusLabel.isNotEmpty()) {
@@ -1031,11 +1031,11 @@ class DebugOverlay @JvmOverloads constructor(
         canvas: Canvas,
         faceState: FaceState,
         fps: Float,
-        tier: String,
+        planLabel: String,
         fovYCropDeg: Float,
         fovYViewDeg: Float
     ) {
-        refreshCachedHudStringsIfNeeded(faceState, fps, tier, fovYCropDeg, fovYViewDeg)
+        refreshCachedHudStringsIfNeeded(faceState, fps, planLabel, fovYCropDeg, fovYViewDeg)
 
         val left = 24f
         val top = 130f

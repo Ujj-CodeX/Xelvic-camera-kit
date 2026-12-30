@@ -6,16 +6,20 @@ import com.example.engine.capability.CapabilityCompatibilityKeys
 import com.example.engine.capability.ExecutionPlan
 import com.example.engine.capability.PlanIdentity
 import com.example.engine.capability.RuntimeExecutionSnapshot
+import com.example.engine.contract.CertificationMetadata
 import com.example.engine.contract.PreservedSemantics
+import com.example.engine.contract.RuntimeControlDeclaration
+import com.example.engine.contract.RuntimeControlKind
 import com.example.engine.contract.VariantStatus
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.ThermalMonitor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometrySnapshot
 import com.example.engine.photo.StillPipeline
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.PostRenderer
+import com.example.engine.runtime.RuntimeControlState
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.scene.AnchorResolver
 import com.example.engine.scene.BehaviorRunner
 import com.example.engine.scene.CompiledBudgets
@@ -24,7 +28,6 @@ import com.example.engine.scene.CompiledNode
 import com.example.engine.scene.PropertySlots
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.scene.SignalBus
-import com.example.engine.scene.TierOverride
 import com.example.engine.signal.FaceState
 import com.example.engine.signal.ProjectionParams
 import org.json.JSONArray
@@ -39,92 +42,72 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * XACA X5.3 — immutable ExecutionPlan-driven visual configuration ownership.
+ * XACA X5.3 + A01 — immutable ExecutionPlan-driven [RuntimeVisualConfig] ownership.
  *
- * Headless/Robolectric coverage:
- * - pinned XACA EffectiveTierConfig is authored, empty of legacy overrides, and immutable;
- * - pinned governor mode never mutates visual state or activeTier under ordinary overload or
- *   thermal HEAVY/FLOOR; safety still drives tracker cadence/analysis;
- * - SceneEvaluator / PostRenderer / StillPipeline / OffscreenRenderer consume the resolved config
- *   rather than mutable activeTier/tierOverrides;
- * - legacy xfilter/3 resolution remains available through the TierPolicy adapter.
+ * Verifies:
+ * - [RuntimeVisualConfig.fromExecutionPlan] derives `textureMaxSize` from `plan.budgets.maxTextureDim`
+ *   (bounded by measured device ceiling) and `passScaleOverrides` exclusively from certified runtime
+ *   controls, with zero legacy tier IDs or node/behavior/param/AA overrides;
+ * - [PerformanceGovernor] ordinary CPU/GPU contention and thermal HEAVY/FLOOR drive independent
+ *   tracker cadence/analysis safety without mutating visual rendering configuration;
+ * - [SceneEvaluator], [PostRenderer], and [StillPipeline] evaluate authored node visibility,
+ *   behaviors, and post parameters directly under [RuntimeVisualConfig].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class X5XacaVisualConfigurationOwnershipUnitTest {
 
-    // ---------------------------------------------------------------------------------------------
-    // TierPolicy pinned config + legacy adapter
-    // ---------------------------------------------------------------------------------------------
-
     @Test
-    fun xacaPinnedConfigIsImmutableAuthoredConfigurationWithNoLegacyOverrides() {
-        val config = TierPolicy.xacaPinnedConfig()
-        assertEquals("A", config.tierId)
-        assertTrue(config.showNodes.isEmpty())
-        assertTrue(config.hideNodes.isEmpty())
-        assertTrue(config.disabledBehaviors.isEmpty())
-        assertTrue(config.disabledPasses.isEmpty())
-        assertTrue(config.passScaleOverrides.isEmpty())
-        assertTrue(config.paramOverrides.isEmpty())
-        assertTrue(config.deviceGatedPassScales.isEmpty())
-        assertFalse(config.disableMsaa)
-        assertFalse(config.disableTaa)
-        assertFalse(config.disableOit)
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_HIGH, config.textureMaxSize)
-        assertEquals("pinned configuration must be stable", config, TierPolicy.xacaPinnedConfig())
+    fun runtimeVisualConfigDerivesStrictlyFromExecutionPlanBudgetsAndCertifiedControls() {
+        val plan512 = fakePlan("x53_plan_512", maxTextureDim = 512)
+        val config512 = RuntimeVisualConfig.fromExecutionPlan(plan512)
+        assertEquals(plan512.planId, config512.planId)
+        assertEquals("universal", config512.variantId)
+        assertEquals(512, config512.textureMaxSize)
+        assertTrue(config512.passScaleOverrides.isEmpty())
+        assertEquals(1.0f, config512.resolvePostScale("grade"), 1e-5f)
 
-        assertTrue(config.isNodeVisible(0, baseVisible = true))
-        assertFalse(config.isNodeVisible(0, baseVisible = false))
-        assertEquals(null, config.postParamOverride("grade", "intensity"))
-        assertEquals(null, config.materialOpacityOverride("mat"))
-
-        val constrained = TierPolicy.EffectiveTierConfig(
-            tierId = "C",
-            showNodes = setOf(2),
-            hideNodes = setOf(0),
-            disabledBehaviors = setOf("b"),
-            textureMaxSize = 256,
-            paramOverrides = mapOf(
-                "post:grade.intensity" to 0.25f,
-                "mat:star.opacity" to 0.5f
-            )
+        val plan2048 = fakePlan("x53_plan_2048", maxTextureDim = 2048)
+        assertEquals(2048, RuntimeVisualConfig.fromExecutionPlan(plan2048).textureMaxSize)
+        assertEquals(
+            1024,
+            RuntimeVisualConfig.fromExecutionPlan(plan2048, deviceMaxTextureSize = 1024).textureMaxSize
         )
-        assertFalse(constrained.isNodeVisible(0, baseVisible = true))
-        assertFalse(constrained.isNodeVisible(1, baseVisible = false))
-        assertTrue(constrained.isNodeVisible(1, baseVisible = true))
-        assertTrue(constrained.isNodeVisible(2, baseVisible = false))
-        assertFalse(constrained.isBehaviorEnabled("b"))
-        assertEquals(0.25f, constrained.postParamOverride("grade", "intensity") ?: 0f, 1e-5f)
-        assertEquals(0.5f, constrained.materialOpacityOverride("star") ?: 0f, 1e-5f)
+
+        val control = RuntimeControlDeclaration(
+            id = "skin_half",
+            kind = RuntimeControlKind.POST_SCALE,
+            nodeIds = listOf("skin_soften"),
+            scale = 0.5f,
+            certification = CertificationMetadata(
+                evidenceId = "ev-1",
+                evidenceHash = "a".repeat(64),
+                engineVersion = "3.0.0-test",
+                approvedBy = "test",
+                approvedAt = "2026-01-01T00:00:00Z",
+                referenceFixtures = listOf("ref")
+            ),
+            evidenceApproved = true,
+            productionCompatible = true
+        )
+        val controlledPlan = plan512.copy(runtimeControls = listOf(control))
+        val activeControl = RuntimeControlState(
+            planId = controlledPlan.planId,
+            activationGeneration = controlledPlan.activationGeneration,
+            activeControlIds = setOf("skin_half"),
+            activeScales = mapOf("skin_soften" to 0.5f),
+            reason = "gpu_bound"
+        )
+        val withControl = RuntimeVisualConfig.fromExecutionPlan(controlledPlan, activeControl)
+        assertEquals(0.5f, withControl.resolvePostScale("skin_soften"), 1e-5f)
+        assertEquals(1.0f, withControl.resolvePostScale("other_post"), 1e-5f)
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Governor pinned mode: no visual demotion / no activeTier writes; legacy mode preserved
-    // ---------------------------------------------------------------------------------------------
-
     @Test
-    fun pinnedGovernorPlanNeverReadsLegacyOverridesAndNeverRewritesActiveTier() {
+    fun governorCpuOverloadDegradesOnlyTrackerPolicyWithoutVisualDemotion() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        val effect = tieredVisibilityEffect(activeTier = "C")
-        gov.reset(nowMs = 10_000L)
-        gov.setXacaPinnedPlanMode(true)
-        assertTrue(gov.isXacaPinnedPlanMode)
-
-        val plan = gov.publishQualityPlan(effect)
-        assertEquals(TierPolicy.xacaPinnedConfig(), plan.config)
-        assertEquals("pinned mode must not rewrite the legacy activeTier selector", "C", effect.activeTier)
-        assertEquals(TierPolicy.xacaPinnedConfig(), gov.qualityPlanFor(effect))
-        assertTrue(effect.tierOverrides["C"]!!.hideNodes.contains(0))
-    }
-
-    @Test
-    fun pinnedGovernorBlocksOrdinaryVisualDemotionWhileTrackerPolicyStillDegrades() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        val effect = tieredVisibilityEffect(activeTier = "C")
         var t = 10_000L
         gov.reset(nowMs = t)
-        gov.setXacaPinnedPlanMode(true)
 
         for (i in 0 until 160) {
             t += 50L
@@ -138,41 +121,24 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
         }
 
         assertTrue(
-            "independent tracker policy must still be allowed to degrade under CPU/tracker contention",
+            "Independent tracker policy must still degrade under sustained CPU contention",
             gov.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
         )
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_HIGH, gov.maxTextureSize)
-        assertEquals(16, gov.occluderLatSegments)
-        assertEquals(24, gov.occluderLonSegments)
-        assertFalse(gov.isPreviewQualityReduced)
-        assertFalse(gov.governorDisableTaa)
-        assertFalse(gov.governorDisableMsaa)
-        assertFalse(gov.governorDisableOit)
-        assertEquals(TierPolicy.xacaPinnedConfig(), gov.publishQualityPlan(effect).config)
-        assertEquals("C", effect.activeTier)
     }
 
     @Test
-    fun pinnedGovernorThermalHeavyAndFloorOnlyDriveSafetyTrackerState() {
-        // HEAVY (SEVERE): tracker safety step only; no AA/OIT/tier/texture/occluder changes.
+    fun governorThermalHeavyAndFloorDriveSafetyTrackerStateAndEmergencySuspension() {
         val heavyGov = PerformanceGovernor(context = null, isLowEndDevice = false)
         var t = 10_000L
         heavyGov.reset(nowMs = t)
-        heavyGov.setXacaPinnedPlanMode(true)
-        val heavyEffect = tieredVisibilityEffect(activeTier = "C")
         heavyGov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_SEVERE)
         assertEquals(PerformanceGovernor.ThermalActionLevel.HEAVY, heavyGov.thermalActionLevel)
         triggerThermalStep(heavyGov, t)
         assertEquals(24, heavyGov.targetTrackerCadenceHz)
-        assertVisualStateUntouched(heavyGov)
 
-        // FLOOR (CRITICAL): tracker safety floor only; pinned visual config unchanged.
         val floorGov = PerformanceGovernor(context = null, isLowEndDevice = false)
         t = 10_000L
         floorGov.reset(nowMs = t)
-        floorGov.setXacaPinnedPlanMode(true)
-        val floorEffect = tieredVisibilityEffect(activeTier = "C")
         floorGov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_CRITICAL)
         assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, floorGov.thermalActionLevel)
         triggerThermalStep(floorGov, t)
@@ -181,189 +147,87 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
         assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, floorGov.lastAppliedThermalAction)
         assertEquals(PerformanceGovernor.DegradationStep.THERMAL_FLOOR, floorGov.lastDegradationStep)
         assertTrue(floorGov.lastTransitionReason.contains("xacaSafetyFloor"))
-        assertVisualStateUntouched(floorGov)
-        assertEquals(TierPolicy.xacaPinnedConfig(), floorGov.publishQualityPlan(floorEffect).config)
-        assertEquals("C", floorEffect.activeTier)
 
-        // Emergency suspension remains a separate, immediate safety latch.
+        // Emergency suspension remains an immediate safety latch.
         floorGov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_EMERGENCY)
         assertTrue(floorGov.isEmergencyWorkloadSuspended)
         assertEquals(PerformanceGovernor.ThermalActionLevel.SUSPEND, floorGov.thermalActionLevel)
     }
 
     @Test
-    fun disablingPinnedModeRestoresLegacyTierBehavior() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        var t = 10_000L
-        gov.reset(nowMs = t)
-        gov.setXacaPinnedPlanMode(true)
-        gov.publishQualityPlan(tieredVisibilityEffect(activeTier = "A"))
-        gov.setXacaPinnedPlanMode(false)
-        assertFalse(gov.isXacaPinnedPlanMode)
-
-        val effect = tieredVisibilityEffect(activeTier = "A")
-        gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_CRITICAL)
-        triggerThermalStep(gov, t)
-
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
-        assertEquals(256, gov.maxTextureSize)
-        assertTrue(gov.governorDisableTaa)
-        assertTrue(gov.governorDisableMsaa)
-        assertTrue(gov.governorDisableOit)
-        val plan = gov.publishQualityPlan(effect)
-        assertEquals("C", plan.config.tierId)
-        assertEquals("legacy resolver still writes activeTier", "C", effect.activeTier)
-        assertTrue(plan.config.hideNodes.contains(0))
-        assertFalse(plan.config.paramOverrides.isEmpty())
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // SceneEvaluator / PostRenderer consume resolved config; legacy adapter fallback preserved
-    // ---------------------------------------------------------------------------------------------
-
-    @Test
-    fun sceneEvaluatorUsesResolvedPinnedConfigInsteadOfActiveTierOverride() {
-        val effect = tieredVisibilityEffect(activeTier = "C")
+    fun sceneEvaluatorAndPostRendererPreserveAuthoredVisibilityAndParameters() {
+        val effect = authoredTwoNodeEffect()
         val slots = PropertySlots(2).apply {
             visible.fill(1f)
             opacity.fill(1f)
         }
         val faceState = FaceState(isVisible = true, fadeWeight = 1f, faceWidth = 0.2f)
 
-        val pinnedEvaluator = SceneEvaluator(maxNodes = 4)
-        pinnedEvaluator.evaluate(effect, faceState, slots, TierPolicy.xacaPinnedConfig())
-        assertTrue("pinned config must preserve authored node 0 despite tier C hideNodes",
-            pinnedEvaluator.isNodeVisible[0])
-        assertTrue("pinned config must preserve authored node 1",
-            pinnedEvaluator.isNodeVisible[1])
+        val evaluator = SceneEvaluator(maxNodes = 4)
+        evaluator.evaluate(effect, faceState, slots)
+        assertTrue(evaluator.isNodeVisible[0])
+        assertTrue(evaluator.isNodeVisible[1])
 
-        val legacyEvaluator = SceneEvaluator(maxNodes = 4)
-        legacyEvaluator.evaluate(effect, faceState, slots)
-        assertFalse("legacy adapter must still hide node 0 in tier C",
-            legacyEvaluator.isNodeVisible[0])
-        assertTrue("legacy adapter must still show node 1 in tier C",
-            legacyEvaluator.isNodeVisible[1])
-    }
-
-    @Test
-    fun postRendererConsumesResolvedConfigAndKeepsLegacyAdapterFallback() {
-        val effect = Compiler.compile(postManifest(), File("."))
-        effect.activeTier = "C"
-        val node = effect.nodes.first { it.id == "grade" }
+        val postEffect = Compiler.compile(postManifest(), File("."))
+        val plan = fakePlan(postEffect.packageId, maxTextureDim = 1024)
+        val visualConfig = RuntimeVisualConfig.fromExecutionPlan(plan)
+        val node = postEffect.nodes.first { it.id == "grade" }
         val post = PostRenderer()
 
-        val pinnedParams = post.resolveDynamicPostParams(node, effect, TierPolicy.xacaPinnedConfig())
-        assertEquals("pinned config must not apply legacy tier C paramOverrides",
-            1f, pinnedParams["intensity"] ?: 0f, 1e-4f)
-        val legacyParams = post.resolveDynamicPostParams(node, effect)
-        assertEquals("legacy fallback must still apply tier C paramOverrides",
-            0.25f, legacyParams["intensity"] ?: 0f, 1e-4f)
-        val explicitConfig = TierPolicy.xacaPinnedConfig().copy(
-            paramOverrides = mapOf("post:grade.intensity" to 0.6f)
-        )
-        assertEquals(0.6f, post.resolveDynamicPostParams(node, effect, explicitConfig)["intensity"] ?: 0f, 1e-4f)
+        val resolvedParams = post.resolveDynamicPostParams(node, postEffect)
+        assertEquals(1f, resolvedParams["intensity"] ?: 0f, 1e-4f)
 
         val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
-        val visible = BooleanArray(effect.nodes.size) { true }
-        val faceState = FaceState(isVisible = true, fadeWeight = 1f, faceWidth = 0.2f)
-        val pinnedApplied = post.applyPostNodesToBitmap(
+        val visible = BooleanArray(postEffect.nodes.size) { true }
+        val applied = post.applyPostNodesToBitmap(
             composedBitmap = bitmap,
-            effect = effect,
+            effect = postEffect,
             isNodeVisible = visible,
             faceState = faceState,
-            tierConfig = TierPolicy.xacaPinnedConfig()
+            visualConfig = visualConfig
         )
-        assertEquals("pinned config must keep the authored post node visible", 1, pinnedApplied)
-        val legacyApplied = post.applyPostNodesToBitmap(
-            composedBitmap = bitmap,
-            effect = effect,
-            isNodeVisible = visible,
-            faceState = faceState
-        )
-        assertEquals("legacy adapter must still honor tier C hideNodes", 0, legacyApplied)
+        assertEquals(1, applied)
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Still capture pinned snapshot consumes pinned config (pinned vs legacy)
-    // ---------------------------------------------------------------------------------------------
-
     @Test
-    fun stillPipelinePinnedSnapshotIgnoresLegacyTierHidingWhileLegacyPathStillHonorsIt() {
+    fun stillPipelinePinnedSnapshotRendersAuthoredNodesAndEvaluatesBehaviors() {
         val effect = Compiler.compile(postManifest(), File("."))
-        effect.activeTier = "C"
+        val plan = fakePlan(effect.packageId, maxTextureDim = 1024)
         val snapshot = RuntimeExecutionSnapshot(
             filterId = effect.packageId,
             packageId = effect.packageId,
             effect = effect,
-            executionPlan = fakePlan(effect.packageId),
+            executionPlan = plan,
             activationGeneration = 3L
         )
 
-        val pinnedPipeline = StillPipeline(faceProvider = null)
-        val pinnedResult = pinnedPipeline.processStillPhoto(
-            rawCaptureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888),
-            effect = effect,
-            isFrontCamera = true,
-            rotationDegrees = 0,
-            targetAspectRatio = 1f,
-            sourceAlreadyMirrored = false,
-            forceCpuFallback = true,
-            stillInferenceOverride = { _, _, _, _ -> stillSnapshot() },
-            runtimeSnapshot = snapshot
-        )
-        pinnedPipeline.release()
-        assertTrue("pinned XACA capture must render the authored post node", pinnedResult.effectApplied)
-        assertTrue(pinnedResult.renderedNodeCount > 0)
-        assertEquals(snapshot.planId, pinnedResult.planId)
-        assertEquals("C", effect.activeTier)
-
-        val legacyPipeline = StillPipeline(faceProvider = null)
-        val legacyResult = legacyPipeline.processStillPhoto(
-            rawCaptureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888),
-            effect = effect,
-            isFrontCamera = true,
-            rotationDegrees = 0,
-            targetAspectRatio = 1f,
-            sourceAlreadyMirrored = false,
-            forceCpuFallback = true,
-            stillInferenceOverride = { _, _, _, _ -> stillSnapshot() }
-        )
-        legacyPipeline.release()
-        assertFalse("legacy tier C hides the post node", legacyResult.effectApplied)
-        assertEquals(0, legacyResult.renderedNodeCount)
-    }
-
-    @Test
-    fun photoEvaluationUsesResolvedConfigBehaviorsNotLegacyTierOverrides() {
-        val effect = tieredVisibilityEffect(activeTier = "C")
-        val slots = effect.propertySlots
-        slots.visible.fill(1f)
-        slots.opacity.fill(1f)
-        val faceState = FaceState(isVisible = true, fadeWeight = 1f, faceWidth = 0.2f)
         val pipeline = StillPipeline(faceProvider = null)
+        try {
+            val pinnedResult = pipeline.processStillPhoto(
+                rawCaptureBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888),
+                effect = effect,
+                isFrontCamera = true,
+                rotationDegrees = 0,
+                targetAspectRatio = 1f,
+                sourceAlreadyMirrored = false,
+                forceCpuFallback = true,
+                stillInferenceOverride = { _, _, _, _ -> stillSnapshot() },
+                runtimeSnapshot = snapshot
+            )
+            assertTrue("Pinned XACA capture must render authored post node", pinnedResult.effectApplied)
+            assertTrue(pinnedResult.renderedNodeCount > 0)
+            assertEquals(snapshot.planId, pinnedResult.planId)
 
-        pipeline.evaluateCompiledEffectForPhoto(
-            effect = effect,
-            freshFaceState = faceState,
-            tierConfig = TierPolicy.xacaPinnedConfig()
-        )
-        assertEquals("pinned config must not disable authored behavior OptionalMap",
-            2f, effect.propertySlots.scale[0], 1e-3f)
-
-        val legacy = tieredVisibilityEffect(activeTier = "C")
-        legacy.propertySlots.visible.fill(1f)
-        legacy.propertySlots.opacity.fill(1f)
-        pipeline.evaluateCompiledEffectForPhoto(
-            effect = legacy,
-            freshFaceState = faceState
-        )
-        assertEquals("legacy tier C disables OptionalMap",
-            1f, legacy.propertySlots.scale[0], 1e-3f)
+            val behaviorEffect = authoredTwoNodeEffect()
+            behaviorEffect.propertySlots.visible.fill(1f)
+            behaviorEffect.propertySlots.opacity.fill(1f)
+            val faceState = FaceState(isVisible = true, fadeWeight = 1f, faceWidth = 0.2f)
+            pipeline.evaluateCompiledEffectForPhoto(effect = behaviorEffect, freshFaceState = faceState)
+            assertEquals(2f, behaviorEffect.propertySlots.scale[0], 1e-3f)
+        } finally {
+            pipeline.release()
+        }
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------------------------------
 
     private fun triggerThermalStep(gov: PerformanceGovernor, startMs: Long) {
         var t = startMs
@@ -379,18 +243,7 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
         gov.recordFrameDuration(durationMs = 14f, nowMs = t)
     }
 
-    private fun assertVisualStateUntouched(gov: PerformanceGovernor) {
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_HIGH, gov.maxTextureSize)
-        assertEquals(16, gov.occluderLatSegments)
-        assertEquals(24, gov.occluderLonSegments)
-        assertFalse(gov.isPreviewQualityReduced)
-        assertFalse(gov.governorDisableTaa)
-        assertFalse(gov.governorDisableMsaa)
-        assertFalse(gov.governorDisableOit)
-    }
-
-    private fun tieredVisibilityEffect(activeTier: String): CompiledEffect {
+    private fun authoredTwoNodeEffect(): CompiledEffect {
         val n0 = CompiledNode(
             index = 0, id = "detail_node", parentIndex = -1, tags = listOf("detail"), type = "post",
             anchor = null, basePosition = floatArrayOf(0f, 0f, 0f),
@@ -402,18 +255,6 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
             anchor = null, basePosition = floatArrayOf(0f, 0f, 0f),
             baseRotation = floatArrayOf(0f, 0f, 0f, 1f), baseScale = floatArrayOf(1f, 1f, 1f),
             rotationFollow = "full", materialId = null, baseVisible = true, baseOpacity = 1f, renderOrder = 1
-        )
-        val tierOverrides = mapOf(
-            "A" to TierOverride("A", emptySet(), emptySet(), emptySet(), textureMaxSize = 1024),
-            "B" to TierOverride("B", emptySet(), emptySet(), emptySet(), textureMaxSize = 512),
-            "C" to TierOverride(
-                "C",
-                showNodes = emptySet(),
-                hideNodes = setOf(0),
-                disabledBehaviors = setOf("OptionalMap"),
-                textureMaxSize = 256,
-                paramOverrides = mapOf("post:detail_node.intensity" to 0.25f)
-            )
         )
         val mapBehavior = BehaviorRunner.CompiledMap(
             id = "OptionalMap",
@@ -432,9 +273,9 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
         val slots = PropertySlots(2)
         val signalBus = SignalBus(2, emptyList(), mapOf("s" to 0)).apply { slotValues[0] = 1f }
         return CompiledEffect(
-            packageId = "x53_tiered_pkg",
-            packageName = "X5.3 tiered",
-            schemaVersion = "xfilter/3",
+            packageId = "x53_authored_pkg",
+            packageName = "X5.3 authored",
+            schemaVersion = "xfilter/4",
             nodes = listOf(n0, n1),
             materials = emptyMap(),
             assets = emptyMap(),
@@ -442,9 +283,7 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
             signalBus = signalBus,
             behaviorRunner = runner,
             anchorResolver = AnchorResolver(emptyMap()),
-            propertySlots = slots,
-            activeTier = activeTier,
-            tierOverrides = tierOverrides
+            propertySlots = slots
         )
     }
 
@@ -458,12 +297,7 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
                 put("type", "post")
                 put("effect", "colorGrade")
                 put("renderOrder", 1)
-            })
-        })
-        put("tiers", JSONObject().apply {
-            put("C", JSONObject().apply {
-                put("hide", JSONArray().put("grade"))
-                put("paramOverrides", JSONObject().put("post:grade.intensity", 0.25))
+                put("params", JSONObject().put("intensity", 1.0))
             })
         })
     }
@@ -506,7 +340,7 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
         )
     }
 
-    private fun fakePlan(packageId: String): ExecutionPlan = ExecutionPlan(
+    private fun fakePlan(packageId: String, maxTextureDim: Int = 1024): ExecutionPlan = ExecutionPlan(
         identity = PlanIdentity(
             planId = ("plan_" + packageId).padEnd(64, '0').take(64),
             contractHash = ("contract_" + packageId).padEnd(64, 'c').take(64)
@@ -518,10 +352,10 @@ class X5XacaVisualConfigurationOwnershipUnitTest {
         variantStatus = VariantStatus.EXPERIMENTAL,
         productionCompatible = false,
         selectedAssets = emptyList(),
-        requiredEffects = listOf("effect_main"),
+        requiredEffects = emptyList(),
         preserve = PreservedSemantics(true, true, true, true, true, true),
-        execution = mapOf("effect_main" to "impl"),
-        budgets = CompiledBudgets(maxPackageBytes = 1024),
+        execution = emptyMap(),
+        budgets = CompiledBudgets(maxPackageBytes = 1024, maxTextureDim = maxTextureDim),
         compatibilityKeys = CapabilityCompatibilityKeys(
             engineVersion = "test-engine",
             packageSchemaVersion = "xfilter/4",

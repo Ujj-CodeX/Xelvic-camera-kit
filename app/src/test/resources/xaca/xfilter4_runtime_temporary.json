@@ -53,7 +53,7 @@
       "id": "universal",
       "status": "experimental",
       "assets": ["tex_main"],
-      "execution": { "effect_main": "impl_universal" }
+      "execution": { "effect_main": "node.sprite@1" }
     }
   ],
   "budgets": {

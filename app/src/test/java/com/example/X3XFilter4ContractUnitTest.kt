@@ -129,8 +129,6 @@ class X3XFilter4ContractUnitTest {
 
         val compiled = Compiler.compile(manifest, scratchDir)
         assertEquals("xfilter/4", compiled.schemaVersion)
-        assertTrue(compiled.tierOverrides.isEmpty())
-        assertNull(compiled.minTier)
         val contract = compiled.visualContract
         assertNotNull(contract)
         assertEquals(1, contract!!.requiredEffects.size)

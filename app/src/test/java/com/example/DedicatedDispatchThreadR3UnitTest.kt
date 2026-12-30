@@ -702,7 +702,7 @@ class DedicatedDispatchThreadR3UnitTest {
         // 7. Verify swapMs on HUD and in CSV
         probe.recordRenderFrame(renderTimestampNs = fakeClockNs, faceState = stateAfterBlendOff)
         fakeClockNs += LatencyProbe.DEFAULT_HUD_REFRESH_INTERVAL_NS
-        overlay.refreshCachedHudStringsIfNeeded(faceState = stateAfterBlendOff, fps = 60f, tier = "A")
+        overlay.refreshCachedHudStringsIfNeeded(faceState = stateAfterBlendOff, fps = 60f, planLabel = "Normal")
 
         assertTrue(
             "HUD cachedBlendAndPrioLine must display swap duration (swap: 28.5ms), was: ${overlay.cachedBlendAndPrioLine}",
@@ -886,7 +886,7 @@ class DedicatedDispatchThreadR3UnitTest {
         overlay.refreshCachedHudStringsIfNeeded(
             faceState = FaceState(timestampNs = fakeClockNs, lifecycle = FaceLifecycle.State.TRACKING, isVisible = true),
             fps = 60f,
-            tier = "A"
+            planLabel = "Normal"
         )
         assertTrue(
             "HUD cachedCountersLine must show skipFresh:ON(1), was: ${overlay.cachedCountersLine}",

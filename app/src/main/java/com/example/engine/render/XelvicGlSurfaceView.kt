@@ -16,7 +16,8 @@ import com.example.engine.capability.DeviceIntelligence
 import com.example.engine.capability.ExecutionPlan
 import com.example.engine.capability.RuntimeExecutionSnapshot
 import com.example.engine.capability.TransientWorkloadEvidence
-import com.example.engine.capability.XacaFeatureFlags
+import com.example.engine.capability.VariantResourceEvidenceCollector
+import com.example.engine.capability.XacaRuntime
 import com.example.engine.capability.XacaRuntimeDiagnostics
 import com.example.engine.capture.CameraInputSurface
 import com.example.engine.capture.CameraSession
@@ -30,7 +31,6 @@ import com.example.engine.debug.TrackerTelemetry
 import com.example.engine.debug.LatencyProbe
 import com.example.engine.governor.DeviceProfile
 import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.PackagePreloader
 import com.example.engine.runtime.RuntimeControlState
 import com.example.engine.scene.CompiledEffect
@@ -162,9 +162,24 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     /** X5.1: invoked on the GL thread after preload uploads drain (lets the repository commit). */
     var onAfterPreloadStep: ((Int) -> Unit)? = null
 
+    /** A04: invoked periodically when an active ExecutionPlan has measured Phase0 telemetry. */
+    var onMeasuredPlanTelemetry: ((ExecutionPlan, TransientWorkloadEvidence, Long) -> Unit)? = null
+
     fun applyRuntimeSnapshot(snapshot: RuntimeExecutionSnapshot?) {
+        // A01: any filter effect without a pinned ExecutionPlan (legacy xfilter/3 included) is
+        // never allowed to activate; fail closed while preserving the previous valid snapshot.
+        // Normal (effect == null) is plan-free.
+        if (snapshot != null && snapshot.effect != null && snapshot.executionPlan == null) {
+            XacaRuntimeDiagnostics.log(
+                site = "XelvicGlSurfaceView.applyRuntimeSnapshot",
+                packageId = snapshot.effect.packageId,
+                packageSchema = snapshot.effect.schemaVersion,
+                runtimePath = "xaca_rejected_missing_plan",
+                fallbackReason = "missing_execution_plan"
+            )
+            return
+        }
         activeRuntimeSnapshot = snapshot
-        syncXacaPinnedPlanMode()
         val effect = snapshot?.effect
         if (activeEffect !== effect) {
             activeEffect = effect
@@ -182,10 +197,42 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     }
 
     private var lastXacaDiagnosticKey: String? = null
+    /** A02/A05/A06: lease owners protecting active live and pinned-recording GLB & texture resources. */
+    private val activeEffectModelLeaseOwner = Any()
+    private val recordingModelLeaseOwner = Any()
+
+    /** A05: atomic recording lifecycle state and complete session pin (including explicit Normal). */
+    private val recordingLifecycleLock = Any()
+    private var nextRecordingSessionId: Long = 0L
+
+    @Volatile
+    var recordingPhase: com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase =
+        com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+        private set
+
+    @Volatile
+    var activeRecordingPin: com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPin? = null
+        private set
+
+    /** True across STARTING, RECORDING and STOPPING so incompatible mutations stay locked. */
+    val isRecordingLocked: Boolean
+        get() = recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+
+    /** Invoked after a recording session ends (stop, failure, cancel or lifecycle auto-stop). */
+    var onRecordingSessionEnded: (() -> Unit)? = null
+
+    @Volatile
+    private var latestCameraBindGeneration: Long = 0L
+
+    private fun texturePathsFor(effect: CompiledEffect?): List<String> =
+        effect?.assets?.values
+            ?.filter { it.type == "image" || it.type == "texture" || it.type == "mask" || it.type == "lut" }
+            ?.map { it.localPath }
+            ?: emptyList()
 
     /** X5.4 debug verification: record the actual preview path taken for the applied snapshot. */
     private fun logXacaRuntimePath(snapshot: RuntimeExecutionSnapshot?) {
-        val enabled = XacaFeatureFlags.executionPlanActivationEnabled
+        val enabled = XacaRuntime.EXCLUSIVE_XACA_ENABLED
         val effect = snapshot?.effect
         val plan = snapshot?.executionPlan
         val runtimePath: String
@@ -193,15 +240,15 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         when {
             plan != null -> {
                 runtimePath = "xaca_plan_preview"
-                fallbackReason = if (enabled) null else "flag_disabled_plan_snapshot_present"
+                fallbackReason = null
             }
             effect != null -> {
-                runtimePath = "legacy_preview"
-                fallbackReason = if (!enabled) "flag_disabled" else "no_execution_plan"
+                runtimePath = "direct_test_effect"
+                fallbackReason = "no_execution_plan"
             }
             else -> {
-                runtimePath = "empty"
-                fallbackReason = if (!enabled) "flag_disabled" else "no_active_effect"
+                runtimePath = "normal_camera"
+                fallbackReason = null
             }
         }
         val key = "$enabled|${effect?.packageId}|${effect?.schemaVersion}|" +
@@ -221,21 +268,15 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         )
     }
 
-    private fun syncXacaPinnedPlanMode() {
-        governor.setXacaPinnedPlanMode(
-            XacaFeatureFlags.executionPlanActivationEnabled &&
-                activeRuntimeSnapshot?.executionPlan != null
-        )
-    }
-
     var activeEffect: CompiledEffect? = null
         set(value) {
             if (activeRuntimeSnapshot?.effect !== value) {
                 activeRuntimeSnapshot = null
             }
-            syncXacaPinnedPlanMode()
             val previousPackageId = field?.packageId
             field = value
+            renderGraph.modelCache.setLease(activeEffectModelLeaseOwner, renderGraph.modelFilesFor(value))
+            renderGraph.textures.setLease(activeEffectModelLeaseOwner, texturePathsFor(value))
             transparentOverlaySurface.activeEffect = value
             singleSceneSurface.activeEffect = value
             transparentOverlaySurface.activeRuntimeSnapshot = activeRuntimeSnapshot
@@ -285,9 +326,6 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
                 activeRuntimeSnapshot?.variantId,
                 activeRuntimeSnapshot?.activationGeneration ?: 0L
             )
-            // WS-2: which render-cost knobs this Lens actually uses, so the ladder skips inert
-            // AA/OIT steps instead of spending a dwell on them.
-            governor.setRenderCostApplicability(renderCostApplicabilityFor(value))
             // P2.4: a Lens switch changes both the model and its declared cap.
             refreshRtBudgetTelemetry()
         }
@@ -345,7 +383,8 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         deviceIntelligence.captureTransient(
             telemetry = phase0Telemetry,
             governor = governor,
-            trackerTelemetry = trackerTelemetrySnapshot()
+            trackerTelemetry = trackerTelemetrySnapshot(),
+            activeSnapshot = activeRuntimeSnapshot
         )
 
     private fun trackerTelemetrySnapshot(): TrackerTelemetry? {
@@ -370,17 +409,6 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
      * target's anti-aliasing mode; OIT comes from the scene camera's `oitLayers`. A package with
      * none of them gets inert AA/OIT ladder steps skipped.
      */
-    private fun renderCostApplicabilityFor(effect: CompiledEffect?): PerformanceGovernor.RenderCostApplicability {
-        if (effect == null) {
-            return PerformanceGovernor.RenderCostApplicability(hasTaa = false, hasMsaa = false, hasOit = false)
-        }
-        val sceneTarget = effect.renderResources.renderTargets[CompiledRenderResources.SCENE_TARGET]
-        val hasTaa = sceneTarget?.antiAliasing == AntiAliasingMode.TAA
-        val hasMsaa = MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = false, taaActive = false) > 1
-        val hasOit = effect.renderResources.sceneCamera.oitLayers.isNotEmpty()
-        return PerformanceGovernor.RenderCostApplicability(hasTaa = hasTaa, hasMsaa = hasMsaa, hasOit = hasOit)
-    }
-
     /** Package the LAT probe is currently armed for; a change re-arms it. */
     private var latArmedPackageId: String? = null
 
@@ -435,59 +463,269 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     }
 
     /**
+     * A05: atomically captures and pins the recording snapshot (including explicit Normal when no
+     * filter is active), certified runtime-control state, camera geometry and GLB + texture
+     * resource leases at the recording-start request boundary — before any async codec init runs.
+     *
+     * Returns null if a recording session is already STARTING, RECORDING or STOPPING.
+     */
+    fun beginRecordingSession(
+        cameraGeometry: com.example.engine.capture.VideoRecorderPipeline.PinnedCameraGeometry? = null
+    ): com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPin? =
+        synchronized(recordingLifecycleLock) {
+            if (recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE) {
+                return null
+            }
+            val liveSnapshot = activeRuntimeSnapshot
+            val liveEffect = if (liveSnapshot != null) liveSnapshot.effect else activeEffect
+            val pinnedSnapshot = when {
+                liveSnapshot != null -> liveSnapshot
+                liveEffect != null -> RuntimeExecutionSnapshot(
+                    filterId = liveEffect.packageId,
+                    packageId = liveEffect.packageId,
+                    effect = liveEffect,
+                    executionPlan = null,
+                    activationGeneration = 0L
+                )
+                else -> RuntimeExecutionSnapshot.EMPTY
+            }
+            val pinnedControlState = governor.runtimeControlStateFor(pinnedSnapshot.executionPlan)
+            val geometry = cameraGeometry ?: com.example.engine.capture.VideoRecorderPipeline.PinnedCameraGeometry(
+                isFrontCamera = singleSceneSurface.isFrontCamera,
+                displayRotationDegrees = singleSceneSurface.displayRotationDegrees,
+                bindGeneration = latestCameraBindGeneration,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                viewportGeometry = singleSceneSurface.cameraInputSurface?.currentViewportGeometry()
+            )
+            val pin = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPin(
+                sessionId = ++nextRecordingSessionId,
+                snapshot = pinnedSnapshot,
+                runtimeControlState = pinnedControlState,
+                cameraGeometry = geometry
+            )
+            recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING
+            activeRecordingPin = pin
+            videoRecorder.pinSession(pin)
+            renderGraph.modelCache.setLease(recordingModelLeaseOwner, renderGraph.modelFilesFor(pin.effect))
+            renderGraph.textures.setLease(recordingModelLeaseOwner, texturePathsFor(pin.effect))
+            pin
+        }
+
+    /** A05: aborts a STARTING session (start failure, executor rejection, or cancellation). */
+    fun abortStartingRecordingSession(sessionId: Long? = null) {
+        val aborted = synchronized(recordingLifecycleLock) {
+            val current = activeRecordingPin
+            if (recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING) {
+                return
+            }
+            if (sessionId != null && current != null && current.sessionId != sessionId) {
+                return
+            }
+            clearRecordingStateLocked()
+            true
+        }
+        if (aborted) {
+            updateCompositionModeForCurrentState()
+            onRecordingSessionEnded?.invoke()
+        }
+    }
+
+    private fun clearRecordingStateLocked() {
+        recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+        isVideoRecordingActive = false
+        activeRecordingPin = null
+        videoRecorder.clearSessionPin()
+        renderGraph.modelCache.releaseLease(recordingModelLeaseOwner)
+        renderGraph.textures.releaseLease(recordingModelLeaseOwner)
+    }
+
+    /**
+     * A05: resolves the authoritative (snapshot, controlState, effect) tuple for a rendered frame.
+     * While a recording pin is active (STARTING/RECORDING/STOPPING), the pin — including an
+     * explicit Normal (`effect == null`) pin — is strictly authoritative and NEVER falls back to
+     * mutable live selection (`activeRuntimeSnapshot` / `activeEffect`).
+     */
+    internal fun resolveFrameExecutionState(): Triple<
+        RuntimeExecutionSnapshot?,
+        com.example.engine.runtime.RuntimeControlState?,
+        CompiledEffect?
+    > {
+        val pin = activeRecordingPin
+        if (pin != null && (recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE ||
+                videoRecorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING ||
+                videoRecorder.state == com.example.engine.capture.VideoRecorderPipeline.State.STOPPING)
+        ) {
+            return Triple(pin.snapshot, pin.runtimeControlState, pin.effect)
+        }
+        val liveSnapshot = activeRuntimeSnapshot
+        val effect = if (liveSnapshot != null) liveSnapshot.effect else activeEffect
+        return Triple(liveSnapshot, null, effect)
+    }
+
+    /**
      * Starts real-time GPU + AAC audio video recording from `SingleSceneCompositionSurface.sceneFbo`,
      * automatically engaging `SINGLE_SCENE_GL` (`Path B`) so the camera background + 3D AR + Beauty
      * passes are composed into `sceneFbo`.
      */
-    fun startVideoRecording(config: com.example.engine.capture.VideoRecorderPipeline.RecordingConfig): Boolean {
-        videoRecorder.pinExecutionSnapshot(activeRuntimeSnapshot)
-        videoRecorder.pinRuntimeControlState(
-            governor.runtimeControlStateFor(activeRuntimeSnapshot?.executionPlan)
-        )
-        val started = videoRecorder.startRecording(config)
+    fun startVideoRecording(
+        config: com.example.engine.capture.VideoRecorderPipeline.RecordingConfig,
+        cameraGeometry: com.example.engine.capture.VideoRecorderPipeline.PinnedCameraGeometry? = null
+    ): Boolean {
+        val pin = beginRecordingSession(cameraGeometry) ?: return false
+        val started = try {
+            videoRecorder.startRecording(config)
+        } catch (_: Throwable) {
+            false
+        }
         if (started) {
-            isVideoRecordingActive = true
+            val active = synchronized(recordingLifecycleLock) {
+                if (recordingPhase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING &&
+                    activeRecordingPin?.sessionId == pin.sessionId
+                ) {
+                    recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING
+                    isVideoRecordingActive = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!active) {
+                videoRecorder.stopRecording()
+                synchronized(recordingLifecycleLock) { clearRecordingStateLocked() }
+                updateCompositionModeForCurrentState()
+                onRecordingSessionEnded?.invoke()
+                return false
+            }
             updateCompositionModeForCurrentState()
+        } else {
+            abortStartingRecordingSession(pin.sessionId)
         }
         return started
     }
 
     /**
-     * Background-initialization variant: only starts the recorder on the caller thread. The caller
-     * must post [onVideoRecordingStarted] to the main thread after success so composition/UI state
-     * changes never run off-main.
+     * Background-initialization variant: starts the recorder on the caller thread using the
+     * [RecordingSessionPin] already captured synchronously on the UI thread by
+     * [beginRecordingSession]. Never re-reads mutable `activeRuntimeSnapshot` on this worker thread.
      */
     internal fun startVideoRecorderOnCurrentThread(
-        config: com.example.engine.capture.VideoRecorderPipeline.RecordingConfig
+        config: com.example.engine.capture.VideoRecorderPipeline.RecordingConfig,
+        expectedSessionId: Long? = null
     ): Boolean {
-        videoRecorder.pinExecutionSnapshot(activeRuntimeSnapshot)
-        videoRecorder.pinRuntimeControlState(
-            governor.runtimeControlStateFor(activeRuntimeSnapshot?.executionPlan)
-        )
-        return videoRecorder.startRecording(config)
+        val sessionId = synchronized(recordingLifecycleLock) {
+            val current = activeRecordingPin
+            if (expectedSessionId != null) {
+                if (recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING ||
+                    current == null || current.sessionId != expectedSessionId
+                ) {
+                    return false
+                }
+                current.sessionId
+            } else {
+                // Direct test caller without prior beginRecordingSession: pin synchronously now.
+                val pin = current ?: beginRecordingSession() ?: return false
+                pin.sessionId
+            }
+        }
+        val started = try {
+            videoRecorder.startRecording(config)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!started) {
+            abortStartingRecordingSession(sessionId)
+            return false
+        }
+        val stillValid = synchronized(recordingLifecycleLock) {
+            if (recordingPhase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING &&
+                activeRecordingPin?.sessionId == sessionId
+            ) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING
+                true
+            } else {
+                false
+            }
+        }
+        if (!stillValid) {
+            // Cancelled or lifecycle-interrupted while MediaCodec was initializing: stop cleanly.
+            videoRecorder.stopRecording()
+            synchronized(recordingLifecycleLock) { clearRecordingStateLocked() }
+            onRecordingSessionEnded?.invoke()
+            return false
+        }
+        return true
     }
 
     /** Main-thread completion for [startVideoRecorderOnCurrentThread]. */
     internal fun onVideoRecordingStarted() {
-        isVideoRecordingActive = true
-        updateCompositionModeForCurrentState()
+        val active = synchronized(recordingLifecycleLock) {
+            if (recordingPhase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING) {
+                isVideoRecordingActive = true
+                true
+            } else {
+                false
+            }
+        }
+        if (active) {
+            updateCompositionModeForCurrentState()
+        }
     }
 
     /**
-     * Stops active video recording, finalizes the MP4 container and audio track, and restores the
-     * composition mode for the current state.
+     * Stops active video recording, finalizes the MP4 container and audio track, releases
+     * recording leases and restores normal operation.
      */
     fun stopVideoRecording(): com.example.engine.capture.VideoRecorderPipeline.RecordingResult {
-        isVideoRecordingActive = false
-        val result = videoRecorder.stopRecording()
-        updateCompositionModeForCurrentState()
-        return result
+        synchronized(recordingLifecycleLock) {
+            if (recordingPhase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING ||
+                recordingPhase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING
+            ) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STOPPING
+            }
+            isVideoRecordingActive = false
+        }
+        return try {
+            videoRecorder.stopRecording()
+        } finally {
+            synchronized(recordingLifecycleLock) { clearRecordingStateLocked() }
+            updateCompositionModeForCurrentState()
+            onRecordingSessionEnded?.invoke()
+        }
     }
 
     private fun finalizeActiveRecordingOnLifecycleInterruption() {
-        if (isVideoRecordingActive || videoRecorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING) {
-            isVideoRecordingActive = false
-            val res = videoRecorder.stopRecording()
+        val phaseAtInterrupt = synchronized(recordingLifecycleLock) {
+            val phase = recordingPhase
+            when {
+                phase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING -> {
+                    // Cancel in-flight async start cleanly; worker will observe session cleared.
+                    clearRecordingStateLocked()
+                    phase
+                }
+                phase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING ||
+                    isVideoRecordingActive ||
+                    videoRecorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING -> {
+                    recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STOPPING
+                    isVideoRecordingActive = false
+                    com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING
+                }
+                else -> com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+            }
+        }
+        if (phaseAtInterrupt == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING) {
+            updateCompositionModeForCurrentState()
+            onRecordingSessionEnded?.invoke()
+            return
+        }
+        if (phaseAtInterrupt == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING) {
+            val res = try {
+                videoRecorder.stopRecording()
+            } finally {
+                synchronized(recordingLifecycleLock) { clearRecordingStateLocked() }
+                updateCompositionModeForCurrentState()
+                onRecordingSessionEnded?.invoke()
+            }
             onVideoRecordingAutoStopped?.invoke(res)
         }
     }
@@ -861,6 +1099,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         rotationDegrees: Int,
         cameraGeneration: Long = -1L
     ) {
+        if (cameraGeneration >= 0L) latestCameraBindGeneration = cameraGeneration
         transparentOverlaySurface.onCameraConfigChanged(isFrontCamera, rotationDegrees, cameraGeneration)
         singleSceneSurface.onCameraConfigChanged(isFrontCamera, rotationDegrees, cameraGeneration)
     }
@@ -1030,6 +1269,7 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         // EGLContext (e.g. driver context loss without onStop), trigger full context-loss recovery.
         if (renderGraph.areGlResourcesAllocated || compositionSurface.areGlResourcesAllocated) {
             compositionSurface.onContextLostAndRecreated()
+            preloader?.syncActivePlanReadinessAfterContextRestore(renderGraph)
         } else {
             compositionSurface.onSurfaceCreated(viewportWidth, viewportHeight)
         }
@@ -1144,7 +1384,18 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             val fps = (frameCount * 1000f) / (nowMs - lastFpsTimeMs)
             frameCount = 0
             lastFpsTimeMs = nowMs
-            onFpsCalculated?.invoke(fps, governor.currentTier.name)
+            val activePlan = activeRuntimeSnapshot?.executionPlan
+            val planLabel = activePlan?.variantId ?: "Normal"
+            onFpsCalculated?.invoke(fps, planLabel)
+            if (activePlan != null &&
+                phase0Telemetry.frameCount >= VariantResourceEvidenceCollector.DEFAULT_MIN_MEASURED_FRAMES
+            ) {
+                onMeasuredPlanTelemetry?.invoke(
+                    activePlan,
+                    captureTransientWorkloadEvidence(),
+                    phase0Telemetry.frameCount
+                )
+            }
         }
 
         // Clear depth buffer before Pass 1 + Passes 2–7.
@@ -1173,17 +1424,9 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         cameraSession?.setEmergencySuspended(emergencySuspended)
 
         val pipeline = signalPipeline
-        val liveSnapshot = activeRuntimeSnapshot
-        val recordingNow = isVideoRecordingActive ||
-            videoRecorder.state == com.example.engine.capture.VideoRecorderPipeline.State.RECORDING
-        val pinnedRecordingSnapshot = if (recordingNow) videoRecorder.pinnedExecutionSnapshot else null
-        // X5.3: video recording consumes the plan/effect snapshot pinned at recording start, so
-        // preview and recorded frames stay on one execution plan for the recording's lifetime.
-        val runtimeSnapshot = pinnedRecordingSnapshot?.takeIf { it.effect != null } ?: liveSnapshot
-        // X5.4: recording keeps the control state pinned at start for its plan; live preview uses
-        // the governor's current certified-control state for the frame's plan.
-        val runtimeControlState = if (recordingNow) videoRecorder.pinnedRuntimeControlState else null
-        val effect = runtimeSnapshot?.effect ?: activeEffect
+        // A05: resolve authoritative frame state; an active recording pin (including explicit
+        // Normal with effect == null) never falls back to mutable live selection.
+        val (runtimeSnapshot, runtimeControlState, effect) = resolveFrameExecutionState()
         val predOn = isPredictionEnabled && (pipeline?.isPredictionEnabled != false)
         var currentFaceState: FaceState? = null
         var resultAgeMs = 0f
@@ -1196,16 +1439,20 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
             pendingSnapshotCallback.getAndSet(null)?.invoke(null)
         } else {
-        // Spread any queued background preload GPU uploads across frames (1 upload per frame).
-        // WS-7: during the filter-switch warm-up window only the newly selected Lens's own pending
-        // resources are drained; preloaded neighbour packages wait so their uploads stay off the
-        // switch frames.
+        // Spread any queued background preload GPU uploads across frames on the bound GL thread,
+        // bounded by both upload count and a measured per-frame time budget (A10).
+        // WS-7 / A10-B: during legacy warm-up only the active Lens's own pending resources are
+        // drained; when a newer XACA plan activation is pending, PackagePreloader.stepGlUploads
+        // strictly prioritizes that latest pending activation over both old warm-up and neighbor
+        // preload tasks.
         val warmupPrioritizePkg = if (governor.isInWarmup(nowElapsedNs / 1_000_000L)) activeEffect?.packageId else null
+        val uploadCountCap = if (preloader?.hasPendingActivationUploads() == true) 2 else 1
         preloader?.stepGlUploads(
             renderGraph,
             renderGraph.textures,
-            maxUploadsPerFrame = 1,
-            prioritizePackageId = warmupPrioritizePkg
+            maxUploadsPerFrame = uploadCountCap,
+            prioritizePackageId = warmupPrioritizePkg,
+            maxUploadBudgetNs = PackagePreloader.DEFAULT_MAX_UPLOAD_BUDGET_NS
         )
         // X5.1: after genuine GPU upload progress, let the repository commit any ready plan. The
         // callback itself publishes atomically only when the preloader reports readiness for this

@@ -438,7 +438,7 @@ class Phase2AttachmentPointParityUnitTest {
                 viewWidth = 1080f,
                 viewHeight = 1920f,
                 fps = 60f,
-                tier = "A"
+                planLabel = "Normal"
             )
         )
         for (i in DebugOverlay.DEBUG_ANCHOR_NAMES.indices) {

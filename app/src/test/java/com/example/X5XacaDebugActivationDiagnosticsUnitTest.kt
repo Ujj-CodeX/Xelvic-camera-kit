@@ -6,14 +6,15 @@ import com.example.engine.capability.CapabilityCompatibilityKeys
 import com.example.engine.capability.DeviceCapabilitySnapshot
 import com.example.engine.capability.ExecutionPlanResolverOptions
 import com.example.engine.capability.PlanExecutionMode
-import com.example.engine.capability.XacaFeatureFlags
+import com.example.engine.capability.RuntimeExecutionSnapshot
+import com.example.engine.capability.XacaRuntime
+import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.PackagePreloader
 import com.example.engine.render.GlResourceOwner
 import com.example.engine.render.TextureCache
 import com.example.engine.render.XelvicGlSurfaceView
 import com.example.repository.FilterRepository
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -28,19 +29,19 @@ import org.robolectric.shadows.ShadowLog
 import java.io.File
 
 /**
- * Temporary X5 debug activation verification:
- * - debug builds default the XACA plan flag ON and allow toggling; release build-type defaults OFF
- *   (the flag setter clamps true -> false outside debug);
- * - the repo -> preloader -> GL view activation path is reachable without changing any package;
- * - structured XacaActivation diagnostics record enabled/schema/path/planId/variantId/fallback;
- * - legacy xfilter/3 packages keep the legacy path and fallbacks are explicit.
+ * Standalone XACA activation diagnostics verification (A01):
+ * - XACA is exclusively enabled in both debug and release (`XacaRuntime.EXCLUSIVE_XACA_ENABLED == true`);
+ *   `FilterRepository` defaults to `PlanExecutionMode.PRODUCTION` so experimental variants stay test-only;
+ * - Legacy `xfilter/3` packages are rejected from the usable catalog and rejected fail-closed by
+ *   both `FilterRepository.selectFilter` and `XelvicGlSurfaceView.applyRuntimeSnapshot`;
+ * - Structured `XacaActivation` diagnostics record schema/path/planId/variantId/fallbackReason
+ *   across preparing, active, preview, and GPU-not-ready rollback transitions.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class X5XacaDebugActivationDiagnosticsUnitTest {
 
     private lateinit var context: Context
-    private var originalFlag: Boolean = false
 
     private val realPng: ByteArray by lazy {
         val candidates = listOf(
@@ -55,67 +56,64 @@ class X5XacaDebugActivationDiagnosticsUnitTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
-        originalFlag = XacaFeatureFlags.executionPlanActivationEnabled
         ShadowLog.clear()
     }
 
-    @After
-    fun tearDown() {
-        XacaFeatureFlags.executionPlanActivationEnabled = originalFlag
+    @Test
+    fun exclusiveXacaIsAlwaysEnabledAndProductionModeIsDefaultInDebugAndRelease() {
+        assertTrue(XacaRuntime.EXCLUSIVE_XACA_ENABLED)
+        val repo = FilterRepository(context)
+        assertEquals(PlanExecutionMode.PRODUCTION, repo.planResolverOptions.mode)
+        assertEquals(RuntimeExecutionSnapshot.EMPTY, repo.activeSnapshot.value)
+        repo.preloader.shutdown()
     }
 
     @Test
-    fun debugBuildEnablementIsDebugOnlyAndTogglable() {
-        assertTrue("Unit tests run against the debug variant BuildConfig", BuildConfig.DEBUG)
-        assertEquals(BuildConfig.DEBUG, XacaFeatureFlags.debugBuildDefaultEnabled)
-
-        // Debug allows explicit on/off; the production release gate clamps to false in release builds.
-        XacaFeatureFlags.executionPlanActivationEnabled = true
-        assertTrue("Debug build must allow enabling XACA plan activation", XacaFeatureFlags.executionPlanActivationEnabled)
-        XacaFeatureFlags.executionPlanActivationEnabled = false
-        assertFalse(XacaFeatureFlags.executionPlanActivationEnabled)
-    }
-
-    @Test
-    fun debugActivationPathIsReachableAndDiagnosticsRecordPathPlanAndFallbacks() {
-        XacaFeatureFlags.executionPlanActivationEnabled = true
+    fun standaloneActivationPathAndDiagnosticsRecordPlanTransitionsAndFailClosedRejections() {
         ShadowLog.clear()
 
         val owner = GlResourceOwner().apply { bindGlThread() }
         val cache = TextureCache(resourceOwner = owner, maxEntries = 16, maxTotalBytes = 1024 * 1024L)
         val repo = configuredRepository(cache)
-        val legacy = installLegacyFixture(repo, "x5_debug_legacy")
 
-        // 1. Legacy xfilter/3 package stays on the legacy path and logs the explicit fallback.
-        val legacyResult = repo.selectFilter(legacy.id)
-        assertTrue(legacyResult is PackagePreloader.SwitchResult.Activated)
+        // 1. Legacy xfilter/3 package is excluded from catalog and rejected fail-closed on selectFilter.
+        val legacyDir = writeLegacyPackage("x5_debug_legacy")
+        assertNull(repo.registerInstalledPackageForTest(legacyDir))
+        val legacyResult = repo.selectFilter("x5_debug_legacy")
+        assertTrue(legacyResult is PackagePreloader.SwitchResult.RolledBack)
         assertNull(repo.activeSnapshot.value.executionPlan)
-        val legacySnapshot = repo.activeSnapshot.value
         val legacyLog = diagnosticLogs().lastOrNull {
             it.contains("site=FilterRepository.selectFilter") &&
-                it.contains("packageId=${legacy.id}")
+                it.contains("packageId=x5_debug_legacy")
         }
-        assertNotNull("Legacy selection must emit a diagnostic line: ${diagnosticLogs()}", legacyLog)
+        assertNotNull("Legacy rejection must emit a diagnostic line: ${diagnosticLogs()}", legacyLog)
         assertTrue(legacyLog!!.contains("xacaEnabled=true"))
         assertTrue(legacyLog.contains("packageSchema=xfilter/3"))
-        assertTrue(legacyLog.contains("runtimePath=legacy"))
-        assertTrue(legacyLog.contains("fallbackReason=no_xfilter4_visual_contract"))
+        assertTrue(legacyLog.contains("runtimePath=xaca_rejected_non_catalog_package"))
 
+        // View also rejects planless snapshots fail-closed.
+        val legacyCompiled = Compiler.compile(JSONObject(File(legacyDir, "manifest.json").readText()), legacyDir)
         val view = XelvicGlSurfaceView(context)
-        view.applyRuntimeSnapshot(legacySnapshot)
-        assertFalse("Legacy package must not enable pinned plan mode", view.governor.isXacaPinnedPlanMode)
-        val legacyViewLog = diagnosticLogs().lastOrNull {
+        view.applyRuntimeSnapshot(
+            RuntimeExecutionSnapshot(
+                filterId = "x5_debug_legacy",
+                packageId = "x5_debug_legacy",
+                effect = legacyCompiled,
+                executionPlan = null,
+                activationGeneration = 0L
+            )
+        )
+        assertNull(view.activeEffect)
+        assertNull(view.activeExecutionPlan)
+        val rejectedViewLog = diagnosticLogs().lastOrNull {
             it.contains("site=XelvicGlSurfaceView.applyRuntimeSnapshot") &&
-                it.contains("packageId=${legacy.id}")
+                it.contains("packageId=x5_debug_legacy")
         }
-        assertNotNull(legacyViewLog)
-        assertTrue(legacyViewLog!!.contains("runtimePath=legacy_preview"))
-        assertTrue(legacyViewLog.contains("packageSchema=xfilter/3"))
+        assertNotNull(rejectedViewLog)
+        assertTrue(rejectedViewLog!!.contains("runtimePath=xaca_rejected_missing_plan"))
 
-        // 2. xfilter/4 test fixture reaches the plan-preparation path without package migration.
-        // Installed after the legacy selection so the legacy path's carousel-neighbor preload does
-        // not queue unpaused legacy upload tasks for this fixture ahead of the plan tasks.
-        val tmp = installTemporaryXfilter4Fixture(repo, "xaco_debug_plan")
+        // 2. Test-only experimental xfilter/4 fixture reaches plan preparation when test sets DEBUG_TESTING.
+        val tmp = installTemporaryXfilter4Fixture(repo, "xaca_debug_plan")
         val preparing = repo.selectFilter(tmp.id)
         assertTrue("Expected XACA plan preparation: $preparing", preparing is PackagePreloader.SwitchResult.Preparing)
         val prepareLog = diagnosticLogs().lastOrNull {
@@ -130,7 +128,7 @@ class X5XacaDebugActivationDiagnosticsUnitTest {
         assertFalse(prepareLog.contains("planId=-"))
 
         // 3. Real GPU upload readiness commits the plan and logs the active path/identity.
-        val stepped = repo.preloader.stepGlUploads(
+        repo.preloader.stepGlUploads(
             renderGraph = null,
             textureCache = cache,
             maxUploadsPerFrame = 4,
@@ -139,13 +137,7 @@ class X5XacaDebugActivationDiagnosticsUnitTest {
         repo.onPreloadFrameStepped(owner.contextGeneration)
         val active = repo.activeSnapshot.value
         val plan = active.executionPlan
-        assertNotNull(
-            "Activation must reach the ExecutionPlan-backed runtime path " +
-                "(stepped=$stepped paused=${repo.preloader.isPaused}, " +
-                "lastSwitchError=${repo.lastSwitchError.value}, pending=${repo.pendingPlanFilterId.value}, " +
-                "uploads=${repo.preloader.getPendingGpuUploadCount()}, logs=${diagnosticLogs()})",
-            plan
-        )
+        assertNotNull("Activation must publish ExecutionPlan-backed snapshot", plan)
         assertEquals("universal", active.variantId)
         val activeLog = diagnosticLogs().lastOrNull {
             it.contains("site=FilterRepository.onPreloadFrameStepped") &&
@@ -157,9 +149,8 @@ class X5XacaDebugActivationDiagnosticsUnitTest {
         assertTrue(activeLog.contains("planId=${plan!!.planId}"))
         assertTrue(activeLog.contains("variantId=universal"))
 
-        // 4. View applies the active snapshot into pinned plan mode and logs the preview path.
+        // 4. View applies the active snapshot and logs xaca_plan_preview.
         view.applyRuntimeSnapshot(active)
-        assertTrue("Alive plan snapshot must enter pinned XACA mode", view.governor.isXacaPinnedPlanMode)
         assertEquals(plan.planId, view.activeExecutionPlan?.planId)
         val previewLog = diagnosticLogs().lastOrNull {
             it.contains("site=XelvicGlSurfaceView.applyRuntimeSnapshot") &&
@@ -172,9 +163,9 @@ class X5XacaDebugActivationDiagnosticsUnitTest {
         assertTrue(previewLog.contains("variantId=universal"))
         assertTrue(previewLog.contains("fallbackReason=-"))
 
-        // 5. Missing GPU readiness is an explicit fallback with plan identity + reason.
+        // 5. Missing GPU readiness rolls back cleanly with plan identity + reason.
         val noCacheRepo = configuredRepository(cache = null)
-        val noCacheTmp = installTemporaryXfilter4Fixture(noCacheRepo, "xaco_debug_no_cache")
+        val noCacheTmp = installTemporaryXfilter4Fixture(noCacheRepo, "xaca_debug_no_cache")
         val rolledBack = noCacheRepo.selectFilter(noCacheTmp.id)
         assertTrue(rolledBack is PackagePreloader.SwitchResult.RolledBack)
         val fallbackLog = diagnosticLogs().lastOrNull {
@@ -182,31 +173,13 @@ class X5XacaDebugActivationDiagnosticsUnitTest {
                 it.contains("runtimePath=xaca_plan_gpu_not_ready")
         }
         assertNotNull(fallbackLog)
-        assertTrue(fallbackLog!!.contains("fallbackReason=GPU resources not ready"))
-        assertTrue(fallbackLog.contains("fallbackReason=GPU resources not ready: TextureCache unavailable for '${noCacheTmp.id}'"))
-        assertTrue(fallbackLog.contains("planId=-") || fallbackLog.contains("planId="))
+        assertTrue(fallbackLog!!.contains("fallbackReason=GPU resources not ready: TextureCache unavailable for '${noCacheTmp.id}'"))
         assertFalse(fallbackLog.contains("planId=-"))
         assertTrue(fallbackLog.contains("variantId=universal"))
 
-        // 6. Flag disabled keeps xfilter/4 on legacy with explicit flag_disabled reason.
-        XacaFeatureFlags.executionPlanActivationEnabled = false
-        val disabledTmp = installTemporaryXfilter4Fixture(repo, "xaco_debug_flag_off")
-        val offResult = repo.selectFilter(disabledTmp.id)
-        assertTrue(offResult is PackagePreloader.SwitchResult.Activated)
-        assertNull(repo.activeSnapshot.value.executionPlan)
-        val offLog = diagnosticLogs().lastOrNull {
-            it.contains("packageId=${disabledTmp.id}") &&
-                it.contains("runtimePath=legacy")
-        }
-        assertNotNull(offLog)
-        assertTrue(offLog!!.contains("xacaEnabled=false"))
-        assertTrue(offLog.contains("packageSchema=xfilter/4"))
-        assertTrue(offLog.contains("fallbackReason=flag_disabled"))
+        repo.preloader.shutdown()
+        noCacheRepo.preloader.shutdown()
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------------------------------
 
     private fun diagnosticLogs(): List<String> = ShadowLog.getLogs()
         .filter { it.tag == "XacaActivation" }
@@ -217,12 +190,9 @@ class X5XacaDebugActivationDiagnosticsUnitTest {
         repo.planResolverOptions = ExecutionPlanResolverOptions(mode = PlanExecutionMode.DEBUG_TESTING)
         repo.capabilitySnapshotProvider = { DeviceCapabilitySnapshot.unknown(compatKeys()) }
         repo.textureCacheProvider = { cache }
-        repo.planTextureMaxSizeProvider = { 512 }
+        repo.planTextureMaxSizeOverride = { 512 }
         return repo
     }
-
-    private fun installLegacyFixture(repo: FilterRepository, id: String) =
-        repo.registerInstalledPackageForTest(writeLegacyPackage(id)) ?: error("legacy fixture failed")
 
     private fun installTemporaryXfilter4Fixture(repo: FilterRepository, id: String): com.example.repository.InstalledFilter {
         val fixture = JSONObject(

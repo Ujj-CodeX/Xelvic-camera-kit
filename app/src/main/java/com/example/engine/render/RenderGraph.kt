@@ -5,10 +5,9 @@ import android.opengl.Matrix
 import android.util.Log
 import com.example.engine.debug.FrameTraceSections
 import com.example.engine.debug.FrameTracing
-import com.example.engine.governor.FacialTransferPolicy
 import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.MultiFaceSupport
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.scene.*
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
@@ -204,8 +203,60 @@ class RenderGraph {
     val taa = TaaRenderer()
     val oit = OitRenderer()
 
-    private val loadedGlbModels = HashMap<String, GlbLoader.GlbModel>()
-    private val loadedGlbGenerations = HashMap<String, Int>()
+    /**
+     * XACA A02: GLB models keyed by physical resource identity (canonical path + size + mtime),
+     * never by package-local asset id. Shared by preload, readiness, model draw, external faceMesh,
+     * TAA velocity, context restore and eviction. Failed/empty loads are never cached as usable.
+     */
+    val modelCache = GlbModelCache(
+        resourceOwner = resourceOwner,
+        loader = { file ->
+            refreshGlbLoaderCapacity()
+            glbLoader.load(file)
+        },
+        onLoaded = { model -> trackGlbModelResources(model) },
+        parsedUploader = { parsed ->
+            glbLoader.uploadParsedOnGlThread(parsed)
+        }
+    )
+
+    /** Test seam: replaces the GL GLB loader (JVM tests without an EGL context). */
+    internal fun setModelLoaderForTest(loader: (File) -> GlbLoader.GlbModel?) {
+        modelCache.parsedUploader = null
+        modelCache.loader = loader
+    }
+
+    /** A10 test seam: replaces the GL-thread uploader for CPU-staged [GlbLoader.ParsedGlb]. */
+    internal fun setParsedModelUploaderForTest(uploader: ((GlbLoader.ParsedGlb) -> GlbLoader.GlbModel?)?) {
+        modelCache.parsedUploader = uploader
+    }
+
+    /** A10: parses a `.glb` file purely on CPU (safe for background threads, zero GL calls). */
+    fun parseModelOnCpuThread(file: File, isCancelled: (() -> Boolean)? = null): GlbLoader.ParsedGlb? {
+        val cpuLoader = GlbLoader(
+            AnimationCapacity.negotiate(faceInstances = MultiFaceSupport.MAX_SUPPORTED_FACES)
+        )
+        return cpuLoader.parseCpu(file, isCancelled)
+    }
+
+    /** A10: stages a CPU-parsed GLB payload for subsequent GL-thread upload. */
+    fun stageParsedModelFromCpu(file: File, parsed: GlbLoader.ParsedGlb): Boolean =
+        modelCache.stageParsed(file, parsed)
+
+    /** A10: discards and recycles any CPU-staged GLB payloads for cancelled/failed/retired paths. */
+    fun discardStagedModels(localPaths: Collection<String>): Int =
+        modelCache.discardStaged(localPaths.map { File(it) })
+
+    /** Model files referenced by [effect] (for recording/capture leases). */
+    fun modelFilesFor(effect: CompiledEffect?): List<File> =
+        effect?.assets?.values
+            ?.filter { it.type == "model" || it.type == "glb" }
+            ?.map { File(it.localPath) }
+            ?: emptyList()
+
+    /** GL thread: requests eviction of model files no longer owned by the active plan. */
+    fun evictModelResources(localPaths: Collection<String>): Int =
+        modelCache.evict(localPaths.map { File(it) })
 
     /**
      * Category 10 W2 (P-W2.5): per-face/per-node animation pose state. Keyed by
@@ -378,6 +429,34 @@ class RenderGraph {
         private set
     var lastRenderedOverlayCount: Int = 0
         private set
+    /** A09/R2: overlays rendered into the scene/Capture pass (`render`), 0 when separated. */
+    var lastSceneOverlayCount: Int = 0
+        private set
+    /** A09/R2: overlays rendered into the separate display-only target (`renderOverlayOnly`). */
+    var lastOverlayOnlyPassCount: Int = 0
+        private set
+
+    /** A03: executable-plan observability recorded on the last rendered frame. */
+    var lastBoundExecutionPlanId: String? = null
+        private set
+    var lastBoundVariantId: String? = null
+        private set
+    private val drawnModelAssetIdsScratch = ArrayList<String>(8)
+    val lastDrawnModelAssetIds: List<String> get() = drawnModelAssetIdsScratch
+    private val drawnSpriteAssetIdsScratch = ArrayList<String>(8)
+    val lastDrawnSpriteAssetIds: List<String> get() = drawnSpriteAssetIdsScratch
+    private val drawnOverlayAssetIdsScratch = ArrayList<String>(8)
+    val lastDrawnOverlayAssetIds: List<String> get() = drawnOverlayAssetIdsScratch
+    private val drawnMaterialTemplatesScratch = LinkedHashMap<String, String>(8)
+    val lastDrawnMaterialTemplates: Map<String, String> get() = drawnMaterialTemplatesScratch
+
+    /** A09/A01: immutable frame visual config & bound plan observability for overlay rendering. */
+    var lastOverlayVisualConfig: RuntimeVisualConfig? = null
+        private set
+    var lastOverlayBoundPlanId: String? = null
+        private set
+    var lastOverlayBoundVariantId: String? = null
+        private set
 
     /** R3: true when the multisample scene target was resolved this frame. */
     var lastSceneMsaaResolved: Boolean = false
@@ -401,12 +480,8 @@ class RenderGraph {
     private var activeCameraColorTextureId: Int = 0
     private var activeCameraColorTextureIsExternalOes: Boolean = false
 
-    /**
-     * Category 10 W4 (P-W4.4): the tier config resolved for the current frame, used to resolve
-     * transfer strength/disablement without per-frame allocation. Set once per render from the
-     * published plan/tier config (capability- and `maxFrameMsP95`-aware), before any face draw.
-     */
-    private var activeFrameTierConfig: TierPolicy.EffectiveTierConfig? = null
+    /** A01: immutable visual config resolved for the current frame. */
+    private var activeFrameVisualConfig: RuntimeVisualConfig? = null
 
     /** Category 10 W4 (P-W4.0): true when the transfer source would alias the active scene target. */
     var lastFacialTransferSourceRejected: Boolean = false
@@ -425,8 +500,6 @@ class RenderGraph {
     private var taaLastWidth: Int = 0
     private var taaLastHeight: Int = 0
     private var taaLastContext: Int = -1
-    /** X5.3: immutable resolved frame config for TAA velocity visibility (never tierOverrides). */
-    private var taaFrameTierConfig: TierPolicy.EffectiveTierConfig? = null
     private var taaEffect: CompiledEffect? = null
     private var taaEvaluator: SceneEvaluator? = null
     private var taaSceneCamera: CompiledCamera? = null
@@ -627,8 +700,7 @@ class RenderGraph {
         rtPool.discardAllReferences()
         resourceOwner.onContextLost()
         val newGen = resourceOwner.contextGeneration
-        loadedGlbModels.clear()
-        loadedGlbGenerations.clear()
+        modelCache.onContextLost()
         clearPoseStates()
 
         // 2. Re-compile and link shader programs and static renderer buffers on the new context
@@ -675,11 +747,15 @@ class RenderGraph {
     }
 
     /**
-     * Ensures all textures and GLB models referenced by `effect` are loaded on the current GL context.
+     * Ensures textures and GLB models in `effect`'s authoritative resource closure are loaded on
+     * the current GL context. For plan-bound effects ([CompiledEffect.executionClosure] != null),
+     * unselected assets are never loaded or restored.
      */
     fun restoreEffectResourcesOnGlThread(effect: CompiledEffect, tierMaxTexSize: Int = 1024) {
         resourceOwner.bindGlThread()
+        val closure = effect.executionClosure
         for (asset in effect.assets.values) {
+            if (closure != null && !closure.containsAsset(asset.id)) continue
             val file = File(asset.localPath)
             when (asset.type) {
                 "texture", "mask", "image", "lut" -> {
@@ -695,28 +771,10 @@ class RenderGraph {
         }
     }
 
-    private fun purgeStaleGlbModels() {
-        val currentGen = resourceOwner.contextGeneration
-        val iter = loadedGlbGenerations.entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (entry.value != currentGen) {
-                loadedGlbModels.remove(entry.key)
-                iter.remove()
-            }
-        }
-    }
+    fun getLoadedModelCount(): Int = modelCache.residentCount
 
-    fun getLoadedModelCount(): Int {
-        purgeStaleGlbModels()
-        return loadedGlbModels.size
-    }
-
-    fun isModelLoaded(assetId: String): Boolean {
-        purgeStaleGlbModels()
-        return loadedGlbModels.containsKey(assetId) &&
-            loadedGlbGenerations[assetId] == resourceOwner.contextGeneration
-    }
+    /** A02: readiness by physical resource identity; false for missing/failed/empty models. */
+    fun isModelResourceLoaded(localPath: String): Boolean = modelCache.isLoaded(File(localPath))
 
     /**
      * Warms all engine shader programs on the GL thread so a filter's first frame never hitches.
@@ -743,20 +801,8 @@ class RenderGraph {
      * Preloads a GLB model on the GL thread as part of distributed PackagePreloader uploads.
      * Any model loaded under an older contextGeneration is treated as invalid and rebuilt on demand.
      */
-    fun preloadModelOnGlThread(assetId: String, file: File) {
-        purgeStaleGlbModels()
-        val currentGen = resourceOwner.contextGeneration
-        if (loadedGlbModels.containsKey(assetId) && loadedGlbGenerations[assetId] == currentGen) return
-        if (file.exists()) {
-            refreshGlbLoaderCapacity()
-            val loaded = glbLoader.load(file)
-            if (loaded != null) {
-                trackGlbModelResources(loaded)
-                loadedGlbModels[assetId] = loaded
-                loadedGlbGenerations[assetId] = currentGen
-            }
-        }
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun preloadModelOnGlThread(assetId: String, file: File): Boolean = modelCache.preload(file)
 
     private fun trackGlbModelResources(model: GlbLoader.GlbModel) {
         for (m in model.meshes) {
@@ -782,8 +828,7 @@ class RenderGraph {
      */
     fun markSurfaceLost() {
         rtPool.discardAllReferences()
-        loadedGlbModels.clear()
-        loadedGlbGenerations.clear()
+        modelCache.onContextLost()
         clearPoseStates()
         taa.onContextLost()
         oit.onContextLost()
@@ -794,7 +839,7 @@ class RenderGraph {
 
     fun release() {
         resourceOwner.bindGlThread()
-        if (!areGlResourcesAllocated && loadedGlbModels.isEmpty() && textures.size() == 0 && rtPool.totalAllocatedTargets == 0) {
+        if (!areGlResourcesAllocated && modelCache.residentCount == 0 && textures.size() == 0 && rtPool.totalAllocatedTargets == 0) {
             return
         }
         rtPool.releaseAll(resourceOwner)
@@ -809,9 +854,7 @@ class RenderGraph {
         taa.release(resourceOwner)
         oit.release(resourceOwner)
         beautyOcclusionGate.release(resourceOwner)
-        for (m in loadedGlbModels.values) m.release(resourceOwner)
-        loadedGlbModels.clear()
-        loadedGlbGenerations.clear()
+        modelCache.releaseAll()
         clearPoseStates()
         resourceOwner.releaseAll()
         areGlResourcesAllocated = false
@@ -840,7 +883,7 @@ class RenderGraph {
         viewportHeight: Int = this.viewportHeight,
         governor: PerformanceGovernor? = null,
         frameContext: DeterministicFrameContext = DeterministicFrameContext.DEFAULT,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        visualConfig: RuntimeVisualConfig? = null,
         additionalInstances: List<FaceRenderInstance> = emptyList(),
         /**
          * R2: when false, the `OVERLAY_NODES` stage is recorded but draws nothing. The composition
@@ -870,6 +913,7 @@ class RenderGraph {
     ) {
         diagnoseNodeCapacity(effect, evaluator)
         resourceOwner.bindGlThread()
+        modelCache.beginFrame()
         transientInvalidator.beginFrame()
         beautyOcclusionGate.beginFrame()
         activeSceneResolveFboId = sceneFboId
@@ -934,6 +978,17 @@ class RenderGraph {
         lastRenderedTransparentCount = 0
         lastRenderedPostCount = 0
         lastRenderedOverlayCount = 0
+        lastSceneOverlayCount = 0
+        lastOverlayOnlyPassCount = 0
+        lastOverlayVisualConfig = null
+        lastOverlayBoundPlanId = null
+        lastOverlayBoundVariantId = null
+        lastBoundExecutionPlanId = effect.executionClosure?.planId
+        lastBoundVariantId = effect.executionClosure?.variantId
+        drawnModelAssetIdsScratch.clear()
+        drawnSpriteAssetIdsScratch.clear()
+        drawnOverlayAssetIdsScratch.clear()
+        drawnMaterialTemplatesScratch.clear()
         post.clearExecutedPasses()
         regionMask.clearEvaluatedMasks()
         recolor.clearExecutedRecords()
@@ -1006,20 +1061,14 @@ class RenderGraph {
         )
         lastSceneProjectionType = activeCamera.type
 
-        // D4: resolve the frame's tier configuration once, here. Every decision below reads this one
-        // snapshot — TAA, OIT, and the node/pass partitioning. Resolving per-decision is precisely
-        // what let the governor's AA and OIT overlays go unapplied on the live path (S1-1/S3-1).
-        val effectiveTier = resolveFrameTier(effect, governor, tierConfig)
-        // P-W4.4: transfer strength/disablement follows the same published frame snapshot.
-        activeFrameTierConfig = effectiveTier
+        val effectiveConfig = resolveFrameVisualConfig(effect, governor, visualConfig)
+        activeFrameVisualConfig = effectiveConfig
 
         // R5: TAA is opt-in on the `$scene` target, canonical graph, perspective scene camera and a
         // temporal frame. Stills pass allowTemporalFrame=false and use the MSAA fallback instead.
         val taaRequested = effect.renderResources
             .renderTargets[CompiledRenderResources.SCENE_TARGET]?.antiAliasing == AntiAliasingMode.TAA
-        val tierDisablesTaa = effectiveTier.disableTaa
         val taaPolicyActive = taaRequested &&
-            !tierDisablesTaa &&
             allowTemporalFrame &&
             usesExplicitCamera &&
             activeCamera.type == CameraType.PERSPECTIVE
@@ -1068,10 +1117,7 @@ class RenderGraph {
         lastOitActive = activeCamera.oitLayers.isNotEmpty() &&
             usesExplicitCamera &&
             sceneDepthTexId != 0 &&
-            materials.hasAnyOitProgram &&
-            // S3-1: the governor may shed the peel under sustained overload; the sorted transparent
-            // pass below then renders the same props in a different order.
-            !effectiveTier.disableOit
+            materials.hasAnyOitProgram
         if (!lastOitActive) {
             // P3.3: mirror the TAA release for the opt-in four-layer peel.
             oit.trimIdleTargets(resourceOwner, resourceOwner.contextGeneration)
@@ -1087,16 +1133,11 @@ class RenderGraph {
         }
 
         val nodes = effect.nodes
-        // D4/X5.3: `effectiveTier` above is the one immutable resolved snapshot for this frame;
-        // every visibility/material/post decision below reads it, never tierOverrides/activeTier.
-        taaFrameTierConfig = effectiveTier
-        val tierTexMaxSize = effectiveTier.textureMaxSize
-        // When the tier cap falls, drop the now-superseded larger texture copies.
+        val tierTexMaxSize = effectiveConfig.textureMaxSize
         if (tierTexMaxSize < lastAppliedTextureCap) {
             textures.evictOversized(tierTexMaxSize)
         }
         lastAppliedTextureCap = tierTexMaxSize
-        val govLatSegments = governor?.occluderLatSegments ?: 16
         val nodeCount = nodeBound(nodes.size, nodes, evaluator)
 
         // R1.2b: non-scene cameras render their layer content into declared named RTs before the
@@ -1113,7 +1154,7 @@ class RenderGraph {
                     effect = effect,
                     faceState = faceState,
                     evaluator = evaluator,
-                    frameTier = effectiveTier,
+                    frameConfig = effectiveConfig,
                     tierTexMaxSize = tierTexMaxSize,
                     additionalInstances = additionalInstances
                 )
@@ -1156,7 +1197,7 @@ class RenderGraph {
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.captureScreenRect == null && !evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
+            if (!node.baseVisible) continue
             if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
             when (node.type) {
@@ -1201,19 +1242,16 @@ class RenderGraph {
         var additionalCameraPixelNodesRendered = false
         for (pIdx in 0 until passNodes.size) {
             val passNode = passNodes[pIdx]
-            if (!passGraph.isPassEnabledInTier(passNode, effectiveTier)) {
+            if (!passGraph.isPassEnabled(passNode)) {
                 skippedPassNodeIdsScratch.add(passNode.id)
                 continue
             }
 
             val startNs = System.nanoTime()
-            // Category 9 Phase 0: per-pass Perfetto section. The name is interned by pass id, so a
-            // steady pass graph emits a constant string and allocates nothing after the first frame.
-            // Telemetry only — the section does not affect the pass.
             val trace = FrameTracing.shared
             trace.begin(FrameTraceSections.passSection(passNode.id))
-            val effectiveScale = passGraph.resolveEffectiveScale(passNode, effectiveTier)
-            val resolvedParams = passGraph.resolvePassParams(passNode, effect.propertySlots, effectiveTier)
+            val effectiveScale = passGraph.resolveEffectiveScale(passNode, effectiveConfig)
+            val resolvedParams = passGraph.resolvePassParams(passNode, effect.propertySlots, effectiveConfig)
 
             // Ensure any named render target ($rt:<name> or $mask:<id>) referenced by custom passes is leased from RtPool
             if (passGraph.isCustomManifestGraph) {
@@ -1364,7 +1402,6 @@ class RenderGraph {
                             passRenderedCameraPixelCount += renderCameraPixelInstance(
                                 instance = instance,
                                 nodeCount = nodeCount,
-                                frameTier = effectiveTier,
                                 tierTexMaxSize = tierTexMaxSize
                             )
                         }
@@ -1416,8 +1453,7 @@ class RenderGraph {
                             opacity = 1.0f,
                             viewportWidth = this.viewportWidth,
                             viewportHeight = this.viewportHeight,
-                            maskTextureId = maskRt.texId,
-                            tierConfig = effectiveTier
+                            maskTextureId = maskRt.texId
                         )
                         renderedNodeIdsScratch.add(passNode.id)
                         passRenderedCameraPixelCount += 1
@@ -1445,14 +1481,13 @@ class RenderGraph {
                     for (i in 0 until nodeCount) {
                         val node = nodes[i]
                         if (node.type == "occluder" && evaluator.isNodeVisible[i]) {
-                            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
+                            if (!node.baseVisible) continue
                             if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
                             val worldOffset = i * 16
                             Matrix.multiplyMM(nodeMvp, 0, viewProjectionMatrix, 0, evaluator.worldMatrices, worldOffset)
 
-                            val nodeLatSegs = node.occluderSegments?.getOrNull(0) ?: 16
-                            val effectiveLatSegs = minOf(nodeLatSegs, govLatSegments)
+                            val effectiveLatSegs = node.occluderSegments?.getOrNull(0) ?: 16
 
                             when (node.occluderShape) {
                                 "ellipsoid" -> occluder.renderEllipsoid(nodeMvp, occluderProgram, effectiveLatSegs)
@@ -1486,8 +1521,6 @@ class RenderGraph {
                         occluderCount += renderOccluderInstance(
                             instance = instance,
                             nodeCount = nodeCount,
-                            frameTier = effectiveTier,
-                            govLatSegs = govLatSegments,
                             aspect = aspect
                         )
                     }
@@ -1515,7 +1548,6 @@ class RenderGraph {
                             instance = instance,
                             nodeCount = nodeCount,
                             transparent = false,
-                            frameTier = effectiveTier,
                             tierTexMaxSize = tierTexMaxSize
                         )
                     }
@@ -1612,7 +1644,6 @@ class RenderGraph {
                             instance = instance,
                             nodeCount = nodeCount,
                             transparent = true,
-                            frameTier = effectiveTier,
                             tierTexMaxSize = tierTexMaxSize
                         )
                     }
@@ -1647,10 +1678,10 @@ class RenderGraph {
                         rtPool = rtPool,
                         textures = textures,
                         frameContext = frameContext,
-                        postScales = resolvePostScales(effect, postIndices, postCount, effectiveTier),
+                        postScales = resolvePostScales(effect, postIndices, postCount, effectiveConfig),
                         invalidator = transientInvalidator,
                         occlusionGate = beautyOcclusionGate,
-                        tierConfig = effectiveTier
+                        visualConfig = effectiveConfig
                     )
                     lastRenderedPostCount = post.lastExecutedPasses.size
                     for (p in post.lastExecutedPasses) {
@@ -1689,7 +1720,13 @@ class RenderGraph {
                         }
                         // Overlay nodes are screen-space (`SpriteRenderer.renderOverlay` ignores the
                         // face MVP/anchor), so they are a single full-frame pass, not per face.
+                        lastSceneOverlayCount = overlayCount
                         lastRenderedOverlayCount = overlayCount
+                        if (overlayCount > 0) {
+                            lastOverlayVisualConfig = effectiveConfig
+                            lastOverlayBoundPlanId = effect.executionClosure?.planId
+                            lastOverlayBoundVariantId = effect.executionClosure?.variantId
+                        }
                         if (overlayCount > 0 &&
                             cameraOverlayRecordsScratch.size < RenderGraphContract.MAX_CAMERAS
                         ) {
@@ -1701,6 +1738,7 @@ class RenderGraph {
                             )
                         }
                     } else {
+                        lastSceneOverlayCount = 0
                         lastRenderedOverlayCount = 0
                     }
                 }
@@ -1772,33 +1810,41 @@ class RenderGraph {
      * and updates [lastRenderedOverlayCount] without disturbing the main-pass counters.
      */
     /**
-     * D4: the tier configuration this frame must use — the explicit snapshot when the caller supplies
-     * one (CompositionSurface, still/offscreen), else the governor's published plan, else the static
-     * tier.
-     *
-     * Every AA/OIT/partitioning decision in [render] reads this single snapshot. Re-deriving it per
-     * decision is what previously let the governor's `governorDisableTaa`/`governorDisableOit`
-     * overlays go unapplied on the live path (S1-1/S3-1): the plan carried the demotion, but the
-     * per-decision fallbacks consulted only the static tier.
+     * A01/A09: resolves the single immutable [RuntimeVisualConfig] for this frame or overlay pass
+     * strictly from the explicit snapshot or bound [ExecutionPlan] + certified [RuntimeControlState].
+     * Contains zero legacy tier adapter calls and never substitutes a hardcoded Tier A configuration.
      */
-    private fun resolveFrameTier(
+    private fun resolveFrameVisualConfig(
         effect: CompiledEffect,
         governor: PerformanceGovernor?,
-        tierConfig: TierPolicy.EffectiveTierConfig?
-    ): TierPolicy.EffectiveTierConfig = tierConfig
-        ?: governor?.currentQualityPlan(effect)?.config
-        // Legacy fallback only; routes the mutable activeTier read through the TierPolicy adapter.
-        ?: TierPolicy.legacyAppliedConfig(effect, 1024)
+        visualConfig: RuntimeVisualConfig?,
+        executionPlan: com.example.engine.capability.ExecutionPlan? = null
+    ): RuntimeVisualConfig {
+        if (visualConfig != null) return visualConfig
+        if (executionPlan != null) {
+            return RuntimeVisualConfig.fromExecutionPlan(
+                plan = executionPlan,
+                controlState = governor?.runtimeControlStateFor(executionPlan)
+            )
+        }
+        return RuntimeVisualConfig(
+            planId = effect.executionClosure?.planId,
+            variantId = effect.executionClosure?.variantId,
+            textureMaxSize = effect.budgets.maxTextureDim
+                ?.takeIf { it >= RuntimeVisualConfig.MIN_TEXTURE_MAX_SIZE }
+                ?: RuntimeVisualConfig.DEFAULT_TEXTURE_MAX_SIZE
+        )
+    }
 
     /**
-     * P4.1: per-post-node scale aligned with [postIndices]. Only the beauty allow-list is scalable;
-     * the scale comes from the already-published tier config, so no QualityPlan field/epoch changes.
+     * P4.1/X5.4: per-post-node scale aligned with [postIndices], resolved strictly from certified
+     * runtime control `passScaleOverrides` on [visualConfig].
      */
     private fun resolvePostScales(
         effect: CompiledEffect,
         postIndices: IntArray,
         postCount: Int,
-        tierConfig: TierPolicy.EffectiveTierConfig
+        visualConfig: RuntimeVisualConfig
     ): FloatArray {
         val scales = FloatArray(postCount)
         for (i in 0 until postCount) {
@@ -1809,14 +1855,10 @@ class RenderGraph {
             }
             val node = effect.nodes[idx]
             val effectName = PostRenderer.normalizeEffectName(node.postEffect ?: "")
-            scales[i] = when {
-                PostRenderer.isScalablePostEffect(effectName) ->
-                    TierPolicy.resolvePostScale(node.id, effectName, tierConfig)
-                // WS-4: device-gated effects (blur) read only the overlay-injected map, so an
-                // authored tier override can never scale them on a capable device.
-                PostRenderer.isDeviceGatedScalablePostEffect(effectName) ->
-                    TierPolicy.resolveDeviceGatedPostScale(node.id, effectName, tierConfig)
-                else -> 1f
+            scales[i] = if (PostRenderer.isScalablePostEffect(effectName)) {
+                visualConfig.resolvePostScale(node.id, effectName)
+            } else {
+                1f
             }
         }
         return scales
@@ -1828,30 +1870,72 @@ class RenderGraph {
         evaluator: SceneEvaluator,
         viewportWidth: Int = this.viewportWidth,
         viewportHeight: Int = this.viewportHeight,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null,
-        governor: PerformanceGovernor? = null
+        visualConfig: RuntimeVisualConfig? = null,
+        governor: PerformanceGovernor? = null,
+        executionPlan: com.example.engine.capability.ExecutionPlan? = null
     ): Int {
         resourceOwner.bindGlThread()
         this.viewportWidth = viewportWidth.coerceAtLeast(1)
         this.viewportHeight = viewportHeight.coerceAtLeast(1)
+        drawnOverlayAssetIdsScratch.clear()
 
-        val effectiveTier = resolveFrameTier(effect, governor, tierConfig)
-        activeFrameTierConfig = effectiveTier
-        val tierTexMaxSize = effectiveTier.textureMaxSize
+        // A01/A09: enforce the exact bound ExecutionPlan closure as the main scene pass.
+        val boundEffect: CompiledEffect = if (effect.visualContract != null) {
+            if (executionPlan != null) {
+                if (effect.executionClosure?.planId == executionPlan.planId &&
+                    effect.executionClosure.variantId == executionPlan.variantId
+                ) {
+                    effect
+                } else {
+                    when (val bound = com.example.engine.capability.ExecutionPlanBinder.bind(executionPlan, effect)) {
+                        is com.example.engine.capability.ExecutionPlanBindingResult.Bound -> bound.effect
+                        is com.example.engine.capability.ExecutionPlanBindingResult.Invalid -> {
+                            Log.w(TAG, "Rejecting invalid execution plan '${executionPlan.planId}' in renderOverlayOnly: ${bound.reason}")
+                            lastRenderedOverlayCount = 0
+                            lastOverlayOnlyPassCount = 0
+                            lastOverlayVisualConfig = null
+                            lastOverlayBoundPlanId = null
+                            lastOverlayBoundVariantId = null
+                            return 0
+                        }
+                    }
+                }
+            } else if (effect.executionClosure != null) {
+                effect
+            } else {
+                Log.w(TAG, "Rejecting unbound xfilter/4 effect '${effect.packageId}' in renderOverlayOnly")
+                lastRenderedOverlayCount = 0
+                lastOverlayOnlyPassCount = 0
+                lastOverlayVisualConfig = null
+                lastOverlayBoundPlanId = null
+                lastOverlayBoundVariantId = null
+                return 0
+            }
+        } else {
+            effect
+        }
 
-        val nodes = effect.nodes
+        val effectiveConfig = resolveFrameVisualConfig(boundEffect, governor, visualConfig, executionPlan)
+        activeFrameVisualConfig = effectiveConfig
+        lastOverlayVisualConfig = effectiveConfig
+        lastOverlayBoundPlanId = boundEffect.executionClosure?.planId ?: executionPlan?.planId
+        lastOverlayBoundVariantId = boundEffect.executionClosure?.variantId ?: executionPlan?.variantId
+        val tierTexMaxSize = effectiveConfig.textureMaxSize
+
+        val nodes = boundEffect.nodes
         val nodeCount = nodeBound(nodes.size, nodes, evaluator)
         var count = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.type != "overlay") continue
             if (i >= evaluator.isNodeVisible.size || !evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
-            if (!isNodeOnActiveCameraLayer(node, effect)) continue
+            if (!node.baseVisible) continue
+            if (!isNodeOnActiveCameraLayer(node, boundEffect)) continue
             overlayIndices[count++] = i
         }
         if (count == 0) {
             lastRenderedOverlayCount = 0
+            lastOverlayOnlyPassCount = 0
             return 0
         }
 
@@ -1870,10 +1954,11 @@ class RenderGraph {
         }
         for (k in 0 until count) {
             val idx = overlayIndices[k]
-            renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+            renderNode(idx, boundEffect, faceState, evaluator, tierTexMaxSize)
             renderedNodeIdsScratch.add(nodes[idx].id)
         }
         lastRenderedOverlayCount = count
+        lastOverlayOnlyPassCount = count
         return count
     }
 
@@ -1931,10 +2016,10 @@ class RenderGraph {
             val node = nodes[i]
             if (!TaaPolicy.isRigidVelocityCandidate(node, effect.materials)) continue
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, taaFrameTierConfig)) continue
+            if (!node.baseVisible) continue
             if (node.layer !in sceneCamera.layers) continue
             val asset = node.modelAssetId?.let { effect.assets[it] } ?: continue
-            val model = getOrLoadModelForVelocity(asset.id, asset.localPath)
+            val model = modelCache.getOrLoad(File(asset.localPath)) ?: continue
             val worldOffset = i * 16
             System.arraycopy(evaluator.worldMatrices, worldOffset, taaCurrentRoot, 0, 16)
             if (taaHasPreviousFrame && taaPreviousWorldValid[i]) {
@@ -1950,7 +2035,6 @@ class RenderGraph {
                 currentViewProjection = viewProjectionMatrix,
                 previousViewProjection = previousViewProjection,
                 taa = taa,
-                activeTier = frameTierId(),
                 allMaterials = effect.materials,
                 poseState = poseStateFor(effect, 0, i, model)
             )
@@ -1972,22 +2056,6 @@ class RenderGraph {
         )
         if (lastTaaResolved) {
             taa.invalidateTransientFramebuffers(transientInvalidator)
-        }
-    }
-
-    private fun getOrLoadModelForVelocity(assetId: String, localPath: String): GlbLoader.GlbModel {
-        val currentGen = resourceOwner.contextGeneration
-        if (loadedGlbGenerations[assetId] != currentGen) {
-            loadedGlbModels.remove(assetId)
-            loadedGlbGenerations.remove(assetId)
-        }
-        return loadedGlbModels.getOrPut(assetId) {
-            refreshGlbLoaderCapacity()
-            val loaded = glbLoader.load(File(localPath))
-                ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
-            trackGlbModelResources(loaded)
-            loadedGlbGenerations[assetId] = currentGen
-            loaded
         }
     }
 
@@ -2028,7 +2096,7 @@ class RenderGraph {
         effect: CompiledEffect,
         faceState: FaceState,
         evaluator: SceneEvaluator,
-        frameTier: TierPolicy.EffectiveTierConfig,
+        frameConfig: RuntimeVisualConfig,
         tierTexMaxSize: Int,
         additionalInstances: List<FaceRenderInstance>
     ) {
@@ -2106,7 +2174,6 @@ class RenderGraph {
                 effect = effect,
                 faceState = faceState,
                 evaluator = evaluator,
-                frameTier = frameTier,
                 tierTexMaxSize = tierTexMaxSize,
                 targetFbo = target.fboId,
                 targetWidth = tw,
@@ -2124,7 +2191,6 @@ class RenderGraph {
                 effect = instance.effect,
                 faceState = instance.faceState,
                 evaluator = instance.evaluator,
-                frameTier = frameTier,
                 tierTexMaxSize = tierTexMaxSize,
                 targetFbo = target.fboId,
                 targetWidth = tw,
@@ -2136,15 +2202,12 @@ class RenderGraph {
         }
         lastPrepassFaceRenderCount += faceOrder
 
-        // R1.3: this camera's layer-filtered post nodes run after its content, into its own target.
-        // The canonical POST_NODES stage remains the scene camera's post; named RTs resolve here
-        // (no MSAA on named RTs in R3).
         var postCount = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.type != "post") continue
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
+            if (!node.baseVisible) continue
             if (node.layer !in camera.layers) continue
             if (postCount < MAX_SCENE_NODES) postIndices[postCount++] = i
         }
@@ -2176,9 +2239,9 @@ class RenderGraph {
                 textures = textures,
                 frameContext = lastFrameContext,
                 pingPongInternalFormat = glFormatFor(declared?.format),
-                postScales = resolvePostScales(effect, postIndices, postCount, frameTier),
+                postScales = resolvePostScales(effect, postIndices, postCount, frameConfig),
                 invalidator = transientInvalidator,
-                tierConfig = frameTier
+                visualConfig = frameConfig
             )
             if (cameraPostRecordsScratch.size < RenderGraphContract.MAX_CAMERAS) {
                 cameraPostRecordsScratch.add(
@@ -2187,15 +2250,12 @@ class RenderGraph {
             }
         }
 
-        // R1.3d: this camera's layer-filtered overlay nodes render last, into its own target.
-        // The scene camera keeps the canonical OVERLAY_NODES stage, which the composition surface
-        // may route to the display-only overlay target instead of the live/capture output.
         var overlayCount = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.type != "overlay") continue
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
+            if (!node.baseVisible) continue
             if (node.layer !in camera.layers) continue
             if (overlayCount < MAX_SCENE_NODES) overlayIndices[overlayCount++] = i
         }
@@ -2238,7 +2298,6 @@ class RenderGraph {
         effect: CompiledEffect,
         faceState: FaceState,
         evaluator: SceneEvaluator,
-        frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int,
         targetFbo: Int,
         targetWidth: Int,
@@ -2256,7 +2315,7 @@ class RenderGraph {
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (!evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
+            if (!node.baseVisible) continue
             if (node.layer !in camera.layers) continue
             when (node.type) {
                 "faceMesh", "eyeColor", "recolor" -> cameraPixelIndices[cameraPixelCount++] = i
@@ -2294,7 +2353,7 @@ class RenderGraph {
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.type != "occluder" || !evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
+            if (!node.baseVisible) continue
             if (node.layer !in camera.layers) continue
             val worldOffset = i * 16
             Matrix.multiplyMM(
@@ -2383,19 +2442,12 @@ class RenderGraph {
      */
     private fun resolveMaterialOpacity(
         mat: CompiledMaterial?,
-        effect: CompiledEffect,
-        frameTier: TierPolicy.EffectiveTierConfig?
+        effect: CompiledEffect
     ): Float {
         if (mat == null) return 1f
-        var op = mat.opacity
-        val tierVal = frameTier?.materialOpacityOverride(mat.id)
-        if (tierVal != null) op = tierVal
-        op = effect.propertySlots.getDynamicParam("mat:${mat.id}.opacity", op)
+        val op = effect.propertySlots.getDynamicParam("mat:${mat.id}.opacity", mat.opacity)
         return op.coerceIn(0f, 1f)
     }
-
-    /** X5.3: resolved frame tier id for GLB LOD filtering (never mutable effect.activeTier). */
-    private fun frameTierId(): String = activeFrameTierConfig?.tierId ?: "A"
 
     /**
      * Shared-effect multi-face: draw this instance's camera-pixel nodes (faceMesh/eyeColor/recolor)
@@ -2404,19 +2456,16 @@ class RenderGraph {
     private fun renderCameraPixelInstance(
         instance: FaceRenderInstance,
         nodeCount: Int,
-        frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int
     ): Int {
         val nodes = instance.effect.nodes
-        // The caller passes the primary effect's node count; this instance's own effect and evaluator
-        // decide how far it may actually read.
         val bound = nodeBound(nodeCount, nodes, instance.evaluator)
         var count = 0
         for (i in 0 until bound) {
             val node = nodes[i]
             if (node.type != "faceMesh" && node.type != "eyeColor" && node.type != "recolor") continue
             if (!instance.evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
+            if (!node.baseVisible) continue
             if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
             instanceNodeIndices[count++] = i
         }
@@ -2443,7 +2492,6 @@ class RenderGraph {
         instance: FaceRenderInstance,
         nodeCount: Int,
         transparent: Boolean,
-        frameTier: TierPolicy.EffectiveTierConfig,
         tierTexMaxSize: Int
     ): Int {
         val nodes = instance.effect.nodes
@@ -2455,7 +2503,7 @@ class RenderGraph {
             if (node.captureScreenRect != null) continue // capture canvas is global, not per face
             if (!isStageRenderableNode(node.type)) continue
             if (!instance.evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
+            if (!node.baseVisible) continue
             if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
             val material = ModelRenderer.resolvePrimaryModelMaterial(node, instance.effect.materials)
             if (transparent) {
@@ -2493,8 +2541,6 @@ class RenderGraph {
     private fun renderOccluderInstance(
         instance: FaceRenderInstance,
         nodeCount: Int,
-        frameTier: TierPolicy.EffectiveTierConfig,
-        govLatSegs: Int,
         aspect: Float
     ): Int {
         val nodes = instance.effect.nodes
@@ -2508,7 +2554,7 @@ class RenderGraph {
         for (i in 0 until bound) {
             val node = nodes[i]
             if (node.type != "occluder" || !instance.evaluator.isNodeVisible[i]) continue
-            if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, frameTier)) continue
+            if (!node.baseVisible) continue
             if (!isNodeOnActiveCameraLayer(node, instance.effect)) continue
 
             val worldOffset = i * 16
@@ -2520,8 +2566,7 @@ class RenderGraph {
                 instance.evaluator.worldMatrices,
                 worldOffset
             )
-            val nodeLatSegs = node.occluderSegments?.getOrNull(0) ?: 16
-            val effectiveLatSegs = minOf(nodeLatSegs, govLatSegs)
+            val effectiveLatSegs = node.occluderSegments?.getOrNull(0) ?: 16
             when (node.occluderShape) {
                 "ellipsoid" -> occluder.renderEllipsoid(nodeMvp, occluderProgram, effectiveLatSegs)
                 "faceMesh" -> occluder.renderFaceMesh(
@@ -2751,7 +2796,7 @@ class RenderGraph {
             Matrix.multiplyMM(nodeMvp, 0, viewProjectionMatrix, 0, evaluator.worldMatrices, worldOffset)
         }
         val mat = ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
-        val matOpacity = resolveMaterialOpacity(mat, effect, activeFrameTierConfig)
+        val matOpacity = resolveMaterialOpacity(mat, effect)
         val opacity = (if (screenRect != null) node.baseOpacity * matOpacity
             else effect.propertySlots.opacity[i] * effect.propertySlots.visible[i] * matOpacity).coerceIn(0f, 1f)
 
@@ -2770,6 +2815,10 @@ class RenderGraph {
             "sprite" -> {
                 val assetId = node.spriteAssetId ?: mat?.mapAssetId
                 val asset = assetId?.let { effect.assets[it] }
+                if (asset != null) {
+                    drawnSpriteAssetIdsScratch.add(asset.id)
+                    if (mat != null) drawnMaterialTemplatesScratch[mat.id] = mat.template
+                }
                 val texId = asset?.let { textures.getOrLoad(it.localPath, tierTexMaxSize) } ?: 0
                 if (screenRect != null && texId == 0) return
                 val texEntry = asset?.let {
@@ -2794,10 +2843,7 @@ class RenderGraph {
                     materials.programUnlit
                 }
                 val spriteTransfer = mat?.facialTransfer
-                // P-W4.4: tier policy may reduce strength or disable transfer (authored fallback).
-                val spriteTransferStrength = FacialTransferPolicy.effectiveStrength(
-                    spriteTransfer, mat?.id, activeFrameTierConfig
-                )
+                val spriteTransferStrength = (spriteTransfer?.strength ?: 0f).coerceIn(0f, 1f)
                 val spriteContourPlan = spriteTransfer?.contourPlan
                 val screenTrackingOk = screenRect == null ||
                     (faceState.isVisible && faceState.fadeWeight >= 0.001f)
@@ -2859,6 +2905,8 @@ class RenderGraph {
             "overlay" -> {
                 val assetId = node.spriteAssetId ?: mat?.mapAssetId
                 val asset = assetId?.let { effect.assets[it] }
+                if (asset != null) drawnOverlayAssetIdsScratch.add(asset.id)
+                if (mat != null) drawnMaterialTemplatesScratch[mat.id] = mat.template
                 val texId = asset?.let { textures.getOrLoad(it.localPath, tierTexMaxSize) } ?: 0
                 val texEntry = asset?.let {
                     textures.getEntry(it.localPath, tierTexMaxSize) ?: textures.getEntryForPath(it.localPath)
@@ -2887,10 +2935,7 @@ class RenderGraph {
                 // feathered landmark mask of the complete declared region. Falls back to the
                 // authored texture when the independent camera source is unavailable.
                 val transfer = mat?.facialTransfer
-                // P-W4.4: tier policy may reduce strength or disable transfer (authored fallback).
-                val effectiveTransferStrength = FacialTransferPolicy.effectiveStrength(
-                    transfer, mat?.id, activeFrameTierConfig
-                )
+                val effectiveTransferStrength = (transfer?.strength ?: 0f).coerceIn(0f, 1f)
                 val transferActive = transfer != null &&
                     activeCameraColorTextureId != 0 &&
                     effectiveTransferStrength > 0f
@@ -2966,32 +3011,24 @@ class RenderGraph {
 
                 // Phase 4: an external glTF mesh (468 vertices) replaces the canonical surface.
                 var externalMesh: GlbLoader.GlbMesh? = null
+                var externalMeshKey: String? = null
                 val extAssetId = node.faceMeshExternalAssetId
                 if (extAssetId != null) {
                     val extAsset = effect.assets[extAssetId]
                     if (extAsset != null) {
-                        val currentGen = resourceOwner.contextGeneration
-                        if (loadedGlbGenerations[extAsset.id] != currentGen) {
-                            loadedGlbModels.remove(extAsset.id)
-                            loadedGlbGenerations.remove(extAsset.id)
-                        }
-                        val extModel = loadedGlbModels.getOrPut(extAsset.id) {
-                            refreshGlbLoaderCapacity()
-                        val loaded = glbLoader.load(File(extAsset.localPath))
-                                ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
-                            trackGlbModelResources(loaded)
-                            loadedGlbGenerations[extAsset.id] = currentGen
-                            loaded
-                        }
-                        externalMesh = extModel.meshes.firstOrNull {
+                        val extFile = File(extAsset.localPath)
+                        val extModel = modelCache.getOrLoad(extFile)
+                        externalMesh = extModel?.meshes?.firstOrNull {
                             it.cpuPositions.size / 3 == com.example.engine.pkg.UvRegistry.VERTEX_COUNT
                         }
+                        // A02: the faceMesh external-surface cache is keyed by physical identity.
+                        externalMeshKey = GlbModelCache.keyFor(extFile)?.toString()
                     }
                 }
 
                 if (externalMesh != null &&
                     faceMesh.configureExternalMesh(
-                        assetKey = extAssetId!!,
+                        assetKey = externalMeshKey ?: extAssetId!!,
                         mesh = externalMesh,
                         uvSet = node.faceMeshExternalUvSet,
                         resourceOwner = resourceOwner
@@ -3075,25 +3112,16 @@ class RenderGraph {
                     opacity = opacity,
                     viewportWidth = viewportWidth,
                     viewportHeight = viewportHeight,
-                    maskTextureId = maskRt?.texId ?: 0,
-                    tierConfig = activeFrameTierConfig
+                    maskTextureId = maskRt?.texId ?: 0
                 )
             }
             "model" -> {
                 val asset = node.modelAssetId?.let { effect.assets[it] }
-                if (asset != null) {
-                    val currentGen = resourceOwner.contextGeneration
-                    if (loadedGlbGenerations[asset.id] != currentGen) {
-                        loadedGlbModels.remove(asset.id)
-                        loadedGlbGenerations.remove(asset.id)
-                    }
-                    val glbModel = loadedGlbModels.getOrPut(asset.id) {
-                        refreshGlbLoaderCapacity()
-                        val loaded = glbLoader.load(File(asset.localPath)) ?: GlbLoader.GlbModel(emptyList(), emptyList(), emptyList(), emptyList())
-                        trackGlbModelResources(loaded)
-                        loadedGlbGenerations[asset.id] = currentGen
-                        loaded
-                    }
+                // A02: physical-identity lookup; a failed/empty model is skipped, never drawn.
+                val glbModel = asset?.let { modelCache.getOrLoad(File(it.localPath)) }
+                if (asset != null && glbModel != null) {
+                    drawnModelAssetIdsScratch.add(asset.id)
+                    if (mat != null) drawnMaterialTemplatesScratch[mat.id] = mat.template
                     System.arraycopy(evaluator.worldMatrices, worldOffset, scratchNodeMat, 0, 16)
                     val matMapAsset = mat?.mapAssetId?.let { effect.assets[it] }
                     val matTexId = matMapAsset?.let { textures.getOrLoad(it.localPath, tierTexMaxSize) } ?: 0
@@ -3108,10 +3136,7 @@ class RenderGraph {
 
                     val poseState = poseStateFor(effect, faceState.faceIndex, i, glbModel)
                     val modelTransfer = mat?.facialTransfer
-                    // P-W4.4: tier policy may reduce strength or disable transfer (authored fallback).
-                    val modelTransferStrength = FacialTransferPolicy.effectiveStrength(
-                        modelTransfer, mat?.id, activeFrameTierConfig
-                    )
+                    val modelTransferStrength = (modelTransfer?.strength ?: 0f).coerceIn(0f, 1f)
                     val modelContourPlan = modelTransfer?.contourPlan
                     val modelContourFrame = if (modelContourPlan != null) {
                         resolveContourTransfer(mat, modelContourPlan, faceState, modelTransferStrength, false)
@@ -3130,7 +3155,6 @@ class RenderGraph {
                         programs = materials,
                         textureId = matTexId,
                         clips = effect.behaviorRunner.clips,
-                        activeTier = frameTierId(),
                         frontFacing = faceState.isFrontCamera,
                         normalMapTexId = normalMapTexId,
                         metallicRoughnessMapTexId = mrMapTexId,

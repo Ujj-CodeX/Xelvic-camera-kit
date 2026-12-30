@@ -11,7 +11,6 @@ import com.example.engine.scene.CompiledEffect
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,9 +19,10 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Category 9 Phase-1 closure — the four bounded items left after S1-1.
+ * Category 9 Phase-1 closure — bounded items left after S1-1, under XACA A01.
  *
- *  - **(b) S3-1** OIT joins the degradation ladder, ahead of the package-tier step.
+ *  - **(b) S3-1** the legacy visual degradation ladder (AA/OIT/tier) is retired: sustained overload
+ *    only drives independent tracker safety knobs and never disables authored AA/OIT/MSAA.
  *  - **(d) S2-1** the analysis-size floor is a named constant, separated from the high size.
  *  - **(e) S3-4** `governor.reset()` runs at the real session boundary.
  *  - **(f) S2-3** memory pressure trims the render-target pool, not just the texture cache.
@@ -32,75 +32,49 @@ import java.io.File
 class GovernorPhase1ClosureUnitTest {
 
     // ---------------------------------------------------------------------------------------------
-    // (b) OIT in the degradation ladder
+    // (b) legacy visual ladder retired; overload drives tracker safety steps only
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    fun oitStepFiresBeforeThePackageTierStep() {
-        val effect = compile(manifest("com.xelvic.test.phase1.oit"))
+    fun sustainedOverloadOnlyTouchesTrackerKnobsAndNeverDisablesVisualFeatures() {
         val governor = overloadGovernor()
         var now = FIRST_FRAME_MS
         governor.reset(nowMs = now)
 
-        var steps = 0
-        while (!governor.governorDisableOit && steps < MAX_LADDER_STEPS) {
-            now = sustainOverloadAndTriggerStep(governor, now)
-            steps++
-        }
+        repeat(MAX_LADDER_STEPS) { now = sustainOverloadAndTriggerStep(governor, now) }
 
-        assertTrue(
-            "Governor must reach its OIT demotion step within $MAX_LADDER_STEPS ladder steps",
-            governor.governorDisableOit
+        assertEquals(
+            "Overload must drive tracker cadence to its floor",
+            PerformanceGovernor.MIN_TRACKER_CADENCE_HZ,
+            governor.targetTrackerCadenceHz
         )
         assertEquals(
-            "OIT demotion must be the step that fired",
-            PerformanceGovernor.DegradationStep.OIT_QUALITY,
+            "Overload must drive the analysis size to its configured floor",
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            governor.targetAnalysisSizePx
+        )
+        assertEquals(
+            PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
             governor.lastDegradationStep
         )
-        assertEquals(
-            "S3-1: OIT must be shed before any package-tier change",
-            PerformanceGovernor.Tier.A,
-            governor.currentTier
-        )
-        assertTrue(
-            "The overlay must be folded into the published plan, not held only on the governor",
-            governor.publishQualityPlan(effect).config.disableOit
-        )
+        assertLegacyVisualLadderRetired()
     }
 
-    /**
-     * Ordering guard. This passes before *and* after the S3-1 change (with the OIT step absent, the
-     * latch is simply never set), so it does not detect that regression — `oitStepFiresBeforeThe-
-     * PackageTierStep` does. What it pins is the relative order: by the time AA has been shed, OIT
-     * must still be intact.
-     */
     @Test
-    fun aaStepStillPrecedesTheOitStep() {
+    fun overloadNeverSetsLegacyVisualDemotionFlags() {
         val governor = overloadGovernor()
         var now = FIRST_FRAME_MS
         governor.reset(nowMs = now)
 
-        // Walk to the AA step and stop there.
-        var steps = 0
-        while (!governor.governorDisableTaa && steps < MAX_LADDER_STEPS) {
-            now = sustainOverloadAndTriggerStep(governor, now)
-            steps++
-        }
-        assertTrue(governor.governorDisableTaa)
-        assertFalse(
-            "OIT must not be shed ahead of the AA steps it follows",
-            governor.governorDisableOit
-        )
+        repeat(MAX_LADDER_STEPS) { now = sustainOverloadAndTriggerStep(governor, now) }
+
+        // Legacy AA/OIT/tier demotion state and APIs no longer exist on the governor.
+        assertLegacyVisualLadderRetired()
     }
 
     /**
-     * S3-1 preserves the standing rule that visual output is never demoted by tracker age or cost
-     * alone (audit §11).
-     *
-     * The tracker-cost path is additionally gated by `canDegradeTrackerCost()`, which is false once
-     * the cadence and analysis-size knobs are both at their floors — so a tracker-only overload stops
-     * at the analysis floor and can never reach the AA or OIT steps at all. This test pins that whole
-     * boundary: the tracker knobs move, nothing else does.
+     * A01 preserves the standing rule that visual output is never demoted by tracker age or cost
+     * alone. With the visual ladder retired this holds unconditionally: only tracker knobs move.
      */
     @Test
     fun trackerCostAloneDemotesTrackerKnobsButNoVisualQuality() {
@@ -146,15 +120,11 @@ class GovernorPhase1ClosureUnitTest {
             PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
             governor.targetAnalysisSizePx
         )
-
-        assertFalse("AA must not be shed by tracker age/cost alone", governor.governorDisableTaa)
-        assertFalse("MSAA must not be shed by tracker age/cost alone", governor.governorDisableMsaa)
-        assertFalse("OIT must not be shed by tracker age/cost alone", governor.governorDisableOit)
-        assertEquals(PerformanceGovernor.Tier.A, governor.currentTier)
         assertEquals(
             PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
             governor.lastDegradationStep
         )
+        assertLegacyVisualLadderRetired()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -218,15 +188,17 @@ class GovernorPhase1ClosureUnitTest {
         view.activeEffect = effectA
         var now = FrameClock.elapsedRealtimeNs() / 1_000_000L
         var steps = 0
-        // WS-2: this manifest requests no AA/OIT, so those inert steps are skipped; the applicable
-        // demotion is the package tier (A -> B), which is what the session boundary must clear.
-        while (governor.currentTier == governor.capability.startingTier && steps < MAX_LADDER_STEPS) {
+        // WS-2/A01: overload takes the tracker cadence step; that demoted state is what the
+        // session boundary must clear.
+        while (governor.targetTrackerCadenceHz >= PerformanceGovernor.MAX_TRACKER_CADENCE_HZ &&
+            steps < MAX_LADDER_STEPS
+        ) {
             now = sustainOverloadAndTriggerStep(governor, now)
             steps++
         }
         assertTrue(
             "Precondition: governor must be in a demoted state",
-            governor.currentTier != governor.capability.startingTier
+            governor.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
         )
 
         // CameraScreen assigns `activeEffect` from an `AndroidView(update = { ... })` lambda, which
@@ -234,16 +206,17 @@ class GovernorPhase1ClosureUnitTest {
         view.activeEffect = effectA
         assertTrue(
             "Re-assigning the same package must not wipe governor state",
-            governor.currentTier != governor.capability.startingTier
+            governor.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
         )
 
         // A genuinely different package IS a session boundary (S3-4).
         view.activeEffect = effectB
         assertEquals(
-            "S3-4: a package change must reset the governor's runtime tier",
-            governor.capability.startingTier,
-            governor.currentTier
+            "S3-4: a package change must reset the governor's tracker session",
+            PerformanceGovernor.MAX_TRACKER_CADENCE_HZ,
+            governor.targetTrackerCadenceHz
         )
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, governor.targetAnalysisSizePx)
         assertEquals(PerformanceGovernor.DegradationStep.NONE, governor.lastDegradationStep)
         assertEquals("none", governor.lastTransitionReason)
     }
@@ -339,6 +312,19 @@ class GovernorPhase1ClosureUnitTest {
         )
         governor.recordFrameDuration(durationMs = 45.0f, nowMs = now)
         return now
+    }
+
+    private fun assertLegacyVisualLadderRetired() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf(
+            "governorDisableTaa", "governorDisableMsaa", "governorDisableOit",
+            "occluderLatSegments", "occluderLonSegments", "currentTier",
+            "tierTransitionCount", "gpuBoundOverlayActive"
+        )) {
+            assertFalse("PerformanceGovernor must not retain legacy state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("publishQualityPlan must be retired", "publishQualityPlan" in methodNames)
     }
 
     private fun compile(manifest: JSONObject): CompiledEffect = Compiler.compile(manifest, File("."))

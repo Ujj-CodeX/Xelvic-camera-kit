@@ -187,7 +187,11 @@ class Category9Phase2RuntimeArbitrationUnitTest {
 
         assertTrue("40 ms p95 exceeds the 60 Hz-derived budget", gov.frameTimeP95Ms > gov.maxFrameP95Ms)
         assertTrue("the verdict must be what suppressed it", gov.frameP95SuppressedByDisplayCap)
-        assertEquals("a display-capped frame is not a demotion cause", 0, gov.tierTransitionCount)
+        assertEquals(
+            "a display-capped frame is not a demotion cause",
+            PerformanceGovernor.MAX_TRACKER_CADENCE_HZ,
+            gov.targetTrackerCadenceHz
+        )
         assertEquals("none", gov.lastTransitionReason)
     }
 
@@ -196,15 +200,31 @@ class Category9Phase2RuntimeArbitrationUnitTest {
         val gov = governor(declared = 16.0f)
         gov.setDisplayCadenceMs(PANEL_60HZ_MS)
         // Produced before the freshness window opened relative to the evaluation.
-        gov.reportFrameAttribution(displayCapped = true, cadenceMs = PANEL_25HZ_MS, atMs = 1_000L)
+        gov.reportFrameAttribution(
+            displayCapped = true,
+            cadenceMs = PANEL_25HZ_MS,
+            atMs = 1_000L,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
 
         feed(gov, durationMs = PANEL_25HZ_MS, nowMs = AFTER_DWELL)
         gov.evaluate(AFTER_DWELL)
         gov.evaluate(AFTER_DWELL + 1_600L)
 
         assertFalse(gov.frameP95SuppressedByDisplayCap)
+
+        // With fresh, non-suppressed attribution the tracker demotion still fires (A01: only
+        // independent tracker safety steps remain; there is no legacy visual ladder).
+        gov.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = PANEL_25HZ_MS,
+            atMs = AFTER_DWELL + 1_600L,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
+        gov.evaluate(AFTER_DWELL + 1_600L)
+        gov.evaluate(AFTER_DWELL + 3_200L)
         assertTrue(
-            "stale evidence must not hide an overload: ${gov.lastTransitionReason}",
+            "stale display-capped evidence must not hide an overload: ${gov.lastTransitionReason}",
             gov.lastTransitionReason.startsWith("demote:")
         )
     }
@@ -232,7 +252,12 @@ class Category9Phase2RuntimeArbitrationUnitTest {
     fun aNegativeVerdictDoesNotSuppress() {
         val gov = governor(declared = 16.0f)
         gov.setDisplayCadenceMs(PANEL_60HZ_MS)
-        gov.reportFrameAttribution(displayCapped = false, cadenceMs = PANEL_25HZ_MS, atMs = AFTER_DWELL)
+        gov.reportFrameAttribution(
+            displayCapped = false,
+            cadenceMs = PANEL_25HZ_MS,
+            atMs = AFTER_DWELL,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
 
         feed(gov, PANEL_25HZ_MS, AFTER_DWELL)
         gov.evaluate(AFTER_DWELL)
@@ -261,7 +286,12 @@ class Category9Phase2RuntimeArbitrationUnitTest {
         // the p95 is 25 % past the panel period — that is the workload, not the display.
         val gov = governor(declared = 16.0f)
         gov.setDisplayCadenceMs(PANEL_60HZ_MS)
-        gov.reportFrameAttribution(true, PANEL_25HZ_MS, AFTER_DWELL)
+        gov.reportFrameAttribution(
+            displayCapped = true,
+            cadenceMs = PANEL_25HZ_MS,
+            atMs = AFTER_DWELL,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
 
         val tooSlow = PANEL_25HZ_MS * PerformanceGovernor.DISPLAY_CAP_P95_TOLERANCE + 1.0f
         feed(gov, tooSlow, AFTER_DWELL)
@@ -280,7 +310,12 @@ class Category9Phase2RuntimeArbitrationUnitTest {
         val gov = governor(declared = 16.0f)
         gov.setDisplayCadenceMs(PANEL_60HZ_MS)
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_MODERATE)
-        gov.reportFrameAttribution(true, PANEL_25HZ_MS, AFTER_DWELL)
+        gov.reportFrameAttribution(
+            displayCapped = true,
+            cadenceMs = PANEL_25HZ_MS,
+            atMs = AFTER_DWELL,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
 
         feed(gov, PANEL_25HZ_MS, AFTER_DWELL)
         gov.evaluate(AFTER_DWELL)
@@ -302,7 +337,12 @@ class Category9Phase2RuntimeArbitrationUnitTest {
             lowMemory = true
         )
         assertTrue(gov.isMemoryPressured)
-        gov.reportFrameAttribution(true, PANEL_25HZ_MS, AFTER_DWELL)
+        gov.reportFrameAttribution(
+            displayCapped = true,
+            cadenceMs = PANEL_25HZ_MS,
+            atMs = AFTER_DWELL,
+            loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+        )
 
         feed(gov, PANEL_25HZ_MS, AFTER_DWELL)
         gov.evaluate(AFTER_DWELL)
@@ -384,11 +424,11 @@ class Category9Phase2RuntimeArbitrationUnitTest {
         assertEquals(20.0f, withBudget.budgets.maxFrameMsP95!!, 0.001f)
 
         val gov = governor()
-        gov.publishQualityPlan(withBudget)
-        assertEquals("a publish re-derives the target from the effect", 20.0f, gov.maxFrameP95Ms, 0.001f)
+        gov.applyPackageFrameBudget(withBudget.budgets.maxFrameMsP95)
+        assertEquals("applying the effect budget re-derives the target", 20.0f, gov.maxFrameP95Ms, 0.001f)
 
         val without = Compiler.compile(manifest(maxFrameMsP95 = null), java.io.File("."))
-        gov.publishQualityPlan(without)
+        gov.applyPackageFrameBudget(without.budgets.maxFrameMsP95)
         assertEquals(
             "a Lens with no declaration must restore the defaults",
             PerformanceGovernor.MAX_P95_MS,
@@ -398,21 +438,19 @@ class Category9Phase2RuntimeArbitrationUnitTest {
     }
 
     @Test
-    fun changingTheFrameTargetDoesNotMintAQualityPlanEpoch() {
-        val effect = Compiler.compile(manifest(maxFrameMsP95 = 20.0), java.io.File("."))
+    fun changingTheFrameTargetOnlyUpdatesBudgetTelemetry() {
         val gov = governor()
+        gov.applyPackageFrameBudget(20.0f)
+        assertEquals(20.0f, gov.packageMaxFrameMsP95!!, 0.001f)
+        val firstConfig = com.example.engine.runtime.RuntimeVisualConfig.AUTHORED_DEFAULT
 
-        val first = gov.publishQualityPlan(effect)
         gov.applyPackageFrameBudget(25.0f)
-        val second = gov.publishQualityPlan(effect)
-
-        assertEquals(
-            "the budget is telemetry; it must not participate in the plan's equality test",
-            first.epochId,
-            second.epochId
-        )
-        assertEquals(first.config, second.config)
-        assertEquals(first.packageId, second.packageId)
+        assertEquals(25.0f, gov.packageMaxFrameMsP95!!, 0.001f)
+        assertEquals(25.0f, gov.maxFrameP95Ms, 0.001f)
+        // A01: the governor holds no mutable visual plan/epoch; the budget is telemetry only.
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("publishQualityPlan must be retired", "publishQualityPlan" in methodNames)
+        assertEquals(firstConfig, com.example.engine.runtime.RuntimeVisualConfig.AUTHORED_DEFAULT)
     }
 
     @Test
@@ -555,11 +593,11 @@ class Category9Phase2RuntimeArbitrationUnitTest {
     }
 
     // =============================================================================================
-    // 5. P2.3 hardening: publication is thread-safe and one-way
+    // 5. P2.3 hardening: publication is thread-safe
     // =============================================================================================
 
     @Test
-    fun concurrentDeviceProfilePublicationNeverRaisesTheCeiling() {
+    fun concurrentDeviceProfilePublicationRemainsConsistent() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
         val threads = 8
         val start = CountDownLatch(1)
@@ -582,11 +620,16 @@ class Category9Phase2RuntimeArbitrationUnitTest {
         assertTrue("workers must finish", done.await(10, TimeUnit.SECONDS))
         workers.forEach { it.join() }
 
-        assertEquals(
-            "a HIGH profile in the race must never widen a ceiling a LOW profile lowered",
-            PerformanceGovernor.Tier.B,
-            gov.capability.ceilingTier
+        // A01: only non-tier recorded GPU facts remain; a LOW/HIGH race leaves a valid class and
+        // never moves the tracker analysis starting size.
+        assertTrue(
+            gov.capability.gpuClass == DeviceProfile.GpuClass.LOW ||
+                gov.capability.gpuClass == DeviceProfile.GpuClass.HIGH
         )
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.capability.startingAnalysisSizePx)
+        val capabilityFields = PerformanceGovernor.DeviceCapability::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("ceilingTier must be retired", "ceilingTier" in capabilityFields)
+        assertFalse("startingTier must be retired", "startingTier" in capabilityFields)
     }
 
     // =============================================================================================

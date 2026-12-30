@@ -3,7 +3,6 @@ package com.example.engine.runtime
 import com.example.engine.capability.ExecutionPlan
 import com.example.engine.contract.RuntimeControlDeclaration
 import com.example.engine.contract.RuntimeControlKind
-import com.example.engine.governor.TierPolicy
 
 /**
  * XACA X5.4 — evidence for ordinary runtime performance controls.
@@ -243,19 +242,19 @@ class RuntimePerformanceController(
 }
 
 /**
- * Applies an immutable [RuntimeControlState] to a resolved [TierPolicy.EffectiveTierConfig].
+ * Applies an immutable [RuntimeControlState] to a resolved [RuntimeVisualConfig].
  *
  * The plan is the source of truth: only controls declared in [ExecutionPlan.runtimeControls],
  * approved, supported, and named in [RuntimeControlState.activeControlIds] can contribute. The
  * only field ever modified is `passScaleOverrides`, and an existing scale is never raised. Every
- * required-effect visibility/pass/parameter/AA/OIT/texture/occluder field is returned unchanged.
+ * other visual/resource field is returned unchanged.
  */
 object RuntimeControlConfigApplier {
     fun apply(
-        base: TierPolicy.EffectiveTierConfig,
+        base: RuntimeVisualConfig,
         plan: ExecutionPlan?,
         state: RuntimeControlState?
-    ): TierPolicy.EffectiveTierConfig {
+    ): RuntimeVisualConfig {
         if (plan == null || state == null) return base
         if (state.planId != plan.planId || state.activationGeneration != plan.activationGeneration) {
             return base

@@ -542,7 +542,7 @@ class FastYuvConversionR4UnitTest {
         )
         probe.recordRenderFrame(renderTimestampNs = fakeClockNs, faceState = fs)
         fakeClockNs += LatencyProbe.DEFAULT_HUD_REFRESH_INTERVAL_NS
-        overlay.refreshCachedHudStringsIfNeeded(faceState = fs, fps = 60f, tier = "A", force = true)
+        overlay.refreshCachedHudStringsIfNeeded(faceState = fs, fps = 60f, planLabel = "Normal", force = true)
 
         assertTrue("rollingUnpackMs must be > 0", probe.rollingUnpackMs > 0f)
         assertTrue("rollingYuvToRgbMs must be > 0", probe.rollingYuvToRgbMs > 0f)
@@ -593,7 +593,7 @@ class FastYuvConversionR4UnitTest {
         assertEquals("OLD", probe.conversionModeLabel)
         assertTrue("Switching conversion mode must start a warm-up window", probe.isInWarmup(fakeClockNs))
 
-        overlay.refreshCachedHudStringsIfNeeded(faceState = fs, fps = 60f, tier = "A", force = true)
+        overlay.refreshCachedHudStringsIfNeeded(faceState = fs, fps = 60f, planLabel = "Normal", force = true)
         assertTrue(
             "HUD cachedConvBreakdownLine must update to Conv[OLD], was: ${overlay.cachedConvBreakdownLine}",
             overlay.cachedConvBreakdownLine.startsWith("Conv[OLD]:")

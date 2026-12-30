@@ -581,7 +581,7 @@ class ChunkB0PathBAndPassOrderUnitTest {
         val faceState = buildSyntheticFaceState()
 
         // Default PATH:A with no Path B frame yet -> "PATH:A" and "cam texture: missing"
-        overlay.refreshCachedHudStringsIfNeeded(faceState = faceState, fps = 58.5f, tier = "A", force = true)
+        overlay.refreshCachedHudStringsIfNeeded(faceState = faceState, fps = 58.5f, planLabel = "Normal", force = true)
         assertTrue(overlay.cachedCameraLine.contains("PATH:A"))
         assertTrue(overlay.cachedCameraLine.contains("cam texture: missing"))
         assertTrue(overlay.cachedCountersLine.contains("PATH:A"))
@@ -608,7 +608,7 @@ class ChunkB0PathBAndPassOrderUnitTest {
             faceProvider = controller.faceProvider,
             cameraSession = controller.cameraSession
         )
-        controllerOverlay.refreshCachedHudStringsIfNeeded(faceState = faceState, fps = 60.0f, tier = "A", force = true)
+        controllerOverlay.refreshCachedHudStringsIfNeeded(faceState = faceState, fps = 60.0f, planLabel = "Normal", force = true)
         assertTrue(controllerOverlay.cachedCameraLine.contains("PATH:B"))
         assertTrue(controllerOverlay.cachedCameraLine.contains("cam texture: OK"))
         assertTrue(controllerOverlay.cachedCountersLine.contains("PATH:B"))

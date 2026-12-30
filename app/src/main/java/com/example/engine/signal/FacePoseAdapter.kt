@@ -732,39 +732,12 @@ object FacePoseAdapter {
         viewAspectRatio: Float,
         isFrontCamera: Boolean,
         outMatrix9: FloatArray = FloatArray(9)
-    ): FloatArray {
-        val safeCropAspect = if (cropAspectRatio.isFinite() && cropAspectRatio > 0.01f) cropAspectRatio else 9f / 16f
-        val safeViewAspect = if (viewAspectRatio.isFinite() && viewAspectRatio > 0.01f) viewAspectRatio else safeCropAspect
-
-        val scaleX: Float
-        val scaleY: Float
-        if (safeViewAspect > safeCropAspect) {
-            // Wide view: FILL_CENTER matches width (scaleX = 1) and crops top/bottom vertically (scaleY > 1)
-            scaleX = 1.0f
-            scaleY = safeViewAspect / safeCropAspect
-        } else {
-            // Narrow or equal view: FILL_CENTER matches height (scaleY = 1) and crops left/right horizontally (scaleX >= 1)
-            scaleX = safeCropAspect / safeViewAspect
-            scaleY = 1.0f
-        }
-
-        // Row-major 3x3 homogeneous matrix:
-        // [ m00  m01  m02 ]   [ u ]
-        // [ m10  m11  m12 ] * [ v ]
-        // [  0    0    1  ]   [ 1 ]
-        outMatrix9[0] = if (isFrontCamera) -scaleX else scaleX
-        outMatrix9[1] = 0f
-        outMatrix9[2] = if (isFrontCamera) 0.5f * (1.0f + scaleX) else 0.5f * (1.0f - scaleX)
-
-        outMatrix9[3] = 0f
-        outMatrix9[4] = scaleY
-        outMatrix9[5] = 0.5f * (1.0f - scaleY)
-
-        outMatrix9[6] = 0f
-        outMatrix9[7] = 0f
-        outMatrix9[8] = 1.0f
-        return outMatrix9
-    }
+    ): FloatArray = com.example.engine.capture.CameraViewportGeometry.computeFillCenterImageToViewTransform(
+        cropAspectRatio = cropAspectRatio,
+        viewAspectRatio = viewAspectRatio,
+        isFrontCamera = isFrontCamera,
+        outMatrix9 = outMatrix9
+    )
 
     /**
      * Checks whether a 9-float `imageToViewTransform` represents a valid normalized `[0..1] -> [0..1]`

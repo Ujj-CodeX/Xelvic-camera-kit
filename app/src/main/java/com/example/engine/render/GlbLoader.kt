@@ -280,12 +280,94 @@ class GlbLoader @JvmOverloads constructor(
         val channels: List<AnimationChannel>
     )
 
-    fun load(file: File): GlbModel? {
+    /**
+     * A10: CPU-only decoded image paired with its glTF sampler state (zero GL calls).
+     */
+    data class ParsedImage(
+        val bitmap: Bitmap?,
+        val sampler: GlbSampler
+    )
+
+    /**
+     * A10: CPU-parsed mesh geometry and pre-interleaved vertex/skin buffers ready for GL upload.
+     */
+    class ParsedMesh(
+        val vertCount: Int,
+        val interleaved: FloatArray,
+        val positions: FloatArray,
+        val normals: FloatArray?,
+        val uvs: FloatArray?,
+        val uvSets: List<FloatArray?>,
+        val indices: ShortArray?,
+        val indicesInt: IntArray?,
+        val indexCount: Int,
+        val useUint32: Boolean,
+        val indexType: Int,
+        val joints: IntArray?,
+        val weights: FloatArray?,
+        val skinData: FloatArray?,
+        val morphTargets: List<MorphTarget>,
+        val defaultMorphWeights: FloatArray,
+        val morphTargetNames: List<String>,
+        val hasMorphNormalData: Boolean,
+        val matIdx: Int,
+        val gltfMeshIdx: Int,
+        val primIdx: Int
+    )
+
+    /**
+     * A10: Complete CPU-parsed representation of a `.glb` file. Produced off the GL/UI thread by
+     * [parseCpu] and uploaded on the bound GL thread by [uploadParsedOnGlThread].
+     */
+    class ParsedGlb(
+        val parsedImages: List<ParsedImage>,
+        /** Mapping from glTF `textures[t]` to source image index, or null for 1:1 image order. */
+        val gltfTextureImageIndices: IntArray?,
+        val skins: List<GlbSkin>,
+        val materials: List<GlbMaterial>,
+        val parsedMeshes: List<ParsedMesh>,
+        val nodes: List<GlbNode>,
+        val animations: List<GlbAnimation>,
+        val samplers: List<GlbSampler>,
+        val jointBudgetExceeded: Boolean,
+        val morphBudgetExceeded: Boolean,
+        val appliedJointCap: Int,
+        val appliedMorphTargetCap: Int,
+        val maxMorphVertexTargets: Int,
+        val maxFaceInstances: Int,
+        val morphVertexTargets: Long,
+        val morphWorkloadClipped: Boolean,
+        val morphTargetsClipped: Boolean
+    ) {
+        fun recycleCpuBitmaps() {
+            for (img in parsedImages) {
+                val bmp = img.bitmap ?: continue
+                try {
+                    if (!bmp.isRecycled) bmp.recycle()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    /**
+     * A10: Pure CPU parser for `.glb` files. Performs file read, header/chunk validation, JSON
+     * parsing, embedded/URI bitmap decoding, accessor extraction, and vertex/skin interleaving
+     * with ZERO OpenGL calls. Safe to run on background CPU threads and supports cooperative
+     * cancellation via [isCancelled].
+     */
+    fun parseCpu(file: File, isCancelled: (() -> Boolean)? = null): ParsedGlb? {
         if (!file.exists()) return null
+        if (isCancelled?.invoke() == true) return null
 
         try {
             val bytes = file.readBytes()
+            if (isCancelled?.invoke() == true) return null
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            if (buf.remaining() < 20) {
+                Log.e(TAG, "Truncated GLB header in ${file.name}")
+                return null
+            }
 
             // Read header
             val magic = buf.int
@@ -299,35 +381,107 @@ class GlbLoader @JvmOverloads constructor(
             // Read JSON chunk
             val jsonLength = buf.int
             val jsonType = buf.int
-            if (jsonType != CHUNK_JSON) {
-                Log.e(TAG, "Missing JSON chunk in ${file.name}")
+            if (jsonType != CHUNK_JSON || jsonLength < 0 || jsonLength > buf.remaining()) {
+                Log.e(TAG, "Missing or invalid JSON chunk in ${file.name}")
                 return null
             }
             val jsonBytes = ByteArray(jsonLength)
             buf.get(jsonBytes)
             val jsonStr = String(jsonBytes, Charsets.UTF_8)
             val gltfJson = JSONObject(jsonStr)
+            if (isCancelled?.invoke() == true) return null
 
             // Read BIN chunk
             var binBuffer: ByteBuffer? = null
-            if (buf.hasRemaining()) {
+            if (buf.remaining() >= 8) {
                 val binLength = buf.int
                 val binType = buf.int
-                if (binType == CHUNK_BIN) {
+                if (binType == CHUNK_BIN && binLength >= 0 && binLength <= buf.remaining()) {
                     val binBytes = ByteArray(binLength)
                     buf.get(binBytes)
                     binBuffer = ByteBuffer.wrap(binBytes).order(ByteOrder.LITTLE_ENDIAN)
                 }
             }
 
-            return buildModel(gltfJson, binBuffer, file.parentFile)
+            return parseModelCpu(gltfJson, binBuffer, file.parentFile, isCancelled)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to load GLB ${file.name}: ${e.message}", e)
+            Log.e(TAG, "Failed to parse GLB ${file.name}: ${e.message}", e)
             return null
         }
     }
 
-    private fun buildModel(json: JSONObject, binBuffer: ByteBuffer?, baseDir: File?): GlbModel? {
+    /**
+     * A10: Bound-GL-thread uploader consuming a CPU-parsed [ParsedGlb]. Performs ONLY GPU texture
+     * and VAO/VBO/IBO creation & buffer uploads — zero disk I/O or glTF JSON/accessor parsing.
+     */
+    fun uploadParsedOnGlThread(parsed: ParsedGlb): GlbModel? {
+        val imageTexIds = ArrayList<Int>(parsed.parsedImages.size)
+        val imageBitmaps = ArrayList<Bitmap?>(parsed.parsedImages.size)
+        for (img in parsed.parsedImages) {
+            val bmp = img.bitmap
+            if (bmp != null && !bmp.isRecycled) {
+                val texId = uploadGlbTexture(bmp, img.sampler)
+                imageTexIds.add(texId)
+                imageBitmaps.add(bmp)
+            } else {
+                imageTexIds.add(0)
+                imageBitmaps.add(null)
+            }
+        }
+
+        val textureIds = ArrayList<Int>()
+        val cpuTextureBitmaps = ArrayList<Bitmap?>()
+        val mapping = parsed.gltfTextureImageIndices
+        if (mapping != null && mapping.isNotEmpty()) {
+            for (srcImgIdx in mapping) {
+                val glTexId = if (srcImgIdx in imageTexIds.indices) imageTexIds[srcImgIdx] else 0
+                val cpuBmp = if (srcImgIdx in imageBitmaps.indices) imageBitmaps[srcImgIdx] else null
+                textureIds.add(glTexId)
+                cpuTextureBitmaps.add(cpuBmp)
+            }
+        } else {
+            textureIds.addAll(imageTexIds)
+            cpuTextureBitmaps.addAll(imageBitmaps)
+        }
+
+        val meshes = ArrayList<GlbMesh>(parsed.parsedMeshes.size)
+        for (pm in parsed.parsedMeshes) {
+            val gpuMesh = uploadGpuMeshFromParsed(pm)
+            if (gpuMesh != null) meshes.add(gpuMesh)
+        }
+
+        return GlbModel(
+            meshes = meshes,
+            nodes = parsed.nodes,
+            animations = parsed.animations,
+            textures = textureIds,
+            materials = parsed.materials,
+            cpuTextureBitmaps = cpuTextureBitmaps,
+            skins = parsed.skins,
+            samplers = parsed.samplers,
+            jointBudgetExceeded = parsed.jointBudgetExceeded,
+            morphBudgetExceeded = parsed.morphBudgetExceeded,
+            appliedJointCap = parsed.appliedJointCap,
+            appliedMorphTargetCap = parsed.appliedMorphTargetCap,
+            maxMorphVertexTargets = parsed.maxMorphVertexTargets,
+            maxFaceInstances = parsed.maxFaceInstances,
+            morphVertexTargets = parsed.morphVertexTargets,
+            morphWorkloadClipped = parsed.morphWorkloadClipped,
+            morphTargetsClipped = parsed.morphTargetsClipped
+        )
+    }
+
+    fun load(file: File): GlbModel? {
+        val parsed = parseCpu(file) ?: return null
+        return uploadParsedOnGlThread(parsed)
+    }
+
+    private fun parseModelCpu(
+        json: JSONObject,
+        binBuffer: ByteBuffer?,
+        baseDir: File?,
+        isCancelled: (() -> Boolean)?
+    ): ParsedGlb? {
         val bufferViews = json.optJSONArray("bufferViews")
         val accessors = json.optJSONArray("accessors")
         val meshesArr = json.optJSONArray("meshes")
@@ -360,11 +514,22 @@ class GlbLoader @JvmOverloads constructor(
             GLES30.GL_REPEAT
         )
 
-        // 1. Load embedded images (bufferView) or URI images (data URI / relative file).
-        val imageTexIds = ArrayList<Int>()
-        val imageBitmaps = ArrayList<Bitmap?>()
+        // 1. Decode embedded images (bufferView) or URI images on CPU (no GL texture upload here).
+        val parsedImages = ArrayList<ParsedImage>()
+        fun abortAndRecycle(): ParsedGlb? {
+            for (img in parsedImages) {
+                val bmp = img.bitmap ?: continue
+                try {
+                    if (!bmp.isRecycled) bmp.recycle()
+                } catch (_: Throwable) {
+                }
+            }
+            return null
+        }
+
         if (imagesArr != null) {
             for (i in 0 until imagesArr.length()) {
+                if (isCancelled?.invoke() == true) return abortAndRecycle()
                 val imgObj = imagesArr.getJSONObject(i)
                 var bmp: Bitmap? = null
                 val bvIdx = imgObj.optInt("bufferView", -1)
@@ -380,33 +545,19 @@ class GlbLoader @JvmOverloads constructor(
                     val uri = imgObj.optString("uri", "")
                     if (uri.isNotEmpty()) bmp = decodeUriImage(uri, baseDir)
                 }
-                if (bmp != null) {
-                    val texId = uploadGlbTexture(bmp, samplerForImage(i, gltfTexturesArr, samplers) ?: defaultSampler)
-                    imageTexIds.add(texId)
-                    imageBitmaps.add(bmp)
-                } else {
-                    imageTexIds.add(0)
-                    imageBitmaps.add(null)
-                }
+                val sampler = samplerForImage(i, gltfTexturesArr, samplers) ?: defaultSampler
+                parsedImages.add(ParsedImage(bitmap = bmp, sampler = sampler))
             }
         }
 
-        // Map glTF textures array (which points to image `source`) or fallback to 1:1 imageTexIds
-        val textureIds = ArrayList<Int>()
-        val cpuTextureBitmaps = ArrayList<Bitmap?>()
-        if (gltfTexturesArr != null && gltfTexturesArr.length() > 0) {
-            for (t in 0 until gltfTexturesArr.length()) {
-                val tObj = gltfTexturesArr.optJSONObject(t)
-                val srcImgIdx = tObj?.optInt("source", t) ?: t
-                val glTexId = if (srcImgIdx in imageTexIds.indices) imageTexIds[srcImgIdx] else 0
-                val cpuBmp = if (srcImgIdx in imageBitmaps.indices) imageBitmaps[srcImgIdx] else null
-                textureIds.add(glTexId)
-                cpuTextureBitmaps.add(cpuBmp)
+        val gltfTextureImageIndices: IntArray? = if (gltfTexturesArr != null && gltfTexturesArr.length() > 0) {
+            IntArray(gltfTexturesArr.length()) { t ->
+                gltfTexturesArr.optJSONObject(t)?.optInt("source", t) ?: t
             }
         } else {
-            textureIds.addAll(imageTexIds)
-            cpuTextureBitmaps.addAll(imageBitmaps)
+            null
         }
+        if (isCancelled?.invoke() == true) return abortAndRecycle()
 
         // 1a. Phase 5: parse skins (joints + inverse bind matrices) with the joint budget.
         // Category 10 W2: the effective cap is the negotiated capacity (default 32).
@@ -415,6 +566,7 @@ class GlbLoader @JvmOverloads constructor(
         var jointBudgetExceeded = false
         if (skinsArr != null && accessors != null && bufferViews != null && binBuffer != null) {
             for (s in 0 until skinsArr.length()) {
+                if (isCancelled?.invoke() == true) return abortAndRecycle()
                 val sObj = skinsArr.optJSONObject(s) ?: continue
                 val jointsArr = sObj.optJSONArray("joints") ?: continue
                 val rawCount = jointsArr.length()
@@ -496,8 +648,8 @@ class GlbLoader @JvmOverloads constructor(
             }
         }
 
-        // 2. Build Meshes and GPU buffers
-        val meshes = ArrayList<GlbMesh>()
+        // 2. Parse Meshes and build CPU vertex/skin buffers (no GL calls)
+        val parsedMeshes = ArrayList<ParsedMesh>()
         var morphBudgetExceeded = false
         var morphWorkloadClipped = false
         var morphTargetsClipped = false
@@ -506,6 +658,7 @@ class GlbLoader @JvmOverloads constructor(
         val perFaceMorphWorkload = capacity.maxMorphVertexTargets.coerceAtLeast(1)
         if (meshesArr != null && binBuffer != null && accessors != null && bufferViews != null) {
             for (m in 0 until meshesArr.length()) {
+                if (isCancelled?.invoke() == true) return abortAndRecycle()
                 val meshObj = meshesArr.getJSONObject(m)
                 val prims = meshObj.optJSONArray("primitives") ?: continue
                 val defaultWeightsArr = meshObj.optJSONArray("weights")
@@ -521,6 +674,7 @@ class GlbLoader @JvmOverloads constructor(
                     for (nIdx in 0 until namesArr.length()) targetNames.add(namesArr.optString(nIdx, "target_$nIdx"))
                 }
                 for (p in 0 until prims.length()) {
+                    if (isCancelled?.invoke() == true) return abortAndRecycle()
                     val prim = prims.getJSONObject(p)
                     val attrs = prim.getJSONObject("attributes")
 
@@ -596,7 +750,7 @@ class GlbLoader @JvmOverloads constructor(
                         if (arr.all { it in 0..0xFFFF }) ShortArray(arr.size) { arr[it].toShort() } else null
                     }
 
-                    val gpuMesh = uploadGpuMesh(
+                    val parsedMesh = buildParsedMeshCpu(
                         positions = posData,
                         normals = normData,
                         uvs = uvData,
@@ -612,12 +766,13 @@ class GlbLoader @JvmOverloads constructor(
                         gltfMeshIdx = m,
                         primIdx = p
                     )
-                    if (gpuMesh != null) {
-                        meshes.add(gpuMesh)
+                    if (parsedMesh != null) {
+                        parsedMeshes.add(parsedMesh)
                     }
                 }
             }
         }
+        if (isCancelled?.invoke() == true) return abortAndRecycle()
 
         // 3. Build Nodes
         val nodes = ArrayList<GlbNode>()
@@ -687,15 +842,17 @@ class GlbLoader @JvmOverloads constructor(
                 }
             }
         }
+        if (isCancelled?.invoke() == true) return abortAndRecycle()
 
         // 4. Build Animations
         val animations = ArrayList<GlbAnimation>()
         val animsArr = json.optJSONArray("animations")
         if (animsArr != null && binBuffer != null && accessors != null && bufferViews != null) {
             for (a in 0 until animsArr.length()) {
+                if (isCancelled?.invoke() == true) return abortAndRecycle()
                 val animObj = animsArr.getJSONObject(a)
                 val animName = animObj.optString("name", "anim_$a")
-                val samplers = animObj.getJSONArray("samplers")
+                val animSamplers = animObj.getJSONArray("samplers")
                 val channels = animObj.getJSONArray("channels")
                 val compiledChannels = ArrayList<AnimationChannel>()
                 var maxDuration = 1.0f
@@ -703,7 +860,7 @@ class GlbLoader @JvmOverloads constructor(
                 for (c in 0 until channels.length()) {
                     val ch = channels.getJSONObject(c)
                     val samplerIdx = ch.getInt("sampler")
-                    val sampler = samplers.getJSONObject(samplerIdx)
+                    val sampler = animSamplers.getJSONObject(samplerIdx)
                     val target = ch.getJSONObject("target")
                     val targetNode = target.getInt("node")
                     val targetPath = target.getString("path") // "translation", "rotation", "scale"
@@ -726,14 +883,14 @@ class GlbLoader @JvmOverloads constructor(
             }
         }
 
-        return GlbModel(
-            meshes = meshes,
+        return ParsedGlb(
+            parsedImages = parsedImages,
+            gltfTextureImageIndices = gltfTextureImageIndices,
+            skins = skins,
+            materials = materials,
+            parsedMeshes = parsedMeshes,
             nodes = nodes,
             animations = animations,
-            textures = textureIds,
-            materials = materials,
-            cpuTextureBitmaps = cpuTextureBitmaps,
-            skins = skins,
             samplers = samplers,
             jointBudgetExceeded = jointBudgetExceeded,
             morphBudgetExceeded = morphBudgetExceeded,
@@ -975,7 +1132,7 @@ class GlbLoader @JvmOverloads constructor(
         return out
     }
 
-    private fun uploadGpuMesh(
+    private fun buildParsedMeshCpu(
         positions: FloatArray,
         normals: FloatArray?,
         uvs: FloatArray?,
@@ -990,11 +1147,11 @@ class GlbLoader @JvmOverloads constructor(
         matIdx: Int,
         gltfMeshIdx: Int = -1,
         primIdx: Int = 0
-    ): GlbMesh? {
+    ): ParsedMesh? {
         val vertCount = positions.size / 3
         if (vertCount == 0) return null
 
-        // Always interleave 8 floats per vertex: Position (3) + Normal (3) + UV (2)
+        // Always interleave 8 floats per vertex on CPU: Position (3) + Normal (3) + UV (2)
         val strideFloats = 8
         val interleaved = FloatArray(vertCount * strideFloats)
         var pIdx = 0; var nIdx = 0; var uIdx = 0; var outIdx = 0
@@ -1026,6 +1183,62 @@ class GlbLoader @JvmOverloads constructor(
         val indexType = if (useUint32) GLES30.GL_UNSIGNED_INT else GLES30.GL_UNSIGNED_SHORT
         val hasSkinData = joints != null && weights != null &&
             joints.size >= vertCount * 4 && weights.size >= vertCount * 4
+        val skinData = if (hasSkinData) {
+            FloatArray(vertCount * 8).also { data ->
+                for (v in 0 until vertCount) {
+                    for (c in 0 until 4) {
+                        data[v * 8 + c] = joints!![v * 4 + c].toFloat()
+                        data[v * 8 + 4 + c] = weights!![v * 4 + c]
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        val hasMorphNormalData = morphTargets.any { it.normalDeltas.isNotEmpty() } &&
+            normals != null && normals.isNotEmpty()
+
+        return ParsedMesh(
+            vertCount = vertCount,
+            interleaved = interleaved,
+            positions = positions,
+            normals = normals,
+            uvs = uvs,
+            uvSets = uvSets,
+            indices = indices,
+            indicesInt = indicesInt,
+            indexCount = indexCount,
+            useUint32 = useUint32,
+            indexType = indexType,
+            joints = joints,
+            weights = weights,
+            skinData = skinData,
+            morphTargets = morphTargets,
+            defaultMorphWeights = defaultMorphWeights,
+            morphTargetNames = morphTargetNames,
+            hasMorphNormalData = hasMorphNormalData,
+            matIdx = matIdx,
+            gltfMeshIdx = gltfMeshIdx,
+            primIdx = primIdx
+        )
+    }
+
+    private fun uploadGpuMeshFromParsed(mesh: ParsedMesh): GlbMesh? {
+        if (mesh.vertCount == 0) return null
+        val strideFloats = 8
+        val interleaved = mesh.interleaved
+        val positions = mesh.positions
+        val normals = mesh.normals
+        val uvs = mesh.uvs
+        val uvSets = mesh.uvSets
+        val indices = mesh.indices
+        val indicesInt = mesh.indicesInt
+        val indexCount = mesh.indexCount
+        val useUint32 = mesh.useUint32
+        val indexType = mesh.indexType
+        val morphTargets = mesh.morphTargets
+        val skinData = mesh.skinData
+        val hasMorphNormalData = mesh.hasMorphNormalData
 
         val vaos = IntArray(1)
         val vbos = IntArray(1)
@@ -1033,8 +1246,6 @@ class GlbLoader @JvmOverloads constructor(
         var skinVbo = 0
         var morphPositionVbo = 0
         var morphNormalVbo = 0
-        val hasMorphNormalData = morphTargets.any { it.normalDeltas.isNotEmpty() } &&
-            normals != null && normals.isNotEmpty()
         try {
             GLES30.glGenVertexArrays(1, vaos, 0)
             GLES30.glGenBuffers(1, vbos, 0)
@@ -1043,7 +1254,7 @@ class GlbLoader @JvmOverloads constructor(
             if (vaos[0] != 0 && vbos[0] != 0) {
                 GLES30.glBindVertexArray(vaos[0])
 
-                // Upload vertex buffer
+                // Upload pre-interleaved vertex buffer
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbos[0])
                 val fb = ByteBuffer.allocateDirect(interleaved.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
                 fb.put(interleaved).position(0)
@@ -1089,18 +1300,11 @@ class GlbLoader @JvmOverloads constructor(
                     GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 3 * 4, 0)
                 }
 
-                if (hasSkinData) {
-                    // Phase 5: interleaved JOINTS_0 (vec4) + WEIGHTS_0 (vec4) as 8 floats.
+                if (skinData != null) {
+                    // Phase 5: pre-interleaved JOINTS_0 (vec4) + WEIGHTS_0 (vec4) as 8 floats.
                     val extra = IntArray(1)
                     GLES30.glGenBuffers(1, extra, 0)
                     skinVbo = extra[0]
-                    val skinData = FloatArray(vertCount * 8)
-                    for (v in 0 until vertCount) {
-                        for (c in 0 until 4) {
-                            skinData[v * 8 + c] = joints!![v * 4 + c].toFloat()
-                            skinData[v * 8 + 4 + c] = weights!![v * 4 + c]
-                        }
-                    }
                     GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skinVbo)
                     val sb = ByteBuffer.allocateDirect(skinData.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
                     sb.put(skinData).position(0)
@@ -1135,7 +1339,7 @@ class GlbLoader @JvmOverloads constructor(
             vbo = vbos[0],
             ibo = ibos[0],
             indexCount = indexCount,
-            materialIndex = matIdx,
+            materialIndex = mesh.matIdx,
             hasNormals = normals != null,
             hasTexCoords = uvs != null,
             cpuPositions = positions,
@@ -1143,18 +1347,18 @@ class GlbLoader @JvmOverloads constructor(
             cpuNormals = normals ?: FloatArray(0),
             cpuTexCoords = uvs ?: FloatArray(0),
             cpuTexCoordSets = List(4) { i -> uvSets.getOrNull(i) ?: FloatArray(0) },
-            cpuJoints = joints ?: IntArray(0),
-            cpuWeights = weights ?: FloatArray(0),
+            cpuJoints = mesh.joints ?: IntArray(0),
+            cpuWeights = mesh.weights ?: FloatArray(0),
             morphTargets = morphTargets,
-            defaultMorphWeights = defaultMorphWeights,
-            morphTargetNames = morphTargetNames,
+            defaultMorphWeights = mesh.defaultMorphWeights,
+            morphTargetNames = mesh.morphTargetNames,
             morphPositionVbo = morphPositionVbo,
             morphNormalVbo = morphNormalVbo,
             skinVbo = skinVbo,
             indexType = indexType,
             cpuIndicesInt = indicesInt,
-            gltfMeshIndex = gltfMeshIdx,
-            primitiveIndex = primIdx
+            gltfMeshIndex = mesh.gltfMeshIdx,
+            primitiveIndex = mesh.primIdx
         )
     }
 

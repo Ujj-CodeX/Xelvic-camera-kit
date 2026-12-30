@@ -279,10 +279,14 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         effectNoDetail.signalBus.evaluate(faceState, 0.1f)
         evaluator.evaluate(effectNoDetail, faceState, effectNoDetail.propertySlots)
 
-        // Verify the render path selects the HALF (0.5x) target and evaluates $mask:skin
-        effectNoDetail.activeTier = "B"
+        // Verify the render path selects the HALF (0.5x) target via RuntimeVisualConfig and evaluates $mask:skin
+        val halfScaleConfig = com.example.engine.runtime.RuntimeVisualConfig(
+            planId = "cf1_skin_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf("skin_pass" to 0.5f)
+        )
         val renderGraph = RenderGraph()
-        renderGraph.render(effectNoDetail, faceState, evaluator, 256, 256)
+        renderGraph.render(effectNoDetail, faceState, evaluator, 256, 256, visualConfig = halfScaleConfig)
         val skinPlan = renderGraph.post.lastPostPassPlans.single { it.nodeId == "skin_pass" }
         assertEquals(0.5f, skinPlan.appliedScale)
         assertTrue("the half-res target must be selected", skinPlan.usedScaledTarget)
@@ -408,8 +412,12 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         evaluator.evaluate(effect, faceState, effect.propertySlots)
 
         val renderGraph = RenderGraph()
-        effect.activeTier = "B"
-        renderGraph.render(effect, faceState, evaluator, 256, 256)
+        val quarterScaleConfig = com.example.engine.runtime.RuntimeVisualConfig(
+            planId = "cf1_soft_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf("soft_focus_pass" to 0.25f)
+        )
+        renderGraph.render(effect, faceState, evaluator, 256, 256, visualConfig = quarterScaleConfig)
         val softPlan = renderGraph.post.lastPostPassPlans.single { it.nodeId == "soft_focus_pass" }
         assertEquals(0.25f, softPlan.appliedScale)
         assertTrue("the quarter-res target must be selected", softPlan.usedScaledTarget)
@@ -722,8 +730,7 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
 
         val renderGraph = RenderGraph()
 
-        // 1. Tier A: all 5 post passes execute at full resolution (no scale declaration)
-        effect.activeTier = "A"
+        // 1. Authored execution: all 5 post passes execute at full resolution (no scale override)
         renderGraph.render(effect, faceState, evaluator, 256, 256)
         assertEquals(5, renderGraph.lastRenderedPostCount)
         assertEquals(
@@ -736,57 +743,41 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
             ),
             renderGraph.post.lastExecutedPasses.map { it.nodeId }
         )
-        val tierASkinPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "skin_bilateral_smooth" }
-        val tierASoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
-        assertEquals(1.0f, tierASkinPlan.appliedScale)
-        assertEquals(1.0f, tierASoftPlan.appliedScale)
-        assertEquals(256, tierASkinPlan.outputWidth)
-        assertEquals(256, tierASoftPlan.outputWidth)
-        assertFalse(tierASkinPlan.usedScaledTarget)
-        assertFalse(tierASoftPlan.usedScaledTarget)
+        val authoredSkinPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "skin_bilateral_smooth" }
+        val authoredSoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
+        assertEquals(1.0f, authoredSkinPlan.appliedScale)
+        assertEquals(1.0f, authoredSoftPlan.appliedScale)
+        assertEquals(256, authoredSkinPlan.outputWidth)
+        assertEquals(256, authoredSoftPlan.outputWidth)
+        assertFalse(authoredSkinPlan.usedScaledTarget)
+        assertFalse(authoredSoftPlan.usedScaledTarget)
         assertFalse(renderGraph.post.lastUsedHalfResTarget)
         assertFalse(renderGraph.post.lastUsedQuarterResTarget)
         assertTrue(renderGraph.regionMask.lastEvaluatedMaskIds.contains("\$mask:skin"))
 
-        // 2. Tier B: all 5 post passes execute with Tier B paramOverrides and declared scales
-        effect.activeTier = "B"
-        renderGraph.render(effect, faceState, evaluator, 256, 256)
+        // 2. Certified RuntimeVisualConfig postScale overrides: all 5 required passes execute at scaled RTs
+        val scaledConfig = com.example.engine.runtime.RuntimeVisualConfig(
+            planId = "cf1_no_makeup_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf(
+                "skin_bilateral_smooth" to 0.5f,
+                "dreamy_soft_focus" to 0.25f
+            )
+        )
+        renderGraph.render(effect, faceState, evaluator, 256, 256, visualConfig = scaledConfig)
         assertEquals(5, renderGraph.lastRenderedPostCount)
-        val tierBSkinParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "skin_bilateral_smooth" }.params
-        val tierBSoftParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "dreamy_soft_focus" }.params
-        assertEquals(2.0f, tierBSkinParams["radius"] ?: 0f, 1e-4f)
-        assertEquals(0.14f, tierBSoftParams["amount"] ?: 0f, 1e-4f)
-        val tierBSkinPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "skin_bilateral_smooth" }
-        val tierBSoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
-        assertEquals(0.5f, tierBSkinPlan.appliedScale)
-        assertEquals(0.25f, tierBSoftPlan.appliedScale)
-        assertEquals(128, tierBSkinPlan.outputWidth)
-        assertEquals(64, tierBSoftPlan.outputWidth)
-        assertTrue(tierBSkinPlan.usedScaledTarget)
-        assertTrue(tierBSoftPlan.usedScaledTarget)
+        val scaledSkinPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "skin_bilateral_smooth" }
+        val scaledSoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
+        assertEquals(0.5f, scaledSkinPlan.appliedScale)
+        assertEquals(0.25f, scaledSoftPlan.appliedScale)
+        assertEquals(128, scaledSkinPlan.outputWidth)
+        assertEquals(64, scaledSoftPlan.outputWidth)
+        assertTrue(scaledSkinPlan.usedScaledTarget)
+        assertTrue(scaledSoftPlan.usedScaledTarget)
         assertTrue(renderGraph.post.lastUsedHalfResTarget)
         assertTrue(renderGraph.post.lastUsedQuarterResTarget)
 
-        // 3. Tier C: hideNodes hides face_subtle_morph and skin_bilateral_smooth -> 3 passes
-        effect.activeTier = "C"
-        renderGraph.render(effect, faceState, evaluator, 256, 256)
-        assertEquals(3, renderGraph.lastRenderedPostCount)
-        assertEquals(
-            listOf("dreamy_soft_focus", "natural_warm_grade", "portrait_vignette"),
-            renderGraph.post.lastExecutedPasses.map { it.nodeId }
-        )
-        val tierCSoftParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "dreamy_soft_focus" }.params
-        val tierCVigParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "portrait_vignette" }.params
-        assertEquals(0.10f, tierCSoftParams["amount"] ?: 0f, 1e-4f)
-        assertEquals(0.05f, tierCVigParams["amount"] ?: 0f, 1e-4f)
-        val tierCSoftPlan = renderGraph.post.lastPostPassPlans.first { it.nodeId == "dreamy_soft_focus" }
-        assertEquals(0.25f, tierCSoftPlan.appliedScale)
-        assertEquals(64, tierCSoftPlan.outputWidth)
-        assertTrue(tierCSoftPlan.usedScaledTarget)
-        assertTrue(renderGraph.post.lastPostPassPlans.none { it.nodeId == "skin_bilateral_smooth" })
-
-        // 4. OffscreenRenderer photo capture with Tier A active
-        effect.activeTier = "A"
+        // 3. OffscreenRenderer photo capture preserves all 5 authored beauty post passes
         val cameraBmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
         cameraBmp.eraseColor(Color.rgb(210, 165, 145))
         val photoResult = OffscreenRenderer().renderToPhoto(
@@ -906,42 +897,16 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
 
         val renderGraph = RenderGraph()
 
-        // 1. Tier A: 2 recolor passes ($mask:lips, $mask:cheeks) + 5 post passes execute
-        effect.activeTier = "A"
+        // 1. Authored execution: 2 recolor passes ($mask:lips, $mask:cheeks) + 5 post passes execute
         renderGraph.render(effect, faceState, evaluator, 256, 256)
         assertEquals(2, renderGraph.lastRenderedCameraPixelCount)
+        assertEquals(listOf("natural_lip_tint", "soft_cheek_blush"), renderGraph.recolor.lastExecutedRecords.map { it.id })
         assertEquals(5, renderGraph.lastRenderedPostCount)
         assertTrue(renderGraph.regionMask.lastEvaluatedMaskIds.contains("\$mask:lips"))
         assertTrue(renderGraph.regionMask.lastEvaluatedMaskIds.contains("\$mask:cheeks"))
         assertTrue(renderGraph.regionMask.lastEvaluatedMaskIds.contains("\$mask:skin"))
 
-        // 2. Tier B: paramOverrides apply (post:skin_bilateral_smooth.radius=1.9, post:light_soft_focus.amount=0.12)
-        effect.activeTier = "B"
-        renderGraph.render(effect, faceState, evaluator, 256, 256)
-        assertEquals(2, renderGraph.lastRenderedCameraPixelCount)
-        assertEquals(5, renderGraph.lastRenderedPostCount)
-        val tierBSkinParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "skin_bilateral_smooth" }.params
-        val tierBSoftParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "light_soft_focus" }.params
-        assertEquals(1.9f, tierBSkinParams["radius"] ?: 0f, 1e-4f)
-        assertEquals(0.12f, tierBSoftParams["amount"] ?: 0f, 1e-4f)
-
-        // 3. Tier C: hideNodes hides face_subtle_morph and skin_bilateral_smooth -> 2 recolor + 3 post passes
-        effect.activeTier = "C"
-        renderGraph.render(effect, faceState, evaluator, 256, 256)
-        assertEquals(2, renderGraph.lastRenderedCameraPixelCount)
-        assertEquals(listOf("natural_lip_tint", "soft_cheek_blush"), renderGraph.recolor.lastExecutedRecords.map { it.id })
-        assertEquals(3, renderGraph.lastRenderedPostCount)
-        assertEquals(
-            listOf("light_soft_focus", "light_tone_grade", "portrait_vignette"),
-            renderGraph.post.lastExecutedPasses.map { it.nodeId }
-        )
-        val tierCSoftParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "light_soft_focus" }.params
-        val tierCVigParams = renderGraph.post.lastExecutedPasses.first { it.nodeId == "portrait_vignette" }.params
-        assertEquals(0.08f, tierCSoftParams["amount"] ?: 0f, 1e-4f)
-        assertEquals(0.035f, tierCVigParams["amount"] ?: 0f, 1e-4f)
-
-        // 4. OffscreenRenderer photo capture with Tier A active (verifies lip & cheek recolor + 5 post passes on photo)
-        effect.activeTier = "A"
+        // 2. OffscreenRenderer photo capture (verifies lip & cheek recolor + 5 post passes on photo)
         val cameraBmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         cameraBmp.eraseColor(Color.rgb(210, 175, 160))
         val photoResult = OffscreenRenderer().renderToPhoto(
@@ -1387,7 +1352,6 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         assertTrue(noMakeupEffect.requiresPose)
         assertEquals(478, noMakeupEffect.requiredLandmarkCount)
         assertTrue(noMakeupEffect.maskDefs.containsKey("skin"))
-        assertEquals(setOf("A", "B", "C"), noMakeupEffect.tierOverrides.keys)
 
         // 2. Audit light_lens (2 recolor nodes: $mask:lips, $mask:cheeks + 5 post nodes)
         val lightLensRecolorNodes = lightLensEffect.nodes.filter { it.type == "recolor" }
@@ -1402,7 +1366,6 @@ class ChunkPrimitives2Cf1BeautyUnitTest {
         assertEquals("\$mask:cheeks", cheekRecolor.faceMeshRegion)
         assertEquals(0.96f, lipRecolor.postParams["preserveLuminance"] ?: 0f, 1e-4f)
         assertEquals(0.94f, cheekRecolor.postParams["preserveLuminance"] ?: 0f, 1e-4f)
-        assertEquals(setOf("A", "B", "C"), lightLensEffect.tierOverrides.keys)
 
         // 3. Audit ref_beauty (2 post nodes: skinSoften $mask:skin, colorGrade)
         assertEquals(2, refBeautyEffect.nodes.count { it.type == "post" })

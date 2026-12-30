@@ -1,8 +1,6 @@
 package com.example
 
 import android.opengl.Matrix
-import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.CapabilityRegistry
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.PackageValidator
@@ -80,12 +78,8 @@ class Category8R5TaaUnitTest {
             1,
             MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = true, taaActive = false)
         )
-
-        val tiered = compile(taaManifest(tierDisableTaa = true))
-        assertTrue(tiered.tierOverrides["C"]?.disableTaa == true)
-        val tierC = TierPolicy.resolveEffectiveTier(tiered, PerformanceGovernor.Tier.C, 1024)
-        assertTrue(tierC.disableTaa)
-        assertFalse(TaaPolicy.isActive(tiered, tierC.disableTaa))
+        assertTrue(TaaPolicy.isActive(effect, tierDisablesTaa = false))
+        assertFalse(TaaPolicy.isActive(effect, tierDisablesTaa = true))
     }
 
     @Test
@@ -178,15 +172,6 @@ class Category8R5TaaUnitTest {
 
         graph.render(effect, face, evaluator, 64, 64, allowTemporalFrame = false)
         assertFalse("Stills must not enable TAA", graph.lastTaaActive)
-
-        val tiered = compile(taaManifest(tierDisableTaa = true))
-        val tieredEvaluator = SceneEvaluator()
-        val tieredFace = trackingFaceState()
-        tiered.signalBus.evaluate(tieredFace, 0.5f)
-        tieredEvaluator.evaluate(tiered, tieredFace, tiered.propertySlots)
-        val tierC = TierPolicy.resolveEffectiveTier(tiered, PerformanceGovernor.Tier.C, 1024)
-        graph.render(tiered, tieredFace, tieredEvaluator, 64, 64, tierConfig = tierC)
-        assertFalse("Tier disableTaa disables TAA", graph.lastTaaActive)
     }
 
     // ---------------------------------------------------------------------------------------------

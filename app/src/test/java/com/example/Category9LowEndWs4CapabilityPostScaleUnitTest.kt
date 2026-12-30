@@ -3,11 +3,11 @@ package com.example
 import com.example.engine.governor.DeviceProfile
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.PerformanceGovernor.LoadCause
-import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.UvRegistry
 import com.example.engine.render.PostRenderer
 import com.example.engine.render.RenderGraph
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.signal.FaceLifecycle
 import com.example.engine.signal.FaceState
@@ -15,9 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,10 +24,15 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Low-end performance correction — WS-4: capability-scoped post-scale overlay.
+ * Low-end performance correction — WS-4 + XACA A01: capability-scoped post-scale retirement.
  *
- * Headless: the plan and the recorded [PostRenderer.PostPassPlan]s are asserted; GL binding parity
- * and visual sign-off remain device gates.
+ * A01 migration: the legacy device-class / GPU-bound post-scale overlay (`TierPolicy`
+ * `deviceGatedPassScales`, `publishQualityPlan`, `gpuBoundOverlayActive`) is permanently retired.
+ * Post-pass scaling is owned exclusively by certified `ExecutionPlan.runtimeControls` carried in an
+ * immutable [RuntimeVisualConfig]; device class and frame attribution never alter appearance.
+ *
+ * Headless: the recorded [PostRenderer.PostPassPlan]s are asserted; GL binding parity and visual
+ * sign-off remain device gates.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -43,85 +46,82 @@ class Category9LowEndWs4CapabilityPostScaleUnitTest {
             loadCause = LoadCause.GPU_BOUND
         )
         gov.evaluate(nowMs)
-        assertTrue("precondition: fresh GPU_BOUND must arm the overlay", gov.gpuBoundOverlayActive)
     }
 
     private fun renderPlans(
         effect: com.example.engine.scene.CompiledEffect,
-        gov: PerformanceGovernor,
+        gov: PerformanceGovernor? = null,
+        visualConfig: RuntimeVisualConfig? = null,
         size: Int = 256
     ): Map<String, PostRenderer.PostPassPlan> {
         val face = visibleFaceState()
         val evaluator = SceneEvaluator(maxNodes = 16)
         evaluator.evaluate(effect, face, effect.propertySlots)
         val graph = RenderGraph()
-        graph.render(effect, face, evaluator, size, size, governor = gov)
+        graph.render(effect, face, evaluator, size, size, governor = gov, visualConfig = visualConfig)
         return graph.post.lastPostPassPlans.associateBy { it.nodeId }
     }
 
     @Test
-    fun capableDeviceNeverGetsTheOverlayEvenWhenGpuBound() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        gov.reset(nowMs = 0L)
+    fun deviceClassAndGpuBoundAttributionNeverAlterPlanOwnedVisualConfig() {
         val effect = Compiler.compile(manifest(), File("."))
-        val baseline = gov.publishQualityPlan(effect).config
-        // Tier A authors a blur override; it is present in the config but must never scale blur.
-        assertEquals(mapOf("dream_blur" to 0.5f), baseline.passScaleOverrides)
-        assertTrue(baseline.deviceGatedPassScales.isEmpty())
+        for (isLowEnd in listOf(true, false)) {
+            val gov = PerformanceGovernor(context = null, isLowEndDevice = isLowEnd)
+            gov.reset(nowMs = 0L)
+            activateGpuBound(gov)
 
-        activateGpuBound(gov)
-        val config = gov.publishQualityPlan(effect).config
-        assertEquals("Capable Tier A must stay byte-identical", baseline, config)
+            // No legacy overlay APIs exist on the governor.
+            val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+            val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+            assertFalse("gpuBoundOverlayActive must be retired", "gpuBoundOverlayActive" in fieldNames)
+            assertFalse("deviceGatedBlurScalingEnabled must be retired", "deviceGatedBlurScalingEnabled" in fieldNames)
+            assertFalse("publishQualityPlan must be retired", "publishQualityPlan" in methodNames)
 
-        val plans = renderPlans(effect, gov)
-        assertEquals(1.0f, plans.getValue("skin_pass").appliedScale)
-        assertEquals(1.0f, plans.getValue("soft_glow").appliedScale)
-        assertEquals("blur must stay full-res on a capable device", 1.0f, plans.getValue("dream_blur").appliedScale)
-        assertEquals(1.0f, plans.getValue("grade_pass").appliedScale)
+            val plans = renderPlans(effect, gov = gov)
+            assertEquals(1.0f, plans.getValue("skin_pass").appliedScale)
+            assertEquals(1.0f, plans.getValue("soft_glow").appliedScale)
+            assertEquals(1.0f, plans.getValue("dream_blur").appliedScale)
+            assertEquals(1.0f, plans.getValue("grade_pass").appliedScale)
+            assertEquals(256, plans.getValue("skin_pass").outputWidth)
+            assertFalse(plans.getValue("skin_pass").usedScaledTarget)
+        }
     }
 
     @Test
-    fun entryDeviceCapsOnlyAllowListedPostPassesWhenGpuBound() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
-        gov.reset(nowMs = 0L)
+    fun certifiedVisualConfigScalesOnlyAllowListedPostPasses() {
         val effect = Compiler.compile(manifest(), File("."))
-        val before = gov.publishQualityPlan(effect).config
+        val config = RuntimeVisualConfig(
+            planId = "ws4_certified_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf(
+                "skin_pass" to 0.5f,
+                "soft_glow" to 0.25f,
+                "dream_blur" to 0.5f,
+                "grade_pass" to 0.25f
+            )
+        )
+        val plans = renderPlans(effect, visualConfig = config)
 
-        activateGpuBound(gov)
-        val plan = gov.publishQualityPlan(effect)
-        val config = plan.config
-
-        // Only the scale maps change; no global render-resolution/tier/texture change.
-        assertEquals(before.tierId, config.tierId)
-        assertEquals(before.textureMaxSize, config.textureMaxSize)
-        assertEquals(before.disabledPasses, config.disabledPasses)
-        assertEquals(before.disableTaa, config.disableTaa)
-        assertEquals(before.disableMsaa, config.disableMsaa)
-        assertEquals(before.disableOit, config.disableOit)
-
-        assertEquals("bilateral capped to half-res", 0.5f, TierPolicy.resolvePostScale("skin_pass", "bilateral", config))
-        assertEquals("softFocus capped to quarter-res", 0.25f, TierPolicy.resolvePostScale("soft_glow", "softFocus", config))
-        assertEquals("blur is device-gated at half-res", 0.5f, TierPolicy.resolveDeviceGatedPostScale("dream_blur", "blur", config))
-        assertEquals("non-allow-listed colorGrade stays full-res", 1f, TierPolicy.resolvePostScale("grade_pass", "colorGrade", config))
-        assertEquals("tracking cadence untouched", 30, gov.targetTrackerCadenceHz)
-
-        val plans = renderPlans(effect, gov)
         val skin = plans.getValue("skin_pass")
-        assertEquals(0.5f, skin.appliedScale)
+        assertEquals("bilateral capped to half-res", 0.5f, skin.appliedScale)
         assertEquals(128, skin.outputWidth)
         assertEquals(128, skin.outputHeight)
         assertTrue(skin.usedScaledTarget)
 
         val glow = plans.getValue("soft_glow")
-        assertEquals(0.25f, glow.appliedScale)
+        assertEquals("softFocus capped to quarter-res", 0.25f, glow.appliedScale)
         assertEquals(64, glow.outputWidth)
         assertEquals(64, glow.outputHeight)
+        assertTrue(glow.usedScaledTarget)
 
+        // Blur is not an approved scalable post effect: the legacy device-gated blur path is retired
+        // and a scale entry for it is ignored.
         val blur = plans.getValue("dream_blur")
-        assertEquals("blur scaled only through the device gate", 0.5f, blur.appliedScale)
-        assertEquals(128, blur.outputWidth)
-        assertEquals(128, blur.outputHeight)
+        assertEquals("blur must stay full-res", 1.0f, blur.appliedScale)
+        assertEquals(256, blur.outputWidth)
+        assertFalse(blur.usedScaledTarget)
 
+        // Non-allow-listed colorGrade stays full-res.
         val grade = plans.getValue("grade_pass")
         assertEquals(1.0f, grade.appliedScale)
         assertEquals(256, grade.outputWidth)
@@ -129,105 +129,85 @@ class Category9LowEndWs4CapabilityPostScaleUnitTest {
     }
 
     @Test
-    fun entryGpuProfileIsCapabilityScopedAndBlurGateCanBeDisabled() {
+    fun entryGpuProfileDoesNotApplyAnyPostScaleOverlay() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
         gov.reset(nowMs = 0L)
-        // WS-1: an entry GPU selects starting Tier B without lowering the ceiling; it still
-        // classifies the device as entry/low for the WS-4 overlay.
         gov.applyDeviceProfile(DeviceProfile.classify("Adreno (TM) 613", "Qualcomm"))
-        assertEquals(PerformanceGovernor.Tier.A, gov.capability.ceilingTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
+        assertEquals(DeviceProfile.GpuClass.ENTRY, gov.capability.gpuClass)
 
         val effect = Compiler.compile(manifest(), File("."))
         activateGpuBound(gov)
-        val config = gov.publishQualityPlan(effect).config
-        assertEquals(0.5f, TierPolicy.resolvePostScale("skin_pass", "bilateral", config))
-        assertEquals(0.5f, TierPolicy.resolveDeviceGatedPostScale("dream_blur", "blur", config))
-
-        // Blur gate off: blur reverts to full-res while the allow-listed beauty caps remain.
-        gov.deviceGatedBlurScalingEnabled = false
-        val gatedOff = gov.publishQualityPlan(effect).config
-        assertEquals(1f, TierPolicy.resolveDeviceGatedPostScale("dream_blur", "blur", gatedOff))
-        assertEquals(0.5f, TierPolicy.resolvePostScale("skin_pass", "bilateral", gatedOff))
-        val plans = renderPlans(effect, gov)
+        val plans = renderPlans(effect, gov = gov)
+        assertEquals(1.0f, plans.getValue("skin_pass").appliedScale)
+        assertEquals(1.0f, plans.getValue("soft_glow").appliedScale)
         assertEquals(1.0f, plans.getValue("dream_blur").appliedScale)
-        assertEquals(0.5f, plans.getValue("skin_pass").appliedScale)
+        assertEquals(30, gov.targetTrackerCadenceHz)
     }
 
     @Test
-    fun authoredTierOverridesArePreservedAndNeverRaisedAndNeverScaleBlur() {
-        // Capable device at Tier A: the manifest authors a blur override, which must be ignored
-        // because blur is device-gated (not in the global allow-list).
-        val capable = PerformanceGovernor(context = null, isLowEndDevice = false)
-        capable.reset(nowMs = 0L)
-        val effectA = Compiler.compile(manifest(), File("."))
-        capable.publishQualityPlan(effectA)
-        val plansA = renderPlans(effectA, capable)
-        assertEquals("authored blur override must not scale blur on a capable device", 1.0f, plansA.getValue("dream_blur").appliedScale)
+    fun authoredTierPassScaleOverridesAreIgnoredWithoutAPlanVisualConfig() {
+        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
+        gov.reset(nowMs = 0L)
+        val effect = Compiler.compile(manifest(tierBOverrides = true), File("."))
+        activateGpuBound(gov)
 
-        // Entry device at Tier B: authored lower scales are kept (never raised), authored higher
-        // scales are capped, authored blur remains device-gated.
-        val entry = PerformanceGovernor(context = null, isLowEndDevice = true)
-        entry.reset(nowMs = 0L)
-        val effectB = Compiler.compile(manifest(tierBOverrides = true), File("."))
-        activateGpuBound(entry)
-        val config = entry.publishQualityPlan(effectB).config
-        assertEquals("B", config.tierId)
-        assertEquals("authored 0.25 for bilateral must not be raised", 0.25f, TierPolicy.resolvePostScale("skin_pass", "bilateral", config))
-        assertEquals("authored 0.5 for softFocus is capped to 0.25", 0.25f, TierPolicy.resolvePostScale("soft_glow", "softFocus", config))
-        assertEquals("blur override is device-gated", 0.5f, TierPolicy.resolveDeviceGatedPostScale("dream_blur", "blur", config))
-        val plansB = renderPlans(effectB, entry)
-        assertEquals(0.25f, plansB.getValue("skin_pass").appliedScale)
-        assertEquals(64, plansB.getValue("skin_pass").outputWidth)
-        assertEquals(0.25f, plansB.getValue("soft_glow").appliedScale)
-        assertEquals(0.5f, plansB.getValue("dream_blur").appliedScale)
+        // Legacy manifest tier overrides no longer reach the render path.
+        val gated = renderPlans(effect, gov = gov)
+        for (nodeId in listOf("skin_pass", "soft_glow", "dream_blur", "grade_pass")) {
+            assertEquals("legacy tier override for $nodeId must be ignored", 1.0f, gated.getValue(nodeId).appliedScale)
+            assertEquals(256, gated.getValue(nodeId).outputWidth)
+        }
+
+        // Only a certified RuntimeVisualConfig supplies authored scales (never raised by controls).
+        val certified = RuntimeVisualConfig(
+            planId = "ws4_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf("skin_pass" to 0.25f, "soft_glow" to 0.25f)
+        )
+        val plans = renderPlans(effect, gov = gov, visualConfig = certified)
+        assertEquals(0.25f, plans.getValue("skin_pass").appliedScale)
+        assertEquals(64, plans.getValue("skin_pass").outputWidth)
+        assertEquals(0.25f, plans.getValue("soft_glow").appliedScale)
+        assertEquals(1.0f, plans.getValue("dream_blur").appliedScale)
     }
 
     @Test
-    fun staleOrAbsentAttributionDoesNotApplyTheOverlay() {
+    fun staleOrAbsentGpuBoundAttributionLeavesVisualRenderingIdentical() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
         gov.reset(nowMs = 0L)
         val effect = Compiler.compile(manifest(), File("."))
-        val baseline = gov.publishQualityPlan(effect).config
 
         // No attribution at all.
         gov.evaluate(1_000L)
-        assertFalse(gov.gpuBoundOverlayActive)
-        assertEquals(baseline, gov.publishQualityPlan(effect).config)
+        val absent = renderPlans(effect, gov = gov)
+        assertEquals(1.0f, absent.getValue("skin_pass").appliedScale)
 
-        // Stale attribution (> 3 s old) clears the flag.
+        // Stale attribution (> 3 s old) also yields no visual change.
         activateGpuBound(gov, nowMs = 2_000L)
         gov.evaluate(2_000L + PerformanceGovernor.ATTRIBUTION_FRESHNESS_MS + 1L)
-        assertFalse(gov.gpuBoundOverlayActive)
-        assertEquals(baseline, gov.publishQualityPlan(effect).config)
+        val stale = renderPlans(effect, gov = gov)
+        assertEquals(1.0f, stale.getValue("skin_pass").appliedScale)
+        assertEquals(1.0f, stale.getValue("soft_glow").appliedScale)
     }
 
     @Test
-    fun qualityPlanEpochAndParityContractsArePreserved() {
+    fun runtimeControlStateRequiresABoundPlanAndCarriesNoLegacyQualityPlanEpoch() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
         gov.reset(nowMs = 0L)
+        gov.setRuntimeControlPlan(null)
+        assertNull("No plan bound -> no runtime control state", gov.runtimeControlStateFor(null))
+
         val effect = Compiler.compile(manifest(), File("."))
-        val baselinePlan = gov.publishQualityPlan(effect)
-        assertEquals(mapOf("dream_blur" to 0.5f), baselinePlan.config.passScaleOverrides)
-        assertTrue(baselinePlan.config.deviceGatedPassScales.isEmpty())
-
-        activateGpuBound(gov)
-        val overlaid = gov.publishQualityPlan(effect)
-        assertTrue("overlay changes the immutable plan config -> new epoch", overlaid.epochId > baselinePlan.epochId)
-        assertEquals("tier is unchanged so no spring rebase boundary", baselinePlan.tierId, overlaid.tierId)
-
-        // Preview / still / offscreen all consume the same snapshot for the epoch (D4).
-        assertSame(overlaid, gov.currentQualityPlan(effect))
-        assertSame(overlaid, gov.publishQualityPlan(effect))
-        assertEquals(overlaid.config, gov.qualityPlanFor(effect))
-
-        // Losing the GPU_BOUND attribution returns to the authored scales on a new epoch.
-        gov.evaluate(1_000L + PerformanceGovernor.ATTRIBUTION_FRESHNESS_MS + 1L)
-        val reverted = gov.publishQualityPlan(effect)
-        assertTrue(reverted.epochId > overlaid.epochId)
-        assertNotEquals(overlaid.config, reverted.config)
-        assertEquals(mapOf("dream_blur" to 0.5f), reverted.config.passScaleOverrides)
-        assertTrue(reverted.config.deviceGatedPassScales.isEmpty())
-        assertNull(reverted.config.passScaleOverrides["skin_pass"])
+        // CompiledEffect no longer exposes legacy tier state.
+        val effectFields = com.example.engine.scene.CompiledEffect::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("activeTier" in effectFields)
+        assertFalse("tierOverrides" in effectFields)
+        assertFalse("minTier" in effectFields)
+        assertNull(gov.runtimeControlStateFor(null))
+        // Rendering stays authored full-res regardless of governor state.
+        val plans = renderPlans(effect, gov = gov)
+        assertEquals(1.0f, plans.getValue("skin_pass").appliedScale)
     }
 
     private fun visibleFaceState(): FaceState {
@@ -281,7 +261,6 @@ class Category9LowEndWs4CapabilityPostScaleUnitTest {
         })
         val tierA = JSONObject()
         tierA.put("passScaleOverrides", JSONObject().apply {
-            // Authored blur override: must never scale blur on a capable device.
             put("dream_blur", 0.5)
         })
         val tierB = JSONObject()

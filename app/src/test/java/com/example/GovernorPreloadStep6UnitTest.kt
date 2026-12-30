@@ -3,9 +3,16 @@ package com.example
 import android.content.ComponentCallbacks2
 import com.example.engine.capture.AnalysisFrame
 import com.example.engine.capture.CameraSession
+import com.example.engine.capability.ExecutionPlan
+import com.example.engine.capability.PlanIdentity
+import com.example.engine.capability.CapabilityCompatibilityKeys
+import com.example.engine.contract.CertificationMetadata
+import com.example.engine.contract.PreservedSemantics
+import com.example.engine.contract.RuntimeControlDeclaration
+import com.example.engine.contract.RuntimeControlKind
+import com.example.engine.contract.VariantStatus
 import com.example.engine.governor.PerformanceGovernor
 import com.example.engine.governor.ThermalMonitor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometryProvider
 import com.example.engine.perception.FaceGeometrySnapshot
 import com.example.engine.perception.ProviderConfig
@@ -26,30 +33,27 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Step 6 Unit Tests — PerformanceGovernor, ThermalMonitor, TierPolicy, PackagePreloader & TextureCache
- * (README Sections 11.4, 13, 14, 15 & 21 Step 6).
+ * Step 6 Unit Tests — PerformanceGovernor, ThermalMonitor, PackagePreloader & TextureCache.
+ *
+ * XACA A01 migration: the legacy Tier A/B/C plane and `TierPolicy` are permanently retired.
+ * Governor tests now cover the independent tracker safety policy, thermal/memory safety, warm-up
+ * and evidence-driven plan-owned [com.example.engine.runtime.RuntimeVisualConfig].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GovernorPreloadStep6UnitTest {
 
     @Test
-    fun testStartingTierByDeviceClass() {
+    fun testStartingTrackerSizingByDeviceClass() {
         val highEndGov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        assertEquals("High-end device must start at Tier A", PerformanceGovernor.Tier.A, highEndGov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, highEndGov.capability.startingAnalysisSizePx)
         assertEquals(30, highEndGov.targetTrackerCadenceHz)
         assertEquals(320, highEndGov.targetAnalysisSizePx)
-        assertEquals(1024, highEndGov.maxTextureSize)
-        assertEquals(16, highEndGov.occluderLatSegments)
-        assertEquals(24, highEndGov.occluderLonSegments)
 
         val lowEndGov = PerformanceGovernor(context = null, isLowEndDevice = true)
-        assertEquals("Low-end device must start at Tier B (never Tier C)", PerformanceGovernor.Tier.B, lowEndGov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, lowEndGov.capability.startingAnalysisSizePx)
         assertEquals(30, lowEndGov.targetTrackerCadenceHz)
         assertEquals("Default minAnalysisLongEdgePx floor is 320 on startup", 320, lowEndGov.targetAnalysisSizePx)
-        assertEquals(512, lowEndGov.maxTextureSize)
-        assertEquals(16, lowEndGov.occluderLatSegments)
-        assertEquals(24, lowEndGov.occluderLonSegments)
 
         val customLowFloorGov = PerformanceGovernor(
             context = null,
@@ -57,6 +61,7 @@ class GovernorPreloadStep6UnitTest {
             minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
         )
         assertEquals(224, customLowFloorGov.targetAnalysisSizePx)
+        assertLegacyTierPlaneRetired()
     }
 
     @Test
@@ -69,7 +74,7 @@ class GovernorPreloadStep6UnitTest {
             gov.recordFrameDuration(durationMs = 45.0f, nowMs = 11_000L + i * 50L)
         }
         assertEquals("No changes allowed inside 3s dwell window", 30, gov.targetTrackerCadenceHz)
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
 
         // 2. Outside 3s dwell window (at 13_500 ms): start high load (> 40ms p95)
         gov.recordFrameDuration(durationMs = 42.0f, nowMs = 13_500L)
@@ -105,26 +110,24 @@ class GovernorPreloadStep6UnitTest {
     }
 
     @Test
-    fun testExactFiveStepDegradationPriorityOrderAnd15HzFloor() {
+    fun testTrackerStepPriorityOrderAnd15HzAnalysisFloor() {
         val gov = PerformanceGovernor(
             context = null,
             isLowEndDevice = false,
-            allowPreviewQualityReduction = false,
             minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
         )
         var t = 10_000L
         gov.reset(nowMs = t)
 
         fun sustainOverloadAndTriggerStep() {
-            // Advance past 5-second dwell window
+            // Advance past the dwell window
             t += PerformanceGovernor.DWELL_WINDOW_MS + 100L
             for (i in 0 until 20) {
                 gov.recordFrameDuration(durationMs = 45.0f, nowMs = t)
             }
             // Advance past 1.5-second demotion hysteresis
             t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
-            // WS-2: this test walks the tracker-first ladder, which requires demonstrated CPU
-            // contention (tracker cadence is never reduced on a missing/stale attribution).
+            // WS-2: tracker steps require demonstrated CPU/tracker contention.
             gov.reportFrameAttribution(
                 displayCapped = false,
                 cadenceMs = Float.NaN,
@@ -154,50 +157,16 @@ class GovernorPreloadStep6UnitTest {
         assertEquals(15, gov.targetTrackerCadenceHz)
         assertEquals(224, gov.targetAnalysisSizePx)
 
-        // Priority 1c (R6): AA demotion TAA -> MSAA -> off, before any visual-tier change
-        sustainOverloadAndTriggerStep()
-        assertTrue("TAA must be demoted before the visual tier", gov.governorDisableTaa)
-        assertFalse(gov.governorDisableMsaa)
-        assertEquals(PerformanceGovernor.DegradationStep.AA_QUALITY, gov.lastDegradationStep)
-
-        sustainOverloadAndTriggerStep()
-        assertTrue(gov.governorDisableMsaa)
-        assertEquals(PerformanceGovernor.DegradationStep.AA_QUALITY, gov.lastDegradationStep)
-
-        // Priority 1d (S3-1): OIT peel shed before any package-tier change
-        sustainOverloadAndTriggerStep()
-        assertTrue("OIT must be shed before the package tier changes", gov.governorDisableOit)
-        assertEquals(PerformanceGovernor.DegradationStep.OIT_QUALITY, gov.lastDegradationStep)
-        assertEquals("OIT is a render-cost step, not a tier change", PerformanceGovernor.Tier.A, gov.currentTier)
-
-        // Priority 2: Package tier A -> B -> C
-        sustainOverloadAndTriggerStep()
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
-        assertEquals(PerformanceGovernor.DegradationStep.PACKAGE_TIER_AND_BEHAVIORS, gov.lastDegradationStep)
-
-        sustainOverloadAndTriggerStep()
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
-        assertEquals(256, gov.maxTextureSize)
-
-        // Priority 4: Occluder segment counts 16x24 -> 12x18 -> 8x12
-        sustainOverloadAndTriggerStep()
-        assertEquals(12, gov.occluderLatSegments)
-        assertEquals(18, gov.occluderLonSegments)
-        assertEquals(PerformanceGovernor.DegradationStep.OCCLUDER_SEGMENTS, gov.lastDegradationStep)
-
-        sustainOverloadAndTriggerStep()
-        assertEquals(8, gov.occluderLatSegments)
-        assertEquals(12, gov.occluderLonSegments)
-
-        // Priority 5: Without explicit product approval, preview quality must NOT be reduced
-        sustainOverloadAndTriggerStep()
-        assertFalse("Preview quality must not degrade without explicit product approval", gov.isPreviewQualityReduced)
-
-        // Enable explicit product approval -> Priority 5 reduces preview quality last
-        gov.allowPreviewQualityReduction = true
-        sustainOverloadAndTriggerStep()
-        assertTrue("Preview quality may reduce only last and with explicit product approval", gov.isPreviewQualityReduced)
-        assertEquals(PerformanceGovernor.DegradationStep.PREVIEW_QUALITY, gov.lastDegradationStep)
+        // A01: no further degradation exists — repeated overload keeps the tracker at its floor
+        // and never touches authored visuals or legacy tier/AA/OIT/preview state.
+        repeat(6) { sustainOverloadAndTriggerStep() }
+        assertEquals(15, gov.targetTrackerCadenceHz)
+        assertEquals(224, gov.targetAnalysisSizePx)
+        assertEquals(
+            PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
+            gov.lastDegradationStep
+        )
+        assertLegacyTierPlaneRetired()
     }
 
     @Test
@@ -236,12 +205,12 @@ class GovernorPreloadStep6UnitTest {
     }
 
     @Test
-    fun testTierPolicyShowHideDisableTextureMaxSizeMinTierAndSingleTier() {
+    fun testLegacyTierOverridesAreRetiredAndExplicitDisabledBehaviorsStillWork() {
         val n0 = CompiledNode(
             index = 0, id = "lod_a_node", parentIndex = -1, tags = listOf("lod_a"), type = "model",
             anchor = "head_center", basePosition = floatArrayOf(0f, 0f, 0f),
             baseRotation = floatArrayOf(0f, 0f, 0f, 1f), baseScale = floatArrayOf(1f, 1f, 1f),
-            rotationFollow = "full", materialId = null, baseVisible = true, baseOpacity = 1f, renderOrder = 0
+            rotationFollow = "full", materialId = null, baseVisible = false, baseOpacity = 1f, renderOrder = 0
         )
         val n1 = CompiledNode(
             index = 1, id = "lod_c_node", parentIndex = -1, tags = listOf("lod_c"), type = "model",
@@ -250,10 +219,18 @@ class GovernorPreloadStep6UnitTest {
             rotationFollow = "full", materialId = null, baseVisible = true, baseOpacity = 1f, renderOrder = 1
         )
 
-        val tierOverrides = mapOf(
-            "A" to TierOverride("A", showNodes = setOf(0), hideNodes = setOf(1), disabledBehaviors = emptySet(), textureMaxSize = 1024),
-            "B" to TierOverride("B", showNodes = setOf(0), hideNodes = setOf(1), disabledBehaviors = setOf("heavy_spring"), textureMaxSize = 512),
-            "C" to TierOverride("C", showNodes = setOf(1), hideNodes = setOf(0), disabledBehaviors = setOf("heavy_spring", "OptionalMap"), textureMaxSize = 256)
+        // 1. A01: CompiledEffect carries no legacy tier/minTier fields and no TierPolicy exists.
+        val effectFields = CompiledEffect::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf("minTier", "tierOverrides", "activeTier")) {
+            assertFalse("CompiledEffect must not retain legacy field '$legacy'", legacy in effectFields)
+        }
+        assertTrue(
+            "TierPolicy must be removed from the production classpath",
+            runCatching { Class.forName("com.example.engine.governor.TierPolicy") }.isFailure
+        )
+        assertTrue(
+            "TierOverride must be removed from the production classpath",
+            runCatching { Class.forName("com.example.engine.scene.TierOverride") }.isFailure
         )
 
         val mapBehavior = BehaviorRunner.CompiledMap(
@@ -264,51 +241,33 @@ class GovernorPreloadStep6UnitTest {
         val runner = BehaviorRunner(emptyList(), listOf(mapBehavior), emptyList(), emptyList(), 2)
         val slots = PropertySlots(2)
         val sigBus = SignalBus(2, emptyList(), mapOf("s" to 0)).apply { slotValues[0] = 1f }
-
-        // 1. Test minTier = "B": requesting Tier.C must clamp to Tier.B
-        val effectWithMinTier = CompiledEffect(
-            packageId = "min_tier_pkg", packageName = "MinTier", schemaVersion = "xfilter/3",
+        val effect = CompiledEffect(
+            packageId = "no_tier_pkg", packageName = "NoTier", schemaVersion = "xfilter/3",
             nodes = listOf(n0, n1), materials = emptyMap(), assets = emptyMap(), lighting = null,
             signalBus = sigBus, behaviorRunner = runner, anchorResolver = AnchorResolver(emptyMap()),
-            propertySlots = slots, minTier = "B", tierOverrides = tierOverrides
+            propertySlots = slots
         )
-        val resolvedClamped = TierPolicy.resolveEffectiveTier(effectWithMinTier, PerformanceGovernor.Tier.C, 1024)
-        assertEquals("minTier=B must prevent demoting to C", "B", resolvedClamped.tierId)
-        assertEquals(512, resolvedClamped.textureMaxSize)
 
-        // 2. Test Tier C behavior disabling and node hiding in BehaviorRunner and SceneEvaluator
-        val effectFullTiers = effectWithMinTier.copy(minTier = null, activeTier = "C")
-        val tierCConfig = TierPolicy.resolveEffectiveTier(effectFullTiers, PerformanceGovernor.Tier.C, 256)
-        assertEquals("C", tierCConfig.tierId)
-        assertEquals(256, tierCConfig.textureMaxSize)
-        assertTrue(tierCConfig.hideNodes.contains(0))
-        assertTrue(tierCConfig.disabledBehaviors.contains("OptionalMap"))
-
+        // 2. Low-level explicit disabledBehaviors/hiddenNodes options still behave correctly.
         val faceState = FaceState(isVisible = true, fadeWeight = 1.0f, faceWidth = 0.2f)
         runner.step(
             dt = 0.016f,
             signalBus = sigBus,
             faceState = faceState,
             slots = slots,
-            disabledBehaviors = tierCConfig.disabledBehaviors,
-            hiddenNodes = tierCConfig.hideNodes
+            disabledBehaviors = setOf("OptionalMap"),
+            hiddenNodes = setOf(0)
         )
-
-        // OptionalMap is disabled in Tier C -> node 1 scale[0] stays at rest 1.0 instead of 2.0
+        // OptionalMap disabled -> node 1 scale[0] stays at rest 1.0 instead of 2.0
         assertEquals(1.0f, slots.scale[1 * 3], 0.001f)
-        // Node 0 is hidden in Tier C -> visible slot is 0
+        // Node 0 hidden -> visible slot is 0
         assertEquals(0.0f, slots.visible[0], 0.001f)
 
+        // 3. SceneEvaluator honors authored per-node visibility.
         val evaluator = SceneEvaluator(maxNodes = 4)
-        evaluator.evaluate(effectFullTiers, faceState, slots)
-        assertFalse("Node 0 must be hidden in Tier C", evaluator.isNodeVisible[0])
-        assertTrue("Node 1 must be visible in Tier C", evaluator.isNodeVisible[1])
-
-        // 3. Single-tier package support
-        val singleTierEffect = effectFullTiers.copy(tierOverrides = emptyMap())
-        val singleResolved = TierPolicy.resolveEffectiveTier(singleTierEffect, PerformanceGovernor.Tier.B, 512)
-        assertEquals("B", singleResolved.tierId)
-        assertEquals(512, singleResolved.textureMaxSize)
+        evaluator.evaluate(effect, faceState, slots)
+        assertFalse("Authored hidden node 0 must be invisible", evaluator.isNodeVisible[0])
+        assertTrue("Authored visible node 1 must be visible", evaluator.isNodeVisible[1])
     }
 
     @Test
@@ -399,8 +358,8 @@ class GovernorPreloadStep6UnitTest {
             File("src/main/assets/filters/sunflower_forehead")
         ).firstOrNull { it.exists() }
         val secondFilterDir = listOf(
-            File("app/src/main/assets/filters/round_glasses"),
-            File("src/main/assets/filters/round_glasses")
+            File("app/src/main/assets/filters/ref_sticker_2d"),
+            File("src/main/assets/filters/ref_sticker_2d")
         ).firstOrNull { it.exists() }
 
         assertNotNull("Reference filter directory must exist", firstFilterDir)
@@ -409,6 +368,7 @@ class GovernorPreloadStep6UnitTest {
         // 1. Preload first package: Validate -> Compile -> Decode
         val preloadRes1 = preloader.preloadSync("pkg_one", firstFilterDir!!, cache, tierMaxTextureSize = 512)
         assertTrue(preloadRes1 is PackagePreloader.PreloadResult.Success)
+        val compiled1 = (preloadRes1 as PackagePreloader.PreloadResult.Success).effect
         val stages1 = preloader.getCompletedStages("pkg_one")
         assertTrue(stages1.contains(PackagePreloader.Stage.VALIDATED))
         assertTrue(stages1.contains(PackagePreloader.Stage.COMPILED))
@@ -422,7 +382,11 @@ class GovernorPreloadStep6UnitTest {
         assertTrue(finalStages1.contains(PackagePreloader.Stage.GPU_RESOURCES_BUILT))
         assertTrue(finalStages1.contains(PackagePreloader.Stage.SHADERS_WARMED))
 
-        // 2. Verify filter switching never restarts camera or tracker; only tracker output flags change
+        val preloadRes2 = preloader.preloadSync("pkg_two", secondFilterDir!!, cache, tierMaxTextureSize = 512)
+        assertTrue(preloadRes2 is PackagePreloader.PreloadResult.Success)
+        val compiled2 = (preloadRes2 as PackagePreloader.PreloadResult.Success).effect
+
+        // 2. Verify applying effect requirements never restarts camera or tracker; only tracker output flags change
         val configUpdates = AtomicInteger(0)
         var lastConfig = ProviderConfig()
         val mockProvider = object : FaceGeometryProvider {
@@ -443,35 +407,32 @@ class GovernorPreloadStep6UnitTest {
         assertEquals(1, session.cameraStartCount)
         assertEquals(1, session.trackerStartCount)
 
-        val switch1 = preloader.switchFilter("pkg_one", firstFilterDir, currentActive = null, textureCache = cache)
-        assertTrue(switch1 is PackagePreloader.SwitchResult.Activated)
-        val act1 = switch1 as PackagePreloader.SwitchResult.Activated
-        session.applyEffectRequirements(act1.activeEffect)
-
-        val switch2 = preloader.switchFilter("pkg_two", secondFilterDir, currentActive = act1.activeEffect, textureCache = cache)
-        assertTrue(switch2 is PackagePreloader.SwitchResult.Activated)
-        val act2 = switch2 as PackagePreloader.SwitchResult.Activated
-        session.applyEffectRequirements(act2.activeEffect)
+        session.applyEffectRequirements(compiled1)
+        session.applyEffectRequirements(compiled2)
 
         // Camera and tracker start counts must still be 1 (zero restarts!)
         assertEquals("Camera must NOT restart on filter switch", 1, session.cameraStartCount)
         assertEquals("Tracker must NOT restart on filter switch", 1, session.trackerStartCount)
-        assertFalse(act2.cameraRestarted)
-        assertFalse(act2.trackerRestarted)
         assertTrue("Provider output config must be updated dynamically", configUpdates.get() >= 2)
 
-        // 3. Failure rollback: switching to an invalid/missing package must preserve the previous active filter
-        // and expose an explicit failure reason
+        // 3. Failure path: preloading an invalid/missing package fails with an explicit reason and
+        // leaves the previously preloaded effect intact.
         val missingDir = File("non_existent_filter_dir_xyz")
-        val failedSwitch = preloader.switchFilter("bad_pkg", missingDir, currentActive = act2.activeEffect, textureCache = cache)
-        assertTrue("Failed switch must return RolledBack", failedSwitch is PackagePreloader.SwitchResult.RolledBack)
-        val rolledBack = failedSwitch as PackagePreloader.SwitchResult.RolledBack
-        assertSame("Previous active filter must be preserved on switch failure", act2.activeEffect, rolledBack.preservedEffect)
-        assertTrue("Explicit failure reason must be exposed", rolledBack.failureReason.isNotBlank())
+        val failedPreload = preloader.preloadSync("bad_pkg", missingDir, cache)
+        assertTrue("Missing package must fail preload", failedPreload is PackagePreloader.PreloadResult.Failure)
+        assertTrue(
+            "Explicit failure reason must be exposed",
+            (failedPreload as PackagePreloader.PreloadResult.Failure).reason.isNotBlank()
+        )
+        assertSame(
+            "Previous preloaded effect must be preserved on failure",
+            compiled2,
+            preloader.getPreloaded("pkg_two")
+        )
     }
 
     @Test
-    fun testCarouselPrefetchHonoursTierTextureCap() {
+    fun testPrefetchHonoursPlanTextureCap() {
         val preloader = PackagePreloader()
         val owner = GlResourceOwner().apply { bindGlThread(Thread.currentThread().id) }
         val cache = TextureCache(resourceOwner = owner, maxEntries = 16)
@@ -482,34 +443,22 @@ class GovernorPreloadStep6UnitTest {
         ).firstOrNull { it.exists() }
         assertNotNull("Reference sticker directory must exist", stickerDir)
 
-        val carousel = listOf("cap_center" to stickerDir!!, "cap_neighbor" to stickerDir)
-        preloader.preloadCarouselNeighbors(
-            carousel,
-            selectedIndex = 0,
-            radius = 1,
-            textureCache = cache,
-            tierMaxTextureSize = 256
-        )
-
-        val deadline = System.currentTimeMillis() + 15_000L
-        while (preloader.getPreloaded("cap_neighbor") == null && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20)
-        }
-        val neighbor = preloader.getPreloaded("cap_neighbor")
-        assertNotNull("Neighbor package must finish preloading", neighbor)
+        val res = preloader.preloadSync("cap_neighbor", stickerDir!!, cache, tierMaxTextureSize = 256)
+        assertTrue(res is PackagePreloader.PreloadResult.Success)
+        val neighbor = (res as PackagePreloader.PreloadResult.Success).effect
 
         var guard = 0
         while ((preloader.getPendingGpuUploadCount() > 0 || cache.pendingUploadCount() > 0) && guard++ < 10_000) {
             preloader.stepGlUploads(renderGraph = null, textureCache = cache, maxUploadsPerFrame = 1)
         }
 
-        val image = neighbor!!.assets.values.first { it.type == "image" }
+        val image = neighbor.assets.values.first { it.type == "image" }
         assertNotNull(
-            "Prefetched texture must be cached at the tier cap",
+            "Prefetched texture must be cached at the plan texture cap",
             cache.getEntry(image.localPath, 256)
         )
         assertNull(
-            "Prefetch must not upload at the 1024 default when the tier cap is 256",
+            "Prefetch must not upload at the 1024 default when the cap is 256",
             cache.getEntry(image.localPath, 1024)
         )
     }
@@ -535,54 +484,29 @@ class GovernorPreloadStep6UnitTest {
     }
 
     @Test
-    fun testSingleSourceOfTruthForActiveTierAcrossPreviewAndPhoto() {
-        val node = CompiledNode(
-            index = 0, id = "n0", parentIndex = -1, tags = emptyList(), type = "model",
-            anchor = "head_center", basePosition = floatArrayOf(0f, 0f, 0f),
-            baseRotation = floatArrayOf(0f, 0f, 0f, 1f), baseScale = floatArrayOf(1f, 1f, 1f),
-            rotationFollow = "full", materialId = null, baseVisible = true, baseOpacity = 1f, renderOrder = 0
-        )
-        val tierOverrides = mapOf(
-            "A" to TierOverride("A", showNodes = emptySet(), hideNodes = emptySet(), disabledBehaviors = emptySet(), textureMaxSize = 1024),
-            "B" to TierOverride("B", showNodes = emptySet(), hideNodes = emptySet(), disabledBehaviors = emptySet(), textureMaxSize = 512),
-            "C" to TierOverride("C", showNodes = emptySet(), hideNodes = emptySet(), disabledBehaviors = emptySet(), textureMaxSize = 256)
-        )
-        val effect = CompiledEffect(
-            packageId = "d4_pkg", packageName = "D4", schemaVersion = "xfilter/3",
-            nodes = listOf(node), materials = emptyMap(), assets = emptyMap(), lighting = null,
-            signalBus = SignalBus(1, emptyList(), emptyMap()),
-            behaviorRunner = BehaviorRunner(emptyList(), emptyList(), emptyList(), emptyList(), 1),
-            anchorResolver = AnchorResolver(emptyMap()),
-            propertySlots = PropertySlots(1),
-            tierOverrides = tierOverrides
-        )
+    fun testSingleSourceOfTruthForRuntimeVisualConfigAcrossPreviewAndPhoto() {
+        val effect = buildSimpleEffect("d4_pkg")
+        val plan = fakePlan("d4_pkg", maxTextureDim = 512)
+        val config = com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan)
 
-        // Low-end session: Tier B with a 512 texture cap.
-        val governor = PerformanceGovernor(context = null, isLowEndDevice = true)
-        assertEquals(PerformanceGovernor.Tier.B, governor.currentTier)
-        assertEquals(512, governor.maxTextureSize)
+        // Preview and photo consume the same immutable plan-derived configuration.
+        assertEquals(plan.planId, config.planId)
+        assertEquals("universal", config.variantId)
+        assertEquals(512, config.textureMaxSize)
+        assertEquals(config, com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan))
 
-        val previewPlan = governor.applyQualityPlan(effect)
-        assertEquals("Preview plan must be Tier B", "B", previewPlan.tierId)
-        assertEquals("Preview plan must use the governor cap", 512, previewPlan.textureMaxSize)
-        assertEquals("B", effect.activeTier)
-
-        // Photo path must read the same session plan, not the old hardcoded 1024.
+        // Photo path accepts the same snapshot without mutating the compiled effect.
         StillPipeline(faceProvider = null).evaluateCompiledEffectForPhoto(
             effect = effect,
             freshFaceState = FaceState(isVisible = true, fadeWeight = 1.0f, faceWidth = 0.2f),
-            governor = governor
+            governor = PerformanceGovernor(context = null, isLowEndDevice = true),
+            visualConfig = config
         )
-        assertEquals("Photo must resolve the same tier as preview", previewPlan.tierId, effect.activeTier)
-        assertEquals(
-            PerformanceGovernor.Tier.B,
-            TierPolicy.tierFromActiveTier(effect.activeTier)
-        )
-        assertEquals(
-            "Photo must use the governor cap, not the 1024 default",
-            512,
-            governor.qualityPlanFor(effect).textureMaxSize
-        )
+        val effectFields = CompiledEffect::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("activeTier" in effectFields)
+        assertFalse("tierOverrides" in effectFields)
+        assertFalse("minTier" in effectFields)
+        assertEquals(512, config.textureMaxSize)
     }
 
     @Test
@@ -615,34 +539,30 @@ class GovernorPreloadStep6UnitTest {
             packageId = "d5_pkg", packageName = "D5", schemaVersion = "xfilter/3",
             nodes = emptyList(), materials = emptyMap(), assets = emptyMap(), lighting = null,
             signalBus = bus, behaviorRunner = runner, anchorResolver = AnchorResolver(emptyMap()),
-            propertySlots = slots, activeTier = "A"
+            propertySlots = slots
         )
 
-        // Drive the spring away from rest again, then cross a tier boundary.
+        // Drive the spring away from rest again, then request a rebase (the replacement for a
+        // legacy tier transition).
         runner.step(0.016f, bus, face.copy(rollDeg = 60f), slots, nowMs = 64L)
-        assertTrue("Spring must be moving before the tier change", spring.pos != 0f || spring.vel != 0f)
+        assertTrue("Spring must be moving before the rebase", spring.pos != 0f || spring.vel != 0f)
 
-        TierPolicy.applyEffectiveTier(effect, PerformanceGovernor.Tier.B, 512)
-        assertEquals("B", effect.activeTier)
+        runner.requestSpringRebase()
+        assertEquals("D5: rebase leaves the compiled effect untouched", "d5_pkg", effect.packageId)
 
         // The next step consumes the rebase, so the boundary leaves no stale delta behind.
         runner.step(0.016f, bus, face.copy(rollDeg = 60f), slots, nowMs = 80L)
-        assertEquals("Tier change must re-anchor springs at rest", 0f, spring.pos, 1e-4f)
-        assertEquals("Tier change must clear spring velocity", 0f, spring.vel, 1e-4f)
+        assertEquals("Rebase must re-anchor springs at rest", 0f, spring.pos, 1e-4f)
+        assertEquals("Rebase must clear spring velocity", 0f, spring.vel, 1e-4f)
     }
 
-    /** Minimal effect with explicit A/B/C overrides for quality-plan tests. */
-    private fun buildPlanEffect(packageId: String): CompiledEffect {
+    /** Minimal effect without any legacy tier state. */
+    private fun buildSimpleEffect(packageId: String): CompiledEffect {
         val node = CompiledNode(
             index = 0, id = "n0", parentIndex = -1, tags = emptyList(), type = "model",
             anchor = "head_center", basePosition = floatArrayOf(0f, 0f, 0f),
             baseRotation = floatArrayOf(0f, 0f, 0f, 1f), baseScale = floatArrayOf(1f, 1f, 1f),
             rotationFollow = "full", materialId = null, baseVisible = true, baseOpacity = 1f, renderOrder = 0
-        )
-        val overrides = mapOf(
-            "A" to TierOverride("A", showNodes = emptySet(), hideNodes = emptySet(), disabledBehaviors = emptySet(), textureMaxSize = 1024),
-            "B" to TierOverride("B", showNodes = emptySet(), hideNodes = emptySet(), disabledBehaviors = emptySet(), textureMaxSize = 512),
-            "C" to TierOverride("C", showNodes = emptySet(), hideNodes = emptySet(), disabledBehaviors = emptySet(), textureMaxSize = 256)
         )
         return CompiledEffect(
             packageId = packageId, packageName = packageId, schemaVersion = "xfilter/3",
@@ -650,100 +570,105 @@ class GovernorPreloadStep6UnitTest {
             signalBus = SignalBus(1, emptyList(), emptyMap()),
             behaviorRunner = BehaviorRunner(emptyList(), emptyList(), emptyList(), emptyList(), 1),
             anchorResolver = AnchorResolver(emptyMap()),
-            propertySlots = PropertySlots(1),
-            tierOverrides = overrides
+            propertySlots = PropertySlots(1)
         )
     }
 
-    @Test
-    fun testQualityPlanConsistentAcrossRenderPaths() {
-        val effect = buildPlanEffect("consistency_pkg")
-        val governor = PerformanceGovernor(context = null, isLowEndDevice = false)
-
-        // Preview publishes the plan at the frame boundary.
-        val previewPlan = governor.publishQualityPlan(effect)
-        assertEquals("A", previewPlan.tierId)
-        assertEquals(1024, previewPlan.textureMaxSize)
-
-        // Photo/offscreen consume the same snapshot without advancing the epoch.
-        val photoPlan = governor.currentQualityPlan(effect)
-        assertSame("Photo must consume the preview snapshot", previewPlan, photoPlan)
-        assertEquals(previewPlan.epochId, photoPlan.epochId)
-
-        // Re-publishing with unchanged inputs must reuse the epoch.
-        assertSame(
-            "Unchanged inputs must not advance the epoch",
-            previewPlan,
-            governor.publishQualityPlan(effect)
+    private fun fakePlan(packageId: String, maxTextureDim: Int = 1024): ExecutionPlan = ExecutionPlan(
+        identity = PlanIdentity(
+            planId = ("plan_" + packageId).padEnd(64, '0').take(64),
+            contractHash = ("contract_" + packageId).padEnd(64, 'c').take(64)
+        ),
+        activationGeneration = 3L,
+        packageId = packageId,
+        packageVersion = "1.0.0",
+        variantId = "universal",
+        variantStatus = VariantStatus.EXPERIMENTAL,
+        productionCompatible = false,
+        selectedAssets = emptyList(),
+        requiredEffects = emptyList(),
+        preserve = PreservedSemantics(true, true, true, true, true, true),
+        execution = emptyMap(),
+        budgets = CompiledBudgets(maxPackageBytes = 1024, maxTextureDim = maxTextureDim),
+        compatibilityKeys = CapabilityCompatibilityKeys(
+            engineVersion = "test-engine",
+            packageSchemaVersion = "xfilter/4",
+            modelVersion = "test-model",
+            topologyId = "test-topology",
+            osSdkInt = 34,
+            glRenderer = "Test GPU",
+            glVendor = "Test Vendor",
+            deviceModel = "test-device",
+            socModel = "test-soc",
+            appVersionCode = 1
         )
+    )
+
+    @Test
+    fun testRuntimeVisualConfigConsistentAcrossRenderPaths() {
+        val effect = buildSimpleEffect("consistency_pkg")
+        val plan = fakePlan("consistency_pkg", maxTextureDim = 1024)
+        val config = com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan)
+        assertEquals(plan.planId, config.planId)
+        assertEquals("universal", config.variantId)
+        assertEquals(1024, config.textureMaxSize)
+
+        // Re-deriving from unchanged inputs yields an equal immutable configuration.
+        assertEquals(config, com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan))
 
         StillPipeline(faceProvider = null).evaluateCompiledEffectForPhoto(
             effect = effect,
             freshFaceState = FaceState(isVisible = true, fadeWeight = 1.0f, faceWidth = 0.2f),
-            governor = governor,
-            tierConfig = photoPlan.config
+            governor = PerformanceGovernor(context = null, isLowEndDevice = false),
+            visualConfig = config
         )
-        assertEquals("Offscreen/photo must apply the snapshot tier", previewPlan.tierId, effect.activeTier)
+        assertEquals(1024, config.textureMaxSize)
+        assertEquals(plan.planId, config.planId)
     }
 
     @Test
-    fun testQualityPlanIsImmutableAcrossTierTransition() {
-        val effect = buildPlanEffect("immutable_pkg")
-        val governor = PerformanceGovernor(
-            context = null,
-            isLowEndDevice = false,
-            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+    fun testRuntimeVisualConfigIsImmutableAcrossCertifiedControlTransitions() {
+        val certification = CertificationMetadata(
+            evidenceId = "ev-1",
+            evidenceHash = "a".repeat(64),
+            engineVersion = "test-engine",
+            approvedBy = "test",
+            approvedAt = "2026-01-01T00:00:00Z",
+            referenceFixtures = listOf("ref")
         )
-        var t = 10_000L
-        governor.reset(nowMs = t)
+        val control = RuntimeControlDeclaration(
+            id = "skin_half",
+            kind = RuntimeControlKind.POST_SCALE,
+            nodeIds = listOf("skin_pass"),
+            scale = 0.5f,
+            certification = certification,
+            evidenceApproved = true,
+            productionCompatible = true
+        )
+        val plan = fakePlan("immutable_pkg", maxTextureDim = 512).copy(runtimeControls = listOf(control))
 
-        val planA = governor.publishQualityPlan(effect)
-        val configA = planA.config
-        val epochA = planA.epochId
-        assertEquals("A", planA.tierId)
-        assertEquals(1024, planA.textureMaxSize)
+        val baseConfig = com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan)
+        assertTrue("Authored base config carries no scale overrides", baseConfig.passScaleOverrides.isEmpty())
 
-        fun sustainOverloadAndTriggerStep() {
-            t += PerformanceGovernor.DWELL_WINDOW_MS + 100L
-            for (i in 0 until 20) {
-                governor.recordFrameDuration(durationMs = 45.0f, nowMs = t)
-            }
-            t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
-            // WS-2: demonstrated CPU contention for the tracker-first ladder order.
-            governor.reportFrameAttribution(
-                displayCapped = false,
-                cadenceMs = Float.NaN,
-                atMs = t,
-                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
-            )
-            governor.recordFrameDuration(durationMs = 45.0f, nowMs = t)
-        }
-
-        // Walk the priority ladder to the first package-tier demotion (A -> B).
-        // 3 cadence + 2 analysis + 2 AA (R6) + 1 OIT (S3-1) + 1 tier = 9 triggers to reach tier B.
-        repeat(9) { sustainOverloadAndTriggerStep() }
-        assertEquals(PerformanceGovernor.Tier.B, governor.currentTier)
-
-        val planB = governor.publishQualityPlan(effect)
-        assertEquals("B", planB.tierId)
-        assertEquals(512, planB.textureMaxSize)
-        assertTrue("Tier transition must advance the epoch", planB.epochId > epochA)
-
-        // The earlier snapshot is immutable: a new epoch replaces it, it is never mutated.
-        assertEquals("A", planA.tierId)
-        assertEquals(1024, planA.textureMaxSize)
-        assertSame("Plan config must not be mutated in place", configA, planA.config)
-        assertEquals(epochA, planA.epochId)
-        assertSame(planB, governor.publishedQualityPlan)
+        val activeState = com.example.engine.runtime.RuntimeControlState(
+            planId = plan.planId,
+            activationGeneration = plan.activationGeneration,
+            activeControlIds = setOf("skin_half"),
+            activeScales = mapOf("skin_pass" to 0.5f),
+            reason = "test"
+        )
+        val controlledConfig = com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan, activeState)
+        assertEquals(0.5f, controlledConfig.resolvePostScale("skin_pass"), 1e-5f)
+        assertEquals(512, controlledConfig.textureMaxSize)
+        assertTrue("Earlier snapshot is never mutated in place", baseConfig.passScaleOverrides.isEmpty())
+        assertEquals(1.0f, baseConfig.resolvePostScale("skin_pass"), 1e-5f)
+        assertNotEquals(baseConfig, controlledConfig)
     }
 
     @Test
-    fun testQualityPlanConcurrentReadsSeeConsistentSnapshots() {
-        val effectA = buildPlanEffect("concurrent_a")
-        val effectB = buildPlanEffect("concurrent_b")
-        val governor = PerformanceGovernor(context = null, isLowEndDevice = false)
-
-        val seed = governor.publishQualityPlan(effectA)
+    fun testRuntimeVisualConfigConcurrentReadsSeeConsistentSnapshots() {
+        val plan = fakePlan("concurrent_pkg", maxTextureDim = 512)
+        val expected = com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan)
         val inconsistencies = AtomicInteger(0)
         val reads = AtomicInteger(0)
         val startGate = CountDownLatch(1)
@@ -752,11 +677,10 @@ class GovernorPreloadStep6UnitTest {
             Thread {
                 startGate.await()
                 repeat(2_000) {
-                    val plan = governor.publishedQualityPlan
-                    if (plan == null ||
-                        plan.tierId != plan.config.tierId ||
-                        plan.textureMaxSize != plan.config.textureMaxSize ||
-                        plan.epochId < seed.epochId
+                    val config = com.example.engine.runtime.RuntimeVisualConfig.fromExecutionPlan(plan)
+                    if (config != expected ||
+                        config.planId != plan.planId ||
+                        config.textureMaxSize != 512
                     ) {
                         inconsistencies.incrementAndGet()
                     } else {
@@ -765,35 +689,19 @@ class GovernorPreloadStep6UnitTest {
                 }
             }
         }
-        val writer = Thread {
-            startGate.await()
-            repeat(2_000) {
-                if (it % 2 == 0) governor.publishQualityPlan(effectA) else governor.publishQualityPlan(effectB)
-            }
-        }
-
         readers.forEach { it.start() }
-        writer.start()
         startGate.countDown()
-        writer.join()
         readers.forEach { it.join() }
 
-        assertEquals("Readers must never observe a torn or inconsistent plan", 0, inconsistencies.get())
+        assertEquals("Readers must never observe a torn or inconsistent config", 0, inconsistencies.get())
         assertTrue("Readers must have completed reads", reads.get() > 0)
-        assertTrue(
-            "Writer must advance the epoch",
-            governor.publishedQualityPlan!!.epochId > seed.epochId
-        )
     }
 
     @Test
-    fun testCapabilityPlaneIsStaticAndSeparateFromRuntime() {
+    fun testCapabilityPlaneIsStaticAndSeparateFromRuntimeLoad() {
         val low = PerformanceGovernor(context = null, isLowEndDevice = true)
         assertTrue(low.capability.isLowEndDevice)
-        assertEquals(PerformanceGovernor.Tier.B, low.capability.startingTier)
-        assertEquals(512, low.capability.startingTextureMaxSize)
-        assertEquals(PerformanceGovernor.Tier.A, low.capability.ceilingTier)
-        assertEquals(1024, low.capability.ceilingTextureMaxSize)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, low.capability.startingAnalysisSizePx)
 
         val high = PerformanceGovernor(
             context = null,
@@ -801,8 +709,7 @@ class GovernorPreloadStep6UnitTest {
             minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
         )
         assertFalse(high.capability.isLowEndDevice)
-        assertEquals(PerformanceGovernor.Tier.A, high.capability.startingTier)
-        assertEquals(1024, high.capability.startingTextureMaxSize)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, high.capability.startingAnalysisSizePx)
 
         var t = 10_000L
         high.reset(nowMs = t)
@@ -813,7 +720,7 @@ class GovernorPreloadStep6UnitTest {
                 high.recordFrameDuration(durationMs = 45.0f, nowMs = t)
             }
             t += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
-            // WS-2: demonstrated CPU contention for the tracker-first ladder order.
+            // WS-2: demonstrated CPU contention for tracker steps.
             high.reportFrameAttribution(
                 displayCapped = false,
                 cadenceMs = Float.NaN,
@@ -823,68 +730,40 @@ class GovernorPreloadStep6UnitTest {
             high.recordFrameDuration(durationMs = 45.0f, nowMs = t)
         }
 
-        // 3 cadence + 2 analysis + 2 AA (R6) + 1 OIT (S3-1) + 1 tier = 9 triggers to reach tier B.
         repeat(9) { sustainOverloadAndTriggerStep() }
-        assertEquals("Runtime tier must move with load", PerformanceGovernor.Tier.B, high.currentTier)
+        assertEquals(
+            "Tracker sizing must move with load",
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            high.targetAnalysisSizePx
+        )
         assertEquals(
             "Capability must not move with runtime load",
-            PerformanceGovernor.Tier.A,
-            high.capability.startingTier
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            high.capability.startingAnalysisSizePx
         )
-        assertEquals(1024, high.capability.startingTextureMaxSize)
-        assertNull("No Lens floor is authored in this test", high.contentFloorTier)
+        assertLegacyTierPlaneRetired()
     }
 
     @Test
-    fun testComposeEffectiveTierAppliesContentFloor() {
-        val governor = PerformanceGovernor(context = null, isLowEndDevice = true)
-        assertEquals(PerformanceGovernor.Tier.B, governor.currentTier)
-
-        // Runtime plane alone.
-        assertEquals(PerformanceGovernor.Tier.B, governor.composeEffectiveTier())
-        assertEquals(
-            PerformanceGovernor.Tier.C,
-            governor.composeEffectiveTier(PerformanceGovernor.Tier.C)
-        )
-
-        // Content floor raises a degraded runtime tier but never lowers a better one.
-        governor.packageMinTier = "B"
-        assertEquals(PerformanceGovernor.Tier.B, governor.contentFloorTier)
-        assertEquals(
-            PerformanceGovernor.Tier.B,
-            governor.composeEffectiveTier(PerformanceGovernor.Tier.C)
-        )
-        assertEquals(
-            PerformanceGovernor.Tier.A,
-            governor.composeEffectiveTier(PerformanceGovernor.Tier.A)
-        )
-
-        // An invalid floor is ignored rather than inventing a constraint.
-        governor.packageMinTier = "not-a-tier"
-        assertNull(governor.contentFloorTier)
-        assertEquals(
-            PerformanceGovernor.Tier.C,
-            governor.composeEffectiveTier(PerformanceGovernor.Tier.C)
-        )
+    fun testLegacyContentFloorAndTierCompositionAreRetired() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf("packageMinTier", "currentTier", "tierTransitionCount")) {
+            assertFalse("PerformanceGovernor must not retain legacy field '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        for (legacy in listOf("composeEffectiveTier", "contentFloorTier", "publishQualityPlan")) {
+            assertFalse("PerformanceGovernor must not retain legacy API '$legacy'", legacy in methodNames)
+        }
     }
 
     @Test
-    fun testPlannerComposesContentFloorOverRuntimeTier() {
-        val effect = buildPlanEffect("floor_pkg")
+    fun testLegacyContentFloorPlannerStateIsRetired() {
+        assertLegacyTierPlaneRetired()
         val governor = PerformanceGovernor(context = null, isLowEndDevice = true)
-        assertEquals(PerformanceGovernor.Tier.B, governor.currentTier)
-
-        val runtimePlan = governor.publishQualityPlan(effect)
-        assertEquals("B", runtimePlan.tierId)
-
-        // A Lens-authored floor of A raises the composed plan above the runtime tier.
-        governor.packageMinTier = "A"
-        val flooredPlan = governor.publishQualityPlan(effect)
-        assertEquals("A", flooredPlan.tierId)
-        assertTrue("A content-floor change must advance the epoch", flooredPlan.epochId > runtimePlan.epochId)
-
-        // The capability plane is unaffected by the content floor.
-        assertEquals(PerformanceGovernor.Tier.B, governor.capability.startingTier)
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("publishQualityPlan" in methodNames)
+        assertFalse("composeEffectiveTier" in methodNames)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, governor.capability.startingAnalysisSizePx)
     }
 
     @Test
@@ -930,5 +809,28 @@ class GovernorPreloadStep6UnitTest {
             "Warm-up must expire at the safety cap without a probe",
             governor.isInWarmup(t + PerformanceGovernor.WARMUP_DEFAULT_DURATION_MS + 1L)
         )
+    }
+
+    private fun assertLegacyTierPlaneRetired() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf(
+            "currentTier", "packageMinTier", "tierTransitionCount", "maxTextureSize",
+            "occluderLatSegments", "occluderLonSegments",
+            "governorDisableTaa", "governorDisableMsaa", "governorDisableOit",
+            "allowPreviewQualityReduction", "isPreviewQualityReduced"
+        )) {
+            assertFalse("PerformanceGovernor must not retain legacy state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        for (legacy in listOf(
+            "publishQualityPlan", "currentQualityPlan", "qualityPlanFor", "applyQualityPlan",
+            "composeEffectiveTier", "maxAttainableTier", "setDebugPreviewQualityReduced"
+        )) {
+            assertFalse("PerformanceGovernor must not retain legacy API '$legacy'", legacy in methodNames)
+        }
+        val capabilityFields = PerformanceGovernor.DeviceCapability::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf("startingTier", "ceilingTier", "startingTextureMaxSize", "ceilingTextureMaxSize")) {
+            assertFalse("DeviceCapability must not retain legacy field '$legacy'", legacy in capabilityFields)
+        }
     }
 }

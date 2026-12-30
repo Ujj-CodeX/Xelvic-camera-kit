@@ -368,7 +368,6 @@ class LatencyProbeUnitTest {
             30,
             gov.targetTrackerCadenceHz
         )
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
         assertEquals("drawCpuDurationMs must be kept as debug stat", 2.4f, gov.lastDrawCpuDurationMs, 0.01f)
 
         // 2. In continuous render mode (RENDERMODE_CONTINUOUSLY), sustained >33ms frame-to-frame intervals

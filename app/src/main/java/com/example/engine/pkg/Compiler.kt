@@ -1364,87 +1364,8 @@ object Compiler {
             lighting = compileLightingBlock(lightObj)
         }
 
-        // 11. Tier Overrides (supports both JSONArray [{"id":"A",...}] and JSONObject {"A":{...},"B":{...}})
-        val tierOverrides = HashMap<String, TierOverride>()
-        fun parseTierEntry(tierId: String, t: JSONObject) {
-            val showArr = t.optJSONArray("show") ?: t.optJSONArray("visibleNodes") ?: JSONArray()
-            val hideArr = t.optJSONArray("hide") ?: t.optJSONArray("hideNodes") ?: JSONArray()
-            val disArr = t.optJSONArray("disable") ?: t.optJSONArray("disableBehaviors") ?: JSONArray()
-            val disPassArr = t.optJSONArray("disablePasses") ?: t.optJSONArray("disabledPasses") ?: JSONArray()
-            val scaleObj = t.optJSONObject("passScaleOverrides") ?: t.optJSONObject("scaleOverrides")
-            val paramObj = t.optJSONObject("paramOverrides")
-
-            val showNodes = HashSet<Int>()
-            for (s in 0 until showArr.length()) {
-                showNodes.addAll(resolveSelector(showArr.getString(s), nodeNameToIndex, tagToIndices))
-            }
-            val hideNodes = HashSet<Int>()
-            for (h in 0 until hideArr.length()) {
-                hideNodes.addAll(resolveSelector(hideArr.getString(h), nodeNameToIndex, tagToIndices))
-            }
-            val disBehaviors = HashSet<String>()
-            for (d in 0 until disArr.length()) {
-                disBehaviors.add(disArr.getString(d))
-            }
-            val disPasses = HashSet<String>()
-            for (p in 0 until disPassArr.length()) {
-                disPasses.add(disPassArr.getString(p))
-            }
-            val scaleOverrides = LinkedHashMap<String, Float>()
-            if (scaleObj != null) {
-                for (k in scaleObj.keys()) {
-                    scaleOverrides[k] = scaleObj.optDouble(k, 1.0).toFloat().coerceIn(0.125f, 1.0f)
-                }
-            }
-            val paramOverridesMap = LinkedHashMap<String, Float>()
-            if (paramObj != null) {
-                for (k in paramObj.keys()) {
-                    val v = paramObj.optDouble(k, 0.0).toFloat()
-                    paramOverridesMap[k] = v
-                    val cleanKey = k.removePrefix("$").removePrefix("param.")
-                    val boundTargets = manifestParamBindings[cleanKey]
-                    if (boundTargets != null) {
-                        for ((bNodeId, bParamKey) in boundTargets) {
-                            paramOverridesMap["pass:$bNodeId.$bParamKey"] = v
-                            paramOverridesMap["post:$bNodeId.$bParamKey"] = v
-                            paramOverridesMap["$bNodeId.$bParamKey"] = v
-                        }
-                    }
-                }
-            }
-
-            tierOverrides[tierId] = TierOverride(
-                tierId = tierId,
-                showNodes = showNodes,
-                hideNodes = hideNodes,
-                disabledBehaviors = disBehaviors,
-                textureMaxSize = t.optInt("textureMaxSize", 1024),
-                disabledPasses = disPasses,
-                passScaleOverrides = scaleOverrides,
-                paramOverrides = paramOverridesMap,
-                disableMsaa = t.optBoolean("disableMsaa", false),
-                disableTaa = t.optBoolean("disableTaa", false)
-            )
-        }
-
-        val tiersArr = adapted.optJSONArray("tiers")
-        if (tiersArr != null) {
-            for (i in 0 until tiersArr.length()) {
-                val t = tiersArr.getJSONObject(i)
-                val tierId = t.getString("id")
-                parseTierEntry(tierId, t)
-            }
-        } else {
-            val tiersObj = adapted.optJSONObject("tiers")
-            if (tiersObj != null) {
-                for (tierId in tiersObj.keys()) {
-                    val t = tiersObj.optJSONObject(tierId) ?: continue
-                    parseTierEntry(tierId, t)
-                }
-            }
-        }
-
-        // 12. Lifecycle & Photo Policies
+        // 11. Lifecycle & Photo Policies (XACA A01: legacy tiers/minTier are retired; visual
+        // contracts and certified variants govern execution instead).
         val rawLifecycle = adapted.optJSONObject("lifecycle")
         val faceLost = rawLifecycle?.optJSONObject("faceLost")
         val reacquire = rawLifecycle?.optJSONObject("reacquire")
@@ -1541,8 +1462,6 @@ object Compiler {
         }
         val requiresBlendshapes = requestedBlendshapes.isNotEmpty()
 
-        val minTier = adapted.optString("minTier", requires?.optString("minTier", null)).takeIf { !it.isNullOrBlank() }
-
         // Category 9 Phase 2 (P2.1): carry the author's budget declaration into the immutable effect.
         // Read from `adapted` because a legacy adapter has to have carried `budgets` across for it to
         // survive at all. The read is deliberately lenient — `PackageValidator` is the gate, and this
@@ -1576,8 +1495,6 @@ object Compiler {
             propertySlots = propertySlots,
             passGraph = passGraph,
             maskDefs = maskDefs,
-            minTier = minTier,
-            tierOverrides = tierOverrides,
             // Count requested from the tracker (`CameraSession` should request landmark output when
             // this is > 0). 478 = full tracker output including the 10 appended iris landmarks; the
             // canonical mesh consumes only the first 468 (`FaceLandmarkContract`) and validation

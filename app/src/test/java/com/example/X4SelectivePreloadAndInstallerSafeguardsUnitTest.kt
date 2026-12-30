@@ -275,7 +275,13 @@ class X4SelectivePreloadAndInstallerSafeguardsUnitTest {
         assertEquals("Plan preload stages only required plan assets", 3, planPreloader.getPendingGpuUploadCount())
         val preloaded = planPreloader.getPreloaded("plan_pkg")
         assertNotNull(preloaded)
-        assertEquals("Compiled effect still carries the full authored asset table", 5, preloaded!!.assets.size)
+        assertEquals(
+            "A03: bound preloaded effect restricts assets to the authoritative plan closure",
+            3,
+            preloaded!!.assets.size
+        )
+        assertEquals(altPlan.planId, preloaded.executionClosure?.planId)
+        assertEquals("alt", preloaded.executionClosure?.variantId)
         planPreloader.shutdown()
     }
 
@@ -431,8 +437,8 @@ class X4SelectivePreloadAndInstallerSafeguardsUnitTest {
                 put("status", "experimental")
                 put("assets", JSONArray().apply { universalAssets.forEach { put(it) } })
                 put("execution", JSONObject().apply {
-                    put("effect_a", "impl_universal_a")
-                    put("effect_b", "impl_universal_b")
+                    put("effect_a", "node.sprite@1")
+                    put("effect_b", "node.sprite@1")
                 })
             })
             put(JSONObject().apply {
@@ -440,8 +446,8 @@ class X4SelectivePreloadAndInstallerSafeguardsUnitTest {
                 put("status", "experimental")
                 put("assets", JSONArray().apply { altAssets.forEach { put(it) } })
                 put("execution", JSONObject().apply {
-                    put("effect_a", "impl_alt_a")
-                    put("effect_b", "impl_alt_b")
+                    put("effect_a", "node.sprite@1")
+                    put("effect_b", "node.sprite@1")
                 })
             })
         })

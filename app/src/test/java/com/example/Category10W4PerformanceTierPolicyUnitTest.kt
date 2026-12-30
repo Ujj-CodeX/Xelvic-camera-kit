@@ -1,10 +1,7 @@
 package com.example
 
-import android.opengl.Matrix
 import com.example.engine.governor.DeviceProfile
-import com.example.engine.governor.FacialTransferPolicy
 import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.FaceRegions
 import com.example.engine.pkg.PackageValidator
@@ -19,7 +16,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -29,10 +25,13 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Category 10 W4 (P-W4.4) — facial transfer performance tier policy: zero-allocation resolution
- * from the published effective tier config, opt-in Tier C `disablePasses` / `paramOverrides`
- * reduction with authored-texture fallback, capability-aware selection and `maxFrameMsP95`
- * arbitration participation. No new RT / pass stage / per-frame allocation is introduced.
+ * Category 10 W4 (P-W4.4) + XACA A01 — facial transfer performance policy.
+ *
+ * A01 migration: legacy Tier A/B/C `paramOverrides`/`disablePasses` transfer reduction and
+ * `TierPolicy`/`FacialTransferPolicy` are permanently retired. Authored transfer strength is the
+ * sole appearance source; device class and frame budgets never lower the authored transfer.
+ * Preserved: compile-time material strength keys, zero per-frame allocation, `maxFrameMsP95`
+ * budget application, and authored-texture fallback when authored strength is 0.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -97,7 +96,10 @@ class Category10W4PerformanceTierPolicyUnitTest {
     }
 
     /** Face-mesh transfer package (exercises the mask RT path in RenderGraph). */
-    private fun faceMeshEffect(tiers: JSONArray?): CompiledEffect {
+    private fun faceMeshEffect(
+        tiers: JSONArray? = null,
+        strength: Double = 0.8
+    ): CompiledEffect {
         val manifest = JSONObject()
         manifest.put("schema", "xfilter/3")
         manifest.put("id", "w4_perf_face")
@@ -108,7 +110,7 @@ class Category10W4PerformanceTierPolicyUnitTest {
         val params = JSONObject()
         params.put("map", "tex")
         val transfer = JSONObject()
-        transfer.put("source", "left_eye"); transfer.put("strength", 0.8); transfer.put("feather", 0.2)
+        transfer.put("source", "left_eye"); transfer.put("strength", strength); transfer.put("feather", 0.2)
         val mat = JSONObject()
         mat.put("template", "faceTexture@1")
         mat.put("params", params)
@@ -163,7 +165,7 @@ class Category10W4PerformanceTierPolicyUnitTest {
     // ---- defaults and compile-time keys ----------------------------------------------------
 
     @Test
-    fun defaultsKeepAuthoredStrengthOnEveryTierWhenNoOverrideIsDeclared() {
+    fun authoredStrengthIsKeptAndLegacyTierOverridesAreRetired() {
         val noTiers = stickerEffect(tiers = null, strength = 0.8)
         val t = transferOf(noTiers)
         assertEquals(
@@ -171,107 +173,34 @@ class Category10W4PerformanceTierPolicyUnitTest {
             listOf("mat:mat_star.transferStrength", "mat_star.transferStrength", "mat:mat_star.transfer.strength"),
             t.tierStrengthKeys
         )
-        for (tier in listOf(
-            PerformanceGovernor.Tier.A, PerformanceGovernor.Tier.B, PerformanceGovernor.Tier.C
-        )) {
-            val cfg = TierPolicy.resolveEffectiveTier(noTiers, tier)
-            assertEquals(
-                "no tier override keeps the authored strength on $tier",
-                0.8f, FacialTransferPolicy.effectiveStrength(t, "mat_star", cfg), 1e-6f
-            )
-        }
-        // Explicit empty tier entries are also no-ops.
-        val emptyTiers = stickerEffect(
-            tiers = tiersArray(tier("A"), tier("B"), tier("C")), strength = 0.8
-        )
-        for (tier in listOf(
-            PerformanceGovernor.Tier.A, PerformanceGovernor.Tier.B, PerformanceGovernor.Tier.C
-        )) {
-            assertEquals(
-                0.8f,
-                FacialTransferPolicy.effectiveStrength(
-                    transferOf(emptyTiers), "mat_star", TierPolicy.resolveEffectiveTier(emptyTiers, tier)
-                ),
-                1e-6f
-            )
-        }
-    }
+        assertEquals("authored strength is the sole appearance source", 0.8f, t.strength, 1e-6f)
 
-    @Test
-    fun tierCOverridesReduceOrDisableTransferDeterministically() {
-        val tiers = tiersArray(
-            tier("A"),
-            tier("B", paramOverrides = mapOf("facialTransfer.strength" to 0.6)),
-            tier("C", paramOverrides = mapOf("facialTransfer.strength" to 0.9, "mat:mat_star.transferStrength" to 0.25))
-        )
-        val effect = stickerEffect(tiers = tiers, strength = 0.8)
-        val t = transferOf(effect)
-        val a = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.A)
-        val b = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.B)
-        val c = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.C)
-
-        assertEquals(0.8f, FacialTransferPolicy.effectiveStrength(t, "mat_star", a), 1e-6f)
-        assertEquals("global tier override lowers strength", 0.6f, FacialTransferPolicy.effectiveStrength(t, "mat_star", b), 1e-6f)
-        assertEquals("material key wins over global key", 0.25f, FacialTransferPolicy.effectiveStrength(t, "mat_star", c), 1e-6f)
-        assertEquals("deterministic repeated resolution", 0.25f, FacialTransferPolicy.effectiveStrength(t, "mat_star", c), 1e-6f)
-        assertEquals("a lower tier does not stick to the next frame", 0.8f, FacialTransferPolicy.effectiveStrength(t, "mat_star", a), 1e-6f)
-
-        val disabledTiers = tiersArray(
-            tier("A"),
-            tier("C", disablePasses = listOf("facialTransfer"))
-        )
-        val disabledEffect = stickerEffect(tiers = disabledTiers, strength = 0.8)
-        val cDisabled = TierPolicy.resolveEffectiveTier(disabledEffect, PerformanceGovernor.Tier.C)
-        assertTrue(FacialTransferPolicy.isDisabledInTier(cDisabled))
-        assertEquals(0f, FacialTransferPolicy.effectiveStrength(transferOf(disabledEffect), "mat_star", cDisabled), 0f)
-        assertEquals(
-            "Tier A stays enabled",
-            0.8f,
-            FacialTransferPolicy.effectiveStrength(
-                transferOf(disabledEffect), "mat_star",
-                TierPolicy.resolveEffectiveTier(disabledEffect, PerformanceGovernor.Tier.A)
+        // Legacy tier manifests still compile but never alter the authored transfer strength:
+        // no tier paramOverrides / disablePasses reduction path exists any more.
+        val withTiers = stickerEffect(
+            tiers = tiersArray(
+                tier("A"),
+                tier("B", paramOverrides = mapOf("facialTransfer.strength" to 0.6)),
+                tier("C", paramOverrides = mapOf("facialTransfer.strength" to 0.25), disablePasses = listOf("facialTransfer"))
             ),
-            1e-6f
-        )
-
-        val capEffect = stickerEffect(
-            tiers = tiersArray(tier("A"), tier("C", disablePasses = listOf("material.facialTransfer@1"))),
             strength = 0.8
         )
-        val capabilityToken = TierPolicy.resolveEffectiveTier(capEffect, PerformanceGovernor.Tier.C)
-        assertTrue(FacialTransferPolicy.isDisabledInTier(capabilityToken))
-        assertEquals(
-            0f,
-            FacialTransferPolicy.effectiveStrength(transferOf(capEffect), "mat_star", capabilityToken),
-            0f
-        )
+        assertEquals(0.8f, transferOf(withTiers).strength, 1e-6f)
 
-        // Out-of-range values clamp to 0..1 (0 disables, the authored fallback).
-        val clamped = stickerEffect(
-            tiers = tiersArray(tier("A"), tier("B", paramOverrides = mapOf("facialTransfer.strength" to 5.0)),
-                tier("C", paramOverrides = mapOf("facialTransfer.strength" to -1.0))),
-            strength = 0.8
-        )
-        assertEquals(
-            1f,
-            FacialTransferPolicy.effectiveStrength(
-                transferOf(clamped), "mat_star", TierPolicy.resolveEffectiveTier(clamped, PerformanceGovernor.Tier.B)
-            ),
-            0f
-        )
-        assertEquals(
-            0f,
-            FacialTransferPolicy.effectiveStrength(
-                transferOf(clamped), "mat_star", TierPolicy.resolveEffectiveTier(clamped, PerformanceGovernor.Tier.C)
-            ),
-            0f
-        )
+        // TierPolicy / FacialTransferPolicy are removed from the production classpath; CompiledEffect
+        // carries no legacy tier state.
+        assertTrue(runCatching { Class.forName("com.example.engine.governor.TierPolicy") }.isFailure)
+        assertTrue(runCatching { Class.forName("com.example.engine.governor.FacialTransferPolicy") }.isFailure)
+        val effectFields = CompiledEffect::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf("minTier", "tierOverrides", "activeTier")) {
+            assertFalse("CompiledEffect must not retain legacy field '$legacy'", legacy in effectFields)
+        }
     }
 
     // ---- capability + frame-budget arbitration --------------------------------------------
 
     @Test
-    fun capabilityAwarePlanAndFrameBudgetDriveTheTierTransferUses() {
+    fun capabilityAndFrameBudgetNeverAlterAuthoredTransferStrength() {
         val tiers = tiersArray(
             tier("A"),
             tier("B", paramOverrides = mapOf("facialTransfer.strength" to 0.5)),
@@ -283,49 +212,33 @@ class Category10W4PerformanceTierPolicyUnitTest {
         val budgetModel = effect.rtBudgetModel
         assertNotNull("RT budget model must be present and unchanged", budgetModel)
 
-        // Capable device starts at Tier A: authored strength, budget applied from the effect.
+        // Capable device: declared maxFrameMsP95 budget is applied; authored strength stays 0.8.
         val capable = PerformanceGovernor(context = null, isLowEndDevice = false)
-        val planA = capable.publishQualityPlan(effect)
-        assertEquals("A", planA.config.tierId)
+        capable.applyPackageFrameBudget(effect.budgets.maxFrameMsP95)
         assertEquals("the declared maxFrameMsP95 target is applied", 20f, capable.packageMaxFrameMsP95!!, 1e-6f)
-        assertEquals(0.8f, FacialTransferPolicy.effectiveStrength(t, "mat_star", planA.config), 1e-6f)
+        assertEquals(0.8f, t.strength, 1e-6f)
 
-        // Low-end device capability starts at Tier B -> its transfer override applies.
+        // Low-end device + weak GPU profile: authored transfer strength is still unchanged.
         val lowEnd = PerformanceGovernor(context = null, isLowEndDevice = true)
-        val planB = lowEnd.publishQualityPlan(effect)
-        assertEquals(PerformanceGovernor.Tier.B, lowEnd.capability.startingTier)
-        assertEquals("B", planB.config.tierId)
-        assertEquals(0.5f, FacialTransferPolicy.effectiveStrength(t, "mat_star", planB.config), 1e-6f)
-
-        // A LOW GPU profile lowers the ceiling to B one-way; the B config remains what renders.
+        lowEnd.applyPackageFrameBudget(effect.budgets.maxFrameMsP95)
         lowEnd.applyDeviceProfile(
             DeviceProfile("Mali-T830", "ARM", DeviceProfile.GpuClass.LOW, DeviceProfile.ProfileSource.GL_PROBE)
         )
-        assertEquals(PerformanceGovernor.Tier.B, lowEnd.capability.ceilingTier)
-        assertEquals(PerformanceGovernor.Tier.B, lowEnd.maxAttainableTier())
-        assertEquals(
-            0.5f,
-            FacialTransferPolicy.effectiveStrength(t, "mat_star", lowEnd.publishQualityPlan(effect).config),
-            1e-6f
-        )
+        assertEquals(DeviceProfile.GpuClass.LOW, lowEnd.capability.gpuClass)
+        assertEquals(20f, lowEnd.packageMaxFrameMsP95!!, 1e-6f)
+        assertEquals(0.8f, t.strength, 1e-6f)
 
-        // Frame-p95 arbited Tier C uses the Tier C transfer reduction deterministically.
-        val planC = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.C)
-        assertEquals("C", planC.tierId)
-        assertEquals(0.2f, FacialTransferPolicy.effectiveStrength(t, "mat_star", planC), 1e-6f)
-
-        // No new RT/per-face state: budget model and runtime buffers are unchanged by tier policy.
+        // No new RT/per-face state: the budget model and runtime buffers are unchanged.
         assertEquals(budgetModel, effect.rtBudgetModel)
         val runtime = effect.newRuntimeInstance()
-        assertSame("shared compiled tier policy is not duplicated per face", effect.tierOverrides, runtime.tierOverrides)
         assertEquals(effect.budgets, runtime.budgets)
-        assertEquals(0.2f, FacialTransferPolicy.effectiveStrength(transferOf(runtime), "mat_star", planC), 1e-6f)
+        assertEquals(0.8f, transferOf(runtime).strength, 1e-6f)
     }
 
-    // ---- render fallback and mask-skip behaviour -------------------------------------------
+    // ---- render behavior -------------------------------------------------------------------
 
     @Test
-    fun renderGraphAppliesTierStrengthAndSkipsTransferWorkWhenDisabled() {
+    fun renderGraphAlwaysAppliesAuthoredTransferStrengthRegardlessOfLegacyTiers() {
         val tiers = tiersArray(
             tier("A"),
             tier("B", paramOverrides = mapOf("facialTransfer.strength" to 0.25)),
@@ -339,58 +252,42 @@ class Category10W4PerformanceTierPolicyUnitTest {
 
         graph.render(
             effect = effect, faceState = state, evaluator = evaluator,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.A)
+            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78
         )
         assertEquals(listOf(0), graph.lastCharacterTransferFaceIndices)
         assertNotNull(graph.lastCharacterTransferFrameFor(0))
-        assertTrue(graph.sprites.lastTransferActive)
+        assertTrue("authored transfer stays active despite legacy tiers", graph.sprites.lastTransferActive)
 
-        // Tier B reduced strength: transfer remains active (0.25 > 0).
+        // Returning to a fresh render is deterministic and non-sticky.
         graph.render(
             effect = effect, faceState = state, evaluator = evaluator,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.B)
+            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78
         )
         assertEquals(listOf(0), graph.lastCharacterTransferFaceIndices)
         assertTrue(graph.sprites.lastTransferActive)
 
-        // Tier C disabled: no frame resolved, renderer receives no transfer -> authored texture.
-        graph.render(
-            effect = effect, faceState = state, evaluator = evaluator,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.C)
-        )
-        assertTrue(graph.lastCharacterTransferFaceIndices.isEmpty())
-        assertEquals(null, graph.lastCharacterTransferFrameFor(0))
-        assertFalse("disabled tier falls back to the authored sprite texture", graph.sprites.lastTransferActive)
-
-        // A strength override of 0 disables deterministically too.
-        val zeroTiers = tiersArray(tier("A"), tier("C", paramOverrides = mapOf("facialTransfer.strength" to 0.0)))
-        val zeroEffect = stickerEffect(tiers = zeroTiers, strength = 0.8)
+        // Authored strength 0 disables transfer deterministically (authored texture fallback).
+        val zeroEffect = stickerEffect(tiers = tiers, strength = 0.0)
         val zeroEvaluator = SceneEvaluator()
         zeroEvaluator.evaluate(zeroEffect, state, zeroEffect.propertySlots)
         graph.render(
             effect = zeroEffect, faceState = state, evaluator = zeroEvaluator,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(zeroEffect, PerformanceGovernor.Tier.C)
+            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78
         )
         assertTrue(graph.lastCharacterTransferFaceIndices.isEmpty())
         assertFalse(graph.sprites.lastTransferActive)
 
-        // Returning to Tier A re-enables transfer (no sticky tier state).
+        // Original effect still renders transfer afterwards (no sticky state).
         graph.render(
             effect = effect, faceState = state, evaluator = evaluator,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.A)
+            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78
         )
         assertEquals(listOf(0), graph.lastCharacterTransferFaceIndices)
     }
 
     @Test
-    fun disabledTransferSkipsFaceMaskEvaluationForAuthoredFallback() {
-        val tiers = tiersArray(tier("A"), tier("C", disablePasses = listOf("facialTransfer")))
-        val effect = faceMeshEffect(tiers = tiers)
+    fun authoredZeroStrengthSkipsFaceMaskEvaluationForAuthoredFallback() {
+        val effect = faceMeshEffect(strength = 0.8)
         val state = faceState()
         val evaluator = SceneEvaluator()
         evaluator.evaluate(effect, state, effect.propertySlots)
@@ -398,21 +295,23 @@ class Category10W4PerformanceTierPolicyUnitTest {
 
         graph.render(
             effect = effect, faceState = state, evaluator = evaluator,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.A)
+            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78
         )
         assertTrue(
-            "Tier A evaluates the per-face transfer mask",
+            "authored transfer evaluates the per-face transfer mask",
             graph.regionMask.lastEvaluatedMaskIds.any { it.contains("transfer_left_eye") }
         )
 
+        // Authored strength 0 disables transfer, skipping mask work entirely (authored fallback).
+        val zeroEffect = faceMeshEffect(strength = 0.0)
+        val zeroEvaluator = SceneEvaluator()
+        zeroEvaluator.evaluate(zeroEffect, state, zeroEffect.propertySlots)
         graph.render(
-            effect = effect, faceState = state, evaluator = evaluator,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.C)
+            effect = zeroEffect, faceState = state, evaluator = zeroEvaluator,
+            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78
         )
         assertFalse(
-            "a disabled tier must skip transfer mask work entirely (authored fallback)",
+            "authored strength 0 must skip transfer mask work entirely",
             graph.regionMask.lastEvaluatedMaskIds.any { it.contains("transfer_left_eye") }
         )
     }

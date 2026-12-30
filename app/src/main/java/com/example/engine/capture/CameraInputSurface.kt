@@ -214,7 +214,12 @@ interface CameraInputSurface {
         val cropLeft: Float = 0f,
         val cropTop: Float = 0f,
         val cropWidth: Float = 1f,
-        val cropHeight: Float = 1f
+        val cropHeight: Float = 1f,
+        /**
+         * A07: CameraX `TransformationInfo.isMirroring()` — true when the underlying
+         * `SurfaceTexture` transform already includes horizontal mirroring for the front camera.
+         */
+        val sourceTransformMirroredH: Boolean = false
     )
 
     val options: InputOptions
@@ -224,6 +229,10 @@ interface CameraInputSurface {
     val isPaused: Boolean
     val hasValidFrame: Boolean
     val lastSensorTimestampNs: Long
+
+    /** A07: immutable snapshot of the current unified camera viewport geometry. */
+    fun currentViewportGeometry(): CameraViewportGeometry =
+        CameraViewportGeometry.fromInputOptions(options)
 
     /**
      * Attaches this camera input to the active GL context with [textureId] (`GL_TEXTURE_EXTERNAL_OES`).
@@ -289,99 +298,21 @@ interface CameraInputSurface {
         private val loggedTransformConfigs =
             java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+        @Suppress("UNUSED_PARAMETER")
         fun computeSingleOwnerInputMatrix(
             options: InputOptions,
             rawSurfaceTransform16: FloatArray? = null,
             applyAdditionalRotation: Boolean = false,
             outMatrix16: FloatArray = FloatArray(16)
         ): FloatArray {
-            // TEMPORARY device A/B baseline: pre-BUG-09 implementation restored from commit
-            // 19d34e20b5f4343e97c4c42f83374bacad350cc4. Newer generation/lifecycle safeguards
-            // remain intact outside this function.
-            val isIdentityRawSt = rawSurfaceTransform16 == null ||
-                rawSurfaceTransform16.size < 16 ||
-                (abs(rawSurfaceTransform16[0] - 1f) < 1e-4f &&
-                    abs(rawSurfaceTransform16[5] - 1f) < 1e-4f &&
-                    abs(rawSurfaceTransform16[1]) < 1e-4f &&
-                    abs(rawSurfaceTransform16[4]) < 1e-4f)
+            // A07: single authoritative camera geometry owner shared across OES preview, video,
+            // MediaPipe analysis, and still capture (resolves temporary pre-BUG-09 revert).
+            CameraViewportGeometry.fromInputOptions(options).computeOesInputMatrix(
+                rawSurfaceTransform16 = rawSurfaceTransform16,
+                outMatrix16 = outMatrix16
+            )
 
-            val hasRotation90Or270InRawSt = !isIdentityRawSt &&
-                rawSurfaceTransform16 != null &&
-                abs(rawSurfaceTransform16[1]) > abs(rawSurfaceTransform16[0])
-
-            val rotNorm = ((options.rotationDegrees % 360) + 360) % 360
-            val swapDims = hasRotation90Or270InRawSt ||
-                rotNorm == 90 ||
-                rotNorm == 270 ||
-                (!isIdentityRawSt && options.sourceWidth > options.sourceHeight && options.viewportWidth < options.viewportHeight)
-
-            val orientedSrcW = if (swapDims) {
-                options.sourceHeight.coerceAtLeast(1)
-            } else {
-                options.sourceWidth.coerceAtLeast(1)
-            }
-            val orientedSrcH = if (swapDims) {
-                options.sourceWidth.coerceAtLeast(1)
-            } else {
-                options.sourceHeight.coerceAtLeast(1)
-            }
-
-            val srcAspect = orientedSrcW.toFloat() / orientedSrcH.toFloat()
-            val viewW = options.viewportWidth.coerceAtLeast(1)
-            val viewH = options.viewportHeight.coerceAtLeast(1)
-            val viewAspect = viewW.toFloat() / viewH.toFloat()
-
-            var scaleU = 1f
-            var scaleV = 1f
-            if (options.cropCenter && abs(srcAspect - viewAspect) > 1e-4f) {
-                if (srcAspect > viewAspect) {
-                    // Source is wider than viewport: crop horizontal edges (scale U < 1)
-                    scaleU = (viewAspect / srcAspect).coerceIn(0.05f, 1f)
-                } else {
-                    // Source is taller than viewport: crop vertical edges (scale V < 1)
-                    scaleV = (srcAspect / viewAspect).coerceIn(0.05f, 1f)
-                }
-            }
-
-            // A standard Android SurfaceTexture transform has a vertical buffer flip (det2x2 < 0 when unmirrored,
-            // det2x2 > 0 when HAL already applied horizontal mirror for the front camera).
-            val shouldMirrorU = if (!isIdentityRawSt && rawSurfaceTransform16 != null) {
-                val det2x2 = rawSurfaceTransform16[0] * rawSurfaceTransform16[5] -
-                    rawSurfaceTransform16[1] * rawSurfaceTransform16[4]
-                val alreadyMirroredHInRawSt = det2x2 > 0f
-                options.mirrorH != alreadyMirroredHInRawSt
-            } else {
-                options.mirrorH
-            }
-
-            val signU = if (shouldMirrorU) -1f else 1f
-            val signV = if (options.mirrorV) -1f else 1f
-
-            // Build UV-center transform T(0.5, 0.5) * R(rot) * S(signU * scaleU, signV * scaleV) * T(-0.5, -0.5)
-            val uvAdjust = FloatArray(16)
-            val scratch = FloatArray(16)
-            Matrix.setIdentityM(uvAdjust, 0)
-            Matrix.translateM(uvAdjust, 0, 0.5f, 0.5f, 0f)
-            val needsExtraRot = (applyAdditionalRotation && rotNorm != 0) ||
-                (!isIdentityRawSt && !hasRotation90Or270InRawSt && (rotNorm == 90 || rotNorm == 270))
-            if (needsExtraRot) {
-                val hasVerticalFlipInRawSt = !isIdentityRawSt &&
-                    rawSurfaceTransform16 != null &&
-                    rawSurfaceTransform16[5] < 0f
-                val angleDeg = if (hasVerticalFlipInRawSt) rotNorm.toFloat() else -rotNorm.toFloat()
-                Matrix.rotateM(uvAdjust, 0, angleDeg, 0f, 0f, 1f)
-            }
-            Matrix.scaleM(uvAdjust, 0, signU * scaleU, signV * scaleV, 1f)
-            Matrix.translateM(uvAdjust, 0, -0.5f, -0.5f, 0f)
-
-            if (rawSurfaceTransform16 != null && rawSurfaceTransform16.size >= 16) {
-                Matrix.multiplyMM(scratch, 0, rawSurfaceTransform16, 0, uvAdjust, 0)
-                System.arraycopy(scratch, 0, outMatrix16, 0, 16)
-            } else {
-                System.arraycopy(uvAdjust, 0, outMatrix16, 0, 16)
-            }
-
-            // BUG-09 one-time-per-configuration transform diagnostics.
+            // One-time-per-configuration transform diagnostics.
             val rawSummary = if (rawSurfaceTransform16 != null && rawSurfaceTransform16.size >= 16) {
                 rawSurfaceTransform16.copyOfRange(0, 16).joinToString(",") { "%.4f".format(it) }
             } else {
@@ -394,7 +325,7 @@ interface CameraInputSurface {
                 "|${options.viewportWidth}x${options.viewportHeight}" +
                 "|crop=$cropKey" +
                 "|rot=${options.rotationDegrees}|trot=${options.targetRotationDegrees}" +
-                "|hasCam=${options.hasCameraTransform}" +
+                "|hasCam=${options.hasCameraTransform}|srcMirror=${options.sourceTransformMirroredH}" +
                 "|mirror=${options.mirrorH},${options.mirrorV},cropCenter=${options.cropCenter}" +
                 "|raw=$rawSummary"
             if (loggedTransformConfigs.add(configKey)) {
@@ -412,6 +343,7 @@ interface CameraInputSurface {
                         "cropRect=($cropKey) rotationDegrees=${options.rotationDegrees} " +
                         "targetRotationDegrees=${options.targetRotationDegrees} " +
                         "hasCameraTransform=${options.hasCameraTransform} " +
+                        "sourceTransformMirroredH=${options.sourceTransformMirroredH} " +
                         "mirrorH=${options.mirrorH} mirrorV=${options.mirrorV} " +
                         "cropCenter=${options.cropCenter} rawSt=[$rawSummary] det=$det " +
                         "finalUv=[$finalSummary]"
@@ -679,6 +611,7 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                 previous.cropTop != newOptions.cropTop ||
                 previous.cropWidth != newOptions.cropWidth ||
                 previous.cropHeight != newOptions.cropHeight ||
+                previous.sourceTransformMirroredH != newOptions.sourceTransformMirroredH ||
                 previous.sourceWidth != newOptions.sourceWidth ||
                 previous.sourceHeight != newOptions.sourceHeight ||
                 previous.viewportWidth != newOptions.viewportWidth ||
@@ -715,7 +648,8 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                     cropLeft = 0f,
                     cropTop = 0f,
                     cropWidth = 1f,
-                    cropHeight = 1f
+                    cropHeight = 1f,
+                    sourceTransformMirroredH = false
                 )
                 releaseSurfaceOnlyLocked()
                 // BUG-09: generation for this SurfaceRequest; callbacks from an older/superseded
@@ -725,15 +659,13 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                     if (requestGeneration != surfaceRequestGeneration.get()) {
                         return@setTransformationInfoListener
                     }
-                    val crop = transformationInfo.cropRect
-                    val resW = resolution.width.coerceAtLeast(1).toFloat()
-                    val resH = resolution.height.coerceAtLeast(1).toFloat()
-                    val cropLeft = (crop.left / resW).coerceIn(0f, 1f)
-                    val cropTop = (crop.top / resH).coerceIn(0f, 1f)
-                    val cropWidth = ((crop.width().takeIf { it > 0 }?.toFloat() ?: resW) / resW).coerceIn(0.01f, 1f - cropLeft)
-                    val cropHeight = ((crop.height().takeIf { it > 0 }?.toFloat() ?: resH) / resH).coerceIn(0.01f, 1f - cropTop)
+                    val normCrop = NormalizedCropRect.fromPixelRect(
+                        transformationInfo.cropRect,
+                        resolution.width,
+                        resolution.height
+                    )
                     @Suppress("RestrictedApi")
-                val targetRotationDegrees = when (transformationInfo.targetRotation) {
+                    val targetRotationDegrees = when (transformationInfo.targetRotation) {
                         Surface.ROTATION_90 -> 90
                         Surface.ROTATION_180 -> 180
                         Surface.ROTATION_270 -> 270
@@ -744,10 +676,11 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                             rotationDegrees = transformationInfo.rotationDegrees,
                             hasCameraTransform = transformationInfo.hasCameraTransform(),
                             targetRotationDegrees = targetRotationDegrees,
-                            cropLeft = cropLeft,
-                            cropTop = cropTop,
-                            cropWidth = cropWidth,
-                            cropHeight = cropHeight
+                            cropLeft = normCrop.left,
+                            cropTop = normCrop.top,
+                            cropWidth = normCrop.width,
+                            cropHeight = normCrop.height,
+                            sourceTransformMirroredH = transformationInfo.isMirroring()
                         )
                     )
                 }

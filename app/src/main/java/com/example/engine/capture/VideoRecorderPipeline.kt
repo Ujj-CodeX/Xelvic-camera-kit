@@ -102,6 +102,39 @@ class VideoRecorderPipeline {
         ERROR
     }
 
+    /** A05: outer recording lifecycle phases used to lock incompatible mutations and hold leases. */
+    enum class RecordingSessionPhase {
+        IDLE,
+        STARTING,
+        RECORDING,
+        STOPPING
+    }
+
+    /** A05 / A07: camera geometry frozen atomically at the recording-start request boundary. */
+    data class PinnedCameraGeometry(
+        val isFrontCamera: Boolean,
+        val displayRotationDegrees: Int,
+        val bindGeneration: Long,
+        val viewportWidth: Int,
+        val viewportHeight: Int,
+        val viewportGeometry: CameraViewportGeometry? = null
+    )
+
+    /**
+     * A05: complete immutable recording state pinned atomically at the recording-start boundary.
+     * Supports an explicit Normal (`effect == null`) recording pin without falling back to mutable
+     * live selection.
+     */
+    data class RecordingSessionPin(
+        val sessionId: Long,
+        val snapshot: RuntimeExecutionSnapshot,
+        val runtimeControlState: RuntimeControlState?,
+        val cameraGeometry: PinnedCameraGeometry? = null
+    ) {
+        val effect: com.example.engine.scene.CompiledEffect? get() = snapshot.effect
+        val isExplicitNormal: Boolean get() = snapshot.effect == null
+    }
+
     data class RecordingConfig(
         val outputFile: File,
         val width: Int = 720,
@@ -132,6 +165,24 @@ class VideoRecorderPipeline {
         val pinnedVariantId: String? = null,
         val pinnedActivationGeneration: Long = 0L
     )
+
+    @Volatile
+    var pinnedSession: RecordingSessionPin? = null
+        private set
+
+    /** A05: atomically pin snapshot (including explicit Normal), control state and camera geometry. */
+    fun pinSession(pin: RecordingSessionPin) {
+        pinnedSession = pin
+        pinnedExecutionSnapshot = pin.snapshot
+        pinnedRuntimeControlState = pin.runtimeControlState
+    }
+
+    /** A05: clear the active recording session pin after recording stops, fails or cancels. */
+    fun clearSessionPin() {
+        pinnedSession = null
+        pinnedExecutionSnapshot = null
+        pinnedRuntimeControlState = null
+    }
 
     @Volatile
     var pinnedExecutionSnapshot: RuntimeExecutionSnapshot? = null

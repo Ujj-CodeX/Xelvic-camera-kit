@@ -100,6 +100,13 @@ class Category9Phase2VerificationUnitTest {
         for (dir in dirs) {
             val manifest = JSONObject(File(dir, "manifest.json").readText())
             if (manifest.optJSONObject("budgets") != null) declaring++
+            val schema = manifest.optString("schema", "")
+            if (schema == "xfilter/4") {
+                // xfilter/4 mandates a non-empty typed budgets block as part of its execution
+                // contract (A01), so the optional-budget parity comparison does not apply.
+                assertNotNull("${dir.name}: xfilter/4 must declare budgets", manifest.optJSONObject("budgets"))
+                continue
+            }
             val withoutBudgets = JSONObject(manifest.toString()).apply { remove("budgets") }
 
             val withBudget = Compiler.compile(manifest, dir)
@@ -145,7 +152,6 @@ class Category9Phase2VerificationUnitTest {
         append("id=").append(effect.packageId).append(';')
         append("name=").append(effect.packageName).append(';')
         append("schema=").append(effect.schemaVersion).append(';')
-        append("minTier=").append(effect.minTier).append(';')
         append("req=").append(effect.requiresPose).append('/')
             .append(effect.requiresBlendshapes).append('/')
             .append(effect.requiresIris).append('/')
@@ -165,12 +171,6 @@ class Category9Phase2VerificationUnitTest {
         }
         append("passes=").append(
             effect.passGraph.passes.joinToString(",") { "${it.id}/${it.stageKind}/${it.templateId}" }
-        ).append(';')
-        append("tiers=").append(
-            effect.tierOverrides.entries.sortedBy { it.key }.joinToString(",") { (key, tier) ->
-                "$key:${tier.showNodes.sorted()}:${tier.hideNodes.sorted()}:" +
-                    "${tier.disabledPasses.sorted()}:${tier.textureMaxSize}"
-            }
         ).append(';')
         append("masks=").append(effect.maskDefs.keys.sorted()).append(';')
         // String templates render primitive arrays by content, which is what makes this comparable;

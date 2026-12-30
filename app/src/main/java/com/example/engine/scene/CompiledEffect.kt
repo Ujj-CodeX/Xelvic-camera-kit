@@ -1,5 +1,6 @@
 package com.example.engine.scene
 
+import com.example.engine.capability.BoundExecutionClosure
 import com.example.engine.contract.CompiledVisualContract
 import com.example.engine.render.CompiledRenderResources
 import com.example.engine.render.PassGraph
@@ -24,10 +25,6 @@ data class CompiledEffect(
     val propertySlots: PropertySlots,
     val passGraph: PassGraph = PassGraph.defaultCanonical9StageGraph(),
     val maskDefs: Map<String, RegionMaskPass.MaskExpr> = RegionMaskPass.BUILTIN_MASKS,
-    @Volatile
-    var activeTier: String = "A",
-    val minTier: String? = null,
-    val tierOverrides: Map<String, TierOverride> = emptyMap(),
     val requiredLandmarkCount: Int = 478,
     val requiresPose: Boolean = true,
     val requiresBlendshapes: Boolean = true,
@@ -64,7 +61,13 @@ data class CompiledEffect(
      * XACA X3: compiled xfilter/4 visual contract/variants. Null for xfilter/3 and legacy packages.
      * Carried for X4 selection only; X3 runtime code does not read it for tier/loading/rendering.
      */
-    val visualContract: CompiledVisualContract? = null
+    val visualContract: CompiledVisualContract? = null,
+    /**
+     * XACA A03: authoritative immutable plan binding & resource closure. Non-null when bound to
+     * a selected [com.example.engine.capability.ExecutionPlan]; preserved across
+     * [newRuntimeInstance] so multi-face, photo, video and context recovery share the exact closure.
+     */
+    val executionClosure: BoundExecutionClosure? = null
 ) {
     fun reset() {
         propertySlots.reset()
@@ -502,21 +505,6 @@ data class CompiledLighting(
         const val MAX_LIGHTS = 2
     }
 }
-
-data class TierOverride(
-    val tierId: String,
-    val showNodes: Set<Int>,
-    val hideNodes: Set<Int>,
-    val disabledBehaviors: Set<String>,
-    val textureMaxSize: Int = 1024,
-    val disabledPasses: Set<String> = emptySet(),
-    val passScaleOverrides: Map<String, Float> = emptyMap(),
-    val paramOverrides: Map<String, Float> = emptyMap(),
-    /** R3: tier-level MSAA demotion. */
-    val disableMsaa: Boolean = false,
-    /** R5: tier-level TAA demotion (falls back to MSAA when allowed). */
-    val disableTaa: Boolean = false
-)
 
 data class CompiledPhotoPolicy(
     val clips: String = "settle", // "settle", "freeze"

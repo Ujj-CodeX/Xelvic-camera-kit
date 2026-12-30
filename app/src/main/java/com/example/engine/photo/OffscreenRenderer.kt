@@ -23,9 +23,9 @@ import android.opengl.GLES30
 import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.util.Log
-import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.MultiFaceSupport
 import com.example.engine.pkg.UvRegistry
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.render.GlbLoader
 import com.example.engine.render.GlbPoseEvaluator
 import com.example.engine.render.GlDepthFormat
@@ -37,7 +37,6 @@ import com.example.engine.scene.CompiledMaterial
 import com.example.engine.scene.CompiledNode
 import com.example.engine.scene.FaceRenderInstance
 import com.example.engine.scene.SceneEvaluator
-import com.example.engine.scene.TierOverride
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
 import java.io.File
@@ -207,6 +206,10 @@ class OffscreenRenderer {
     private val renderedNodeIdsScratch = ArrayList<String>(64)
     val lastRenderedNodeIds: List<String>
         get() = renderedNodeIdsScratch
+
+    private val missingAssetNodeIdsScratch = ArrayList<String>(16)
+    val lastMissingAssetNodeIds: List<String>
+        get() = missingAssetNodeIdsScratch
 
     /**
      * Initializes an explicitly owned EGL14 context and Pbuffer surface on the current worker thread.
@@ -787,7 +790,7 @@ class OffscreenRenderer {
         sharedContext: EGLContext? = null,
         forceCpuFallback: Boolean = false,
         tierMaxTexSize: Int = 1024,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        visualConfig: RuntimeVisualConfig? = null,
         /** Category 10 W1 (P-W1.2): additional shared-effect face instances (capped at 2 total). */
         additionalInstances: List<FaceRenderInstance> = emptyList()
     ): OffscreenRenderOutput {
@@ -806,11 +809,11 @@ class OffscreenRenderer {
 
         if (!forceCpuFallback) {
             val eglReady = initEglContext(width, height, sharedContext)
-            val requestedSamples = resolveStillSamples(effect, tierConfig)
+            val requestedSamples = resolveStillSamples(effect)
             if (eglReady && ensureOffscreenFbo(width, height, requestedSamples)) {
                 val eglResult = renderViaEglOffscreen(
                     baseBitmap, effect, faceState, evaluator, width, height, tierMaxTexSize,
-                    tierConfig, visibleAdditional
+                    visualConfig, visibleAdditional
                 )
                 if (eglResult != null) {
                     return eglResult
@@ -828,24 +831,18 @@ class OffscreenRenderer {
         lastStillMsaaSamples = 1
         // R2: still capture is a Capture target, so display-only overlay nodes are excluded.
         return renderCpuFallback(
-            baseBitmap, effect, faceState, evaluator, tierMaxTexSize, tierConfig,
+            baseBitmap, effect, faceState, evaluator, tierMaxTexSize, visualConfig,
             renderOverlayNodes = false,
             additionalInstances = visibleAdditional
         )
     }
 
     /**
-     * R3.1: same sample policy as the live/video R3 path — `MsaaPolicy.resolveSamples` with the
-     * effective tier's `disableMsaa` (explicit tier config when supplied, otherwise resolved).
+     * R3.1: authored sample policy (`MsaaPolicy.resolveSamples`); XACA never demotes MSAA via tiers.
      */
-    private fun resolveStillSamples(
-        effect: CompiledEffect,
-        tierConfig: TierPolicy.EffectiveTierConfig?
-    ): Int {
-        val tierDisablesMsaa = tierConfig?.disableMsaa
-            ?: TierPolicy.legacyResolvedConfig(effect, 1024).disableMsaa
+    private fun resolveStillSamples(effect: CompiledEffect): Int {
         // Stills are single-frame: TAA history is not temporal, so the TAA->MSAA fallback applies.
-        return MsaaPolicy.resolveSamples(effect, tierDisablesMsaa, taaActive = false)
+        return MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = false, taaActive = false)
     }
 
     private fun renderViaEglOffscreen(
@@ -856,12 +853,13 @@ class OffscreenRenderer {
         width: Int,
         height: Int,
         tierMaxTexSize: Int,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        visualConfig: RuntimeVisualConfig? = null,
         additionalInstances: List<FaceRenderInstance> = emptyList()
     ): OffscreenRenderOutput? {
         return try {
             photoStageOrderScratch.clear()
             renderedNodeIdsScratch.clear()
+            missingAssetNodeIdsScratch.clear()
             lastPostApplicationCount = 0
             cpuPostApplicationCount = 0
 
@@ -911,35 +909,46 @@ class OffscreenRenderer {
                 explicitSeed = effect.photoPolicy.seed
             )
             lastPhotoFrameContext = photoFrameCtx
-            renderGraph.restoreEffectResourcesOnGlThread(effect, tierMaxTexSize)
-            for (instance in additionalInstances) {
-                renderGraph.restoreEffectResourcesOnGlThread(instance.effect, tierMaxTexSize)
+            val captureLeaseFiles = ArrayList<File>().apply {
+                addAll(renderGraph.modelFilesFor(effect))
+                for (instance in additionalInstances) {
+                    addAll(renderGraph.modelFilesFor(instance.effect))
+                }
             }
-            renderGraph.render(
-                effect = effect,
-                faceState = faceState,
-                evaluator = evaluator,
-                viewportWidth = width,
-                viewportHeight = height,
-                frameContext = photoFrameCtx,
-                tierConfig = tierConfig,
-                additionalInstances = additionalInstances,
-                // R2: still capture uses Capture-target semantics; overlay is display-only.
-                renderOverlayNodes = false,
-                // R1.2: explicit scene resources for custom `$scene` reads.
-                sceneFboId = fboId,
-                sceneColorTexId = fboColorTexId,
-                // Category 10 W4 (P-W4.0): independent camera source (never the scene target).
-                cameraColorTextureId = cameraSourceTexId,
-                // R3.1: render into the multisample target and resolve into `fboId`.
-                sceneMsaaFboId = if (useMsaa) msaaFboId else 0,
-                sceneMsaaSamples = if (useMsaa) msaaSamples else 1,
-                // R5: stills are single-frame; no temporal history/jitter. MSAA is the fallback.
-                allowTemporalFrame = false
-            )
-            // Resolve even when tier policy skipped the post/overlay stages, then read `fboId`.
-            renderGraph.resolveSceneMsaaIfNeeded()
-            GLES30.glFinish()
+            renderGraph.modelCache.setLease(this, captureLeaseFiles)
+            try {
+                renderGraph.restoreEffectResourcesOnGlThread(effect, tierMaxTexSize)
+                for (instance in additionalInstances) {
+                    renderGraph.restoreEffectResourcesOnGlThread(instance.effect, tierMaxTexSize)
+                }
+                renderGraph.render(
+                    effect = effect,
+                    faceState = faceState,
+                    evaluator = evaluator,
+                    viewportWidth = width,
+                    viewportHeight = height,
+                    frameContext = photoFrameCtx,
+                    visualConfig = visualConfig,
+                    additionalInstances = additionalInstances,
+                    // R2: still capture uses Capture-target semantics; overlay is display-only.
+                    renderOverlayNodes = false,
+                    // R1.2: explicit scene resources for custom `$scene` reads.
+                    sceneFboId = fboId,
+                    sceneColorTexId = fboColorTexId,
+                    // Category 10 W4 (P-W4.0): independent camera source (never the scene target).
+                    cameraColorTextureId = cameraSourceTexId,
+                    // R3.1: render into the multisample target and resolve into `fboId`.
+                    sceneMsaaFboId = if (useMsaa) msaaFboId else 0,
+                    sceneMsaaSamples = if (useMsaa) msaaSamples else 1,
+                    // R5: stills are single-frame; no temporal history/jitter. MSAA is the fallback.
+                    allowTemporalFrame = false
+                )
+                // Resolve even when tier policy skipped the post/overlay stages, then read `fboId`.
+                renderGraph.resolveSceneMsaaIfNeeded()
+                GLES30.glFinish()
+            } finally {
+                renderGraph.modelCache.releaseLease(this)
+            }
             photoStageOrderScratch.add("EFFECTS")
             renderedNodeIdsScratch.addAll(renderGraph.lastRenderedNodeIds)
             if (renderGraph.lastRenderedPostCount > 0) {
@@ -1004,7 +1013,7 @@ class OffscreenRenderer {
         faceState: FaceState,
         evaluator: SceneEvaluator,
         tierMaxTexSize: Int = 1024,
-        tierConfig: TierPolicy.EffectiveTierConfig? = null,
+        visualConfig: RuntimeVisualConfig? = null,
         /**
          * R2: still capture passes false so display-only overlay nodes never reach the Capture
          * target. Direct/live scene composition keeps the default true.
@@ -1026,14 +1035,14 @@ class OffscreenRenderer {
 
         photoStageOrderScratch.clear()
         renderedNodeIdsScratch.clear()
+        missingAssetNodeIdsScratch.clear()
         lastPostApplicationCount = 0
         cpuPostApplicationCount = 0
         photoStageOrderScratch.add("BASE_PHOTO")
 
         // CPU has no W4 transfer. Render the independent authored capture canvas, not a face quad.
         if (effect.nodes.any { it.captureScreenRect != null }) {
-            val effectiveTier = tierConfig
-                ?: TierPolicy.legacyResolvedConfig(effect, tierMaxTexSize)
+            val effectiveMaxTex = visualConfig?.textureMaxSize ?: tierMaxTexSize
             val canvas = Canvas(outputBmp)
             val mvp = FloatArray(16)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -1045,8 +1054,18 @@ class OffscreenRenderer {
                 if (!node.baseVisible) continue
                 val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
                 if (mat?.facialTransfer != null) continue // authored island is already in base artwork
-                val asset = (node.spriteAssetId ?: mat?.mapAssetId)?.let { effect.assets[it] } ?: continue
-                val bitmap = decodeSampledBitmap(asset.localPath, effectiveTier.textureMaxSize) ?: continue
+                val asset = (node.spriteAssetId ?: mat?.mapAssetId)?.let { effect.assets[it] }
+                if (asset == null) {
+                    if (node.spriteAssetId != null || mat?.mapAssetId != null) {
+                        missingAssetNodeIdsScratch.add(node.id)
+                    }
+                    continue
+                }
+                val bitmap = decodeSampledBitmap(asset.localPath, effectiveMaxTex)
+                if (bitmap == null) {
+                    missingAssetNodeIdsScratch.add(node.id)
+                    continue
+                }
                 try {
                     rect.writeMvp(mvp, width, height)
                     val left = (mvp[12] - mvp[0] * 0.5f + 1f) * width * 0.5f
@@ -1107,12 +1126,9 @@ class OffscreenRenderer {
             out = viewProjMatrix
         )
 
-        // D4/X5.3: consume the resolved plan snapshot supplied by the capture path; the fallback is
-        // the legacy adapter only. Every node/material/post visibility decision below reads this
-        // immutable config, never tierOverrides/activeTier.
-        val effectiveTier = tierConfig
-            ?: TierPolicy.legacyResolvedConfig(effect, tierMaxTexSize)
-        val maxTex = effectiveTier.textureMaxSize
+        val effectiveConfig = visualConfig
+            ?: RuntimeVisualConfig(planId = null, variantId = null, textureMaxSize = tierMaxTexSize)
+        val maxTex = effectiveConfig.textureMaxSize
 
         photoStageOrderScratch.add("CAMERA_PIXEL_PASSES")
         photoStageOrderScratch.add("OPAQUE_NODES")
@@ -1131,7 +1147,7 @@ class OffscreenRenderer {
             for (i in nodes.indices) {
                 val node = nodes[i]
                 if (!face.evaluator.isNodeVisible[i]) continue
-                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
+                if (!node.baseVisible) continue
                 when (node.type) {
                     "occluder", "post", "group", "overlay" -> Unit
                     "faceMesh", "eyeColor", "recolor" ->
@@ -1231,8 +1247,7 @@ class OffscreenRenderer {
                         node = node,
                         effect = faceEffect,
                         faceState = faceStateForDraw,
-                        opacity = opacity,
-                        tierConfig = effectiveTier
+                        opacity = opacity
                     )
                     if (modified > 0) {
                         renderedNodes++
@@ -1252,8 +1267,7 @@ class OffscreenRenderer {
                         width = width,
                         height = height,
                         isFrontCamera = faceStateForDraw.isFrontCamera,
-                        maxTexSize = maxTex,
-                        activeTier = effectiveTier.tierId
+                        maxTexSize = maxTex
                     )
                     if (bytes >= 0L) {
                         renderedNodes++
@@ -1283,14 +1297,14 @@ class OffscreenRenderer {
             val passGraph = faceEffect.passGraph
             val nodes = faceEffect.nodes
             for ((pIdx, passNode) in passGraph.passes.withIndex()) {
-                if (!passGraph.isPassEnabledInTier(passNode, effectiveTier)) continue
+                if (!passGraph.isPassEnabled(passNode)) continue
                 val isStandaloneRecolor = (passNode.templateId == "recolor@1" ||
                     passNode.templateId == "pass.recolor@1" ||
                     passNode.templateId == "pixel.recolor@1" ||
                     passNode.templateId == "eyeColor@1") &&
                     nodes.none { it.id == passNode.id }
                 if (!isStandaloneRecolor) continue
-                val resolvedParams = passGraph.resolvePassParams(passNode, faceEffect.propertySlots, effectiveTier)
+                val resolvedParams = passGraph.resolvePassParams(passNode, faceEffect.propertySlots, effectiveConfig)
                 val maskRefId = passNode.parsedReads.firstOrNull {
                     it.kind == com.example.engine.render.RenderTargetRef.TargetKind.MASK
                 }?.identifier ?: "iris"
@@ -1319,8 +1333,7 @@ class OffscreenRenderer {
                     node = synthNode,
                     effect = faceEffect,
                     faceState = faceStateForDraw,
-                    opacity = 1.0f,
-                    tierConfig = effectiveTier
+                    opacity = 1.0f
                 )
                 if (modified > 0) {
                     renderedNodes++
@@ -1338,7 +1351,7 @@ class OffscreenRenderer {
             faceState = faceState,
             regionMaskPass = renderGraph.regionMask,
             frameContext = lastPhotoFrameContext,
-            tierConfig = effectiveTier
+            visualConfig = effectiveConfig
         )
         if (appliedPostCount > 0) {
             lastPostApplicationCount = 1
@@ -1346,7 +1359,7 @@ class OffscreenRenderer {
             photoStageOrderScratch.add("POST_ONCE")
             for (i in effect.nodes.indices) {
                 if (effect.nodes[i].type == "post" && evaluator.isNodeVisible[i] &&
-                    TierPolicy.isNodeVisibleInTier(i, effect.nodes[i].baseVisible, effectiveTier)
+                    effect.nodes[i].baseVisible
                 ) {
                     renderedNodeIdsScratch.add(effect.nodes[i].id)
                 }
@@ -1360,7 +1373,7 @@ class OffscreenRenderer {
             for (i in effect.nodes.indices) {
                 val node = effect.nodes[i]
                 if (!evaluator.isNodeVisible[i]) continue
-                if (!TierPolicy.isNodeVisibleInTier(i, node.baseVisible, effectiveTier)) continue
+                if (!node.baseVisible) continue
                 if (node.type == "overlay") overlayList.add(i)
             }
             overlayList.sortBy { effect.nodes[it].renderOrder }
@@ -1513,8 +1526,15 @@ class OffscreenRenderer {
         val tintB = (tint.getOrElse(2) { 1f }.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
         val blendMode = mat?.blend ?: "alpha"
 
-        val asset = (node.spriteAssetId ?: mat?.mapAssetId)?.let { effect.assets[it] }
+        val declaredAssetId = node.spriteAssetId ?: mat?.mapAssetId
+        val asset = declaredAssetId?.let { effect.assets[it] }
         val spriteBmp = asset?.let { decodeSampledBitmap(it.localPath, maxTexSize) }
+        if (declaredAssetId != null && spriteBmp == null) {
+            missingAssetNodeIdsScratch.add(node.id)
+            if (effect.visualContract != null) {
+                return -1L
+            }
+        }
         val allocated = spriteBmp?.allocationByteCount?.toLong() ?: 0L
 
         val renderTimeSec = lastPhotoFrameContext.renderTimeSec
@@ -1743,6 +1763,14 @@ class OffscreenRenderer {
         val maskAsset = mat?.maskAssetId?.let { effect.assets[it] }
         val mapBmp = mapAsset?.let { decodeSampledBitmap(it.localPath, maxTexSize) }
         val maskBmp = maskAsset?.let { decodeSampledBitmap(it.localPath, maxTexSize) }
+        if ((mat?.mapAssetId != null && mapBmp == null) || (mat?.maskAssetId != null && maskBmp == null)) {
+            missingAssetNodeIdsScratch.add(node.id)
+            if (effect.visualContract != null) {
+                mapBmp?.recycle()
+                maskBmp?.recycle()
+                return -1L
+            }
+        }
 
         val effectiveOpacity = (opacity * (mat?.opacity ?: 1f)).coerceIn(0f, 1f)
         val effectiveAlpha = (effectiveOpacity * 255f).roundToInt().coerceIn(0, 255)
@@ -1912,13 +1940,22 @@ class OffscreenRenderer {
         width: Int,
         height: Int,
         isFrontCamera: Boolean = false,
-        maxTexSize: Int,
-        /** X5.3: resolved frame tier id for GLB LOD filtering (never effect.activeTier). */
-        activeTier: String = "A"
+        @Suppress("UNUSED_PARAMETER") maxTexSize: Int
     ): Long {
-        val asset = node.modelAssetId?.let { effect.assets[it] } ?: return -1L
+        val asset = node.modelAssetId?.let { effect.assets[it] }
+        if (asset == null) {
+            missingAssetNodeIdsScratch.add(node.id)
+            return -1L
+        }
         val file = File(asset.localPath)
         val glbModel = if (file.exists()) renderGraph.glbLoader.load(file) else null
+        if (glbModel == null || glbModel.meshes.isEmpty()) {
+            missingAssetNodeIdsScratch.add(node.id)
+            if (effect.visualContract != null) {
+                glbModel?.release(renderGraph.resourceOwner)
+                return -1L
+            }
+        }
 
         val effectiveMat = mat ?: com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
         val effectiveAlpha = ((opacity * (effectiveMat?.opacity ?: 1f)).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
@@ -1956,18 +1993,6 @@ class OffscreenRenderer {
                 clips = effect.behaviorRunner.clips,
                 signalSlots = effect.signalBus.slotValues
             )
-
-            val resolvedTier = activeTier.uppercase()
-
-            fun isTierVisible(nodeName: String): Boolean {
-                val lower = nodeName.lowercase()
-                return when (resolvedTier) {
-                    "A" -> !lower.contains("lod_b") && !lower.contains("lod_c")
-                    "B" -> !lower.contains("lod_a") && !lower.contains("lod_c")
-                    "C" -> !lower.contains("lod_a") && !lower.contains("lod_b")
-                    else -> true
-                }
-            }
 
             fun isMeshTranslucent(mesh: com.example.engine.render.GlbLoader.GlbMesh, subnodeName: String): Boolean {
                 val glbMat = if (mesh.materialIndex in glbModel.materials.indices) glbModel.materials[mesh.materialIndex] else null
@@ -2276,7 +2301,6 @@ class OffscreenRenderer {
                 for (translucentPass in 0..1) {
                     val wantTranslucent = translucentPass == 1
                     for (glbNode in glbModel.nodes) {
-                        if (!isTierVisible(glbNode.name)) continue
                         val primitives = glbModel.meshesForGltfMeshIndex(glbNode.meshIndex)
                         if (primitives.isNotEmpty()) {
                             Matrix.multiplyMM(meshMvp, 0, viewProjMatrix, 0, glbNode.worldMatrix, 0)

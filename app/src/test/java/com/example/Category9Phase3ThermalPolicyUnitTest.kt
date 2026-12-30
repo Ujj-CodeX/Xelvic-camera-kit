@@ -17,13 +17,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Category 9 Phase 3 (P3.1) — severity-proportional thermal policy.
+ * Category 9 Phase 3 (P3.1) + XACA A01 — severity-proportional thermal policy.
  *
  * The contract under test:
- * - MODERATE keeps the exact pre-Phase-3 graded ladder (first step is tracker cadence).
- * - SEVERE sheds AA/OIT/tier/texture/occluders before touching the tracker.
- * - CRITICAL/EMERGENCY applies the thermal floor atomically, once, and the content floor still wins.
- * - De-escalation does not instantly restore quality; the ordinary promotion path still owns that.
+ * - MODERATE (GRADED) takes the tracker cadence step only on demonstrated CPU/tracker contention.
+ * - SEVERE (HEAVY) applies tracker-only safety steps (cadence first, then analysis size) and never
+ *   demotes authored visuals (legacy AA/OIT/tier/texture/occluder shedding is retired).
+ * - CRITICAL/EMERGENCY applies the tracker safety floor atomically, once, and emergency suspension
+ *   is immediate.
+ * - De-escalation does not instantly restore quality; the ordinary promotion path owns recovery.
  *
  * Every test uses fake clocks and headless inputs; no device timing or GPU is involved.
  */
@@ -35,7 +37,12 @@ class Category9Phase3ThermalPolicyUnitTest {
 
     private fun governor(): PerformanceGovernor {
         val monitor = ThermalMonitor(context = null)
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false, thermalMonitor = monitor)
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = false,
+            thermalMonitor = monitor,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
         gov.reset(nowMs = t)
         return gov
     }
@@ -68,65 +75,48 @@ class Category9Phase3ThermalPolicyUnitTest {
         triggerStep(gov)
 
         assertEquals("MODERATE preserves the pre-Phase-3 ladder", 24, gov.targetTrackerCadenceHz)
-        assertFalse(gov.governorDisableTaa)
+        assertEquals("MODERATE never touches the analysis size", 320, gov.targetAnalysisSizePx)
         assertFalse("MODERATE must not suspend the workload", gov.isEmergencyWorkloadSuspended)
         assertEquals(
             PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
             gov.lastDegradationStep
         )
         assertTrue(gov.lastTransitionReason.startsWith("demote:thermal"))
+        assertLegacyVisualDegradationRetired()
     }
 
     @Test
-    fun severeTakesTheRenderCostStepsBeforeTheTracker() {
+    fun severeAppliesTrackerSafetyStepsOnlyWithoutVisualDemotion() {
         val gov = governor()
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_SEVERE)
         assertEquals(PerformanceGovernor.ThermalActionLevel.HEAVY, gov.thermalActionLevel)
 
-        triggerStep(gov)
-
-        assertTrue("SEVERE must shed TAA first", gov.governorDisableTaa)
-        assertEquals("the tracker must not move before the heavy steps", 30, gov.targetTrackerCadenceHz)
-        assertEquals(PerformanceGovernor.DegradationStep.AA_QUALITY, gov.lastDegradationStep)
-    }
-
-    @Test
-    fun severeExhaustsEveryHeavyStepBeforeDroppingTheTracker() {
-        val gov = governor()
-        gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_SEVERE)
-
-        triggerStep(gov) // TAA
-        assertTrue(gov.governorDisableTaa)
-
-        triggerStep(gov) // MSAA
-        assertTrue(gov.governorDisableMsaa)
-
-        triggerStep(gov) // OIT
-        assertTrue(gov.governorDisableOit)
-
-        triggerStep(gov) // tier B
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
-        assertEquals(512, gov.maxTextureSize)
-
-        triggerStep(gov) // tier C, which also aligns the texture cap
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
-        assertEquals(256, gov.maxTextureSize)
-
-        triggerStep(gov) // occluders 12x18
-        assertEquals(12, gov.occluderLatSegments)
-        assertEquals(18, gov.occluderLonSegments)
-
-        triggerStep(gov) // occluders 8x12
-        assertEquals(8, gov.occluderLatSegments)
-        assertEquals(12, gov.occluderLonSegments)
-        assertEquals("the tracker is still untouched", 30, gov.targetTrackerCadenceHz)
-
-        triggerStep(gov) // tracker cadence, only now
-        assertEquals(24, gov.targetTrackerCadenceHz)
+        triggerStep(gov) // cadence 30 -> 24
+        assertEquals("SEVERE starts with the tracker cadence step", 24, gov.targetTrackerCadenceHz)
+        assertEquals(320, gov.targetAnalysisSizePx)
         assertEquals(
             PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
             gov.lastDegradationStep
         )
+
+        triggerStep(gov) // 24 -> 20
+        assertEquals(20, gov.targetTrackerCadenceHz)
+
+        triggerStep(gov) // 20 -> 15
+        assertEquals(15, gov.targetTrackerCadenceHz)
+
+        triggerStep(gov) // analysis 320 -> 256
+        assertEquals(256, gov.targetAnalysisSizePx)
+
+        triggerStep(gov) // analysis 256 -> 224 floor
+        assertEquals(224, gov.targetAnalysisSizePx)
+
+        triggerStep(gov) // floor reached: no further tracker change
+        assertEquals(15, gov.targetTrackerCadenceHz)
+        assertEquals(224, gov.targetAnalysisSizePx)
+
+        // No legacy visual degradation state ever exists on the governor.
+        assertLegacyVisualDegradationRetired()
     }
 
     @Test
@@ -137,36 +127,32 @@ class Category9Phase3ThermalPolicyUnitTest {
 
         triggerStep(gov)
 
-        assertTrue(gov.governorDisableTaa)
-        assertTrue(gov.governorDisableMsaa)
-        assertTrue(gov.governorDisableOit)
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
-        assertEquals(256, gov.maxTextureSize)
-        assertEquals(8, gov.occluderLatSegments)
-        assertEquals(12, gov.occluderLonSegments)
         assertEquals(15, gov.targetTrackerCadenceHz)
-        assertEquals(320, gov.targetAnalysisSizePx)
+        assertEquals(224, gov.targetAnalysisSizePx)
         assertEquals(PerformanceGovernor.DegradationStep.THERMAL_FLOOR, gov.lastDegradationStep)
         assertEquals(
             PerformanceGovernor.ThermalActionLevel.FLOOR,
             gov.lastAppliedThermalAction
         )
-        assertTrue(gov.lastTransitionReason.contains("thermalFloor"))
+        assertTrue(gov.lastTransitionReason.contains("xacaSafetyFloor"))
+        assertLegacyVisualDegradationRetired()
     }
 
     @Test
-    fun theCriticalFloorHonoursTheContentFloor() {
+    fun theCriticalFloorNeverTouchesVisualAppearance() {
         val gov = governor()
-        gov.packageMinTier = "B"
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_CRITICAL)
-
         triggerStep(gov)
 
-        assertEquals("a Lens floor of B wins over the thermal floor's C", PerformanceGovernor.Tier.B, gov.currentTier)
-        assertEquals(256, gov.maxTextureSize)
-        assertTrue(gov.governorDisableTaa)
-        assertTrue(gov.governorDisableMsaa)
-        assertTrue(gov.governorDisableOit)
+        // Rendering under the thermal floor keeps authored visuals at full resolution: no visual
+        // config carries scale overrides unless a certified plan control supplies them.
+        assertEquals(15, gov.targetTrackerCadenceHz)
+        assertEquals(224, gov.targetAnalysisSizePx)
+        assertEquals(
+            PerformanceGovernor.ThermalActionLevel.FLOOR,
+            gov.lastAppliedThermalAction
+        )
+        assertLegacyVisualDegradationRetired()
     }
 
     @Test
@@ -176,13 +162,16 @@ class Category9Phase3ThermalPolicyUnitTest {
         triggerStep(gov)
 
         val reasonAfterFloor = gov.lastTransitionReason
-        val tierTransitionsAfterFloor = gov.tierTransitionCount
+        val cadenceAfterFloor = gov.targetTrackerCadenceHz
+        val analysisAfterFloor = gov.targetAnalysisSizePx
 
         triggerStep(gov)
         triggerStep(gov)
 
         assertEquals("the floor is latched, not re-applied", reasonAfterFloor, gov.lastTransitionReason)
-        assertEquals(tierTransitionsAfterFloor, gov.tierTransitionCount)
+        assertEquals(cadenceAfterFloor, gov.targetTrackerCadenceHz)
+        assertEquals(analysisAfterFloor, gov.targetAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, gov.lastAppliedThermalAction)
     }
 
     @Test
@@ -190,7 +179,8 @@ class Category9Phase3ThermalPolicyUnitTest {
         val gov = governor()
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_CRITICAL)
         triggerStep(gov)
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
+        assertEquals(15, gov.targetTrackerCadenceHz)
+        assertEquals(224, gov.targetAnalysisSizePx)
 
         t += 5_000L
         gov.reset(nowMs = t)
@@ -198,12 +188,13 @@ class Category9Phase3ThermalPolicyUnitTest {
         assertEquals("a Lens switch does not cool the device", ThermalMonitor.THERMAL_STATUS_CRITICAL, gov.thermalStatus)
         assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, gov.thermalActionLevel)
         assertEquals(PerformanceGovernor.ThermalActionLevel.NONE, gov.lastAppliedThermalAction)
-        assertEquals("reset restores the session defaults", 1024, gov.maxTextureSize)
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
+        assertEquals("reset restores the session tracker defaults", 30, gov.targetTrackerCadenceHz)
+        assertEquals(320, gov.targetAnalysisSizePx)
 
         triggerStep(gov)
-        assertEquals("the floor re-applies on the new session", 256, gov.maxTextureSize)
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
+        assertEquals("the floor re-applies on the new session", 15, gov.targetTrackerCadenceHz)
+        assertEquals(224, gov.targetAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, gov.lastAppliedThermalAction)
     }
 
     @Test
@@ -211,7 +202,7 @@ class Category9Phase3ThermalPolicyUnitTest {
         val gov = governor()
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_CRITICAL)
         triggerStep(gov)
-        assertTrue(gov.governorDisableTaa)
+        assertEquals(15, gov.targetTrackerCadenceHz)
 
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_LIGHT)
         assertEquals(PerformanceGovernor.ThermalActionLevel.NONE, gov.thermalActionLevel)
@@ -220,8 +211,10 @@ class Category9Phase3ThermalPolicyUnitTest {
         t += PerformanceGovernor.DWELL_WINDOW_MS + 100L
         repeat(20) { gov.recordFrameDuration(durationMs = 16.6f, nowMs = t) }
 
-        assertTrue("restoration belongs to the promotion path, not the status setter", gov.governorDisableTaa)
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
+        assertTrue(
+            "restoration belongs to the promotion path, not the status setter",
+            gov.targetTrackerCadenceHz == 15 && gov.targetAnalysisSizePx == 224
+        )
     }
 
     @Test
@@ -231,16 +224,21 @@ class Category9Phase3ThermalPolicyUnitTest {
 
         t += PerformanceGovernor.DWELL_WINDOW_MS + 100L
         repeat(20) { gov.recordFrameDuration(durationMs = 14f, nowMs = t) }
-        assertFalse("the dwell alone must not floor", gov.governorDisableTaa)
+        assertEquals("the dwell alone must not floor", 30, gov.targetTrackerCadenceHz)
 
         t += PerformanceGovernor.DEMOTE_DELAY_MS - 1L
         gov.recordFrameDuration(durationMs = 14f, nowMs = t)
-        assertFalse("one millisecond short of the demote delay is still not a transition", gov.governorDisableTaa)
+        assertEquals(
+            "one millisecond short of the demote delay is still not a transition",
+            30,
+            gov.targetTrackerCadenceHz
+        )
 
         t += 2L
         gov.recordFrameDuration(durationMs = 14f, nowMs = t)
-        assertTrue("at the delay boundary the CRITICAL floor lands", gov.governorDisableTaa)
-        assertEquals(256, gov.maxTextureSize)
+        assertEquals("at the delay boundary the CRITICAL floor lands", 15, gov.targetTrackerCadenceHz)
+        assertEquals(224, gov.targetAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, gov.lastAppliedThermalAction)
     }
 
     @Test
@@ -255,13 +253,12 @@ class Category9Phase3ThermalPolicyUnitTest {
 
             assertTrue("status=$status must suspend before the dwell", gov.isEmergencyWorkloadSuspended)
             assertEquals(PerformanceGovernor.ThermalActionLevel.SUSPEND, gov.thermalActionLevel)
-            assertFalse("the floor still waits for the demote delay", gov.governorDisableTaa)
+            assertEquals("the floor still waits for the demote delay", 30, gov.targetTrackerCadenceHz)
 
             triggerStep(gov)
-            assertTrue("status=$status floors within one dwell", gov.governorDisableTaa)
-            assertTrue(gov.governorDisableMsaa)
-            assertTrue(gov.governorDisableOit)
-            assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
+            assertTrue("status=$status floors within one dwell", gov.targetTrackerCadenceHz == 15)
+            assertEquals(224, gov.targetAnalysisSizePx)
+            assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, gov.lastAppliedThermalAction)
         }
     }
 
@@ -271,13 +268,16 @@ class Category9Phase3ThermalPolicyUnitTest {
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_EMERGENCY)
         triggerStep(gov)
         assertTrue(gov.isEmergencyWorkloadSuspended)
-        assertTrue(gov.governorDisableTaa)
+        assertEquals(15, gov.targetTrackerCadenceHz)
 
         gov.thermalMonitor.reportThermalStatus(ThermalMonitor.THERMAL_STATUS_CRITICAL)
 
         assertFalse("CRITICAL is not an emergency suspension", gov.isEmergencyWorkloadSuspended)
         assertEquals(PerformanceGovernor.ThermalActionLevel.FLOOR, gov.thermalActionLevel)
-        assertTrue("the floor is not restored by de-escalating one level", gov.governorDisableTaa)
+        assertTrue(
+            "the floor is not restored by de-escalating one level",
+            gov.targetTrackerCadenceHz == 15 && gov.targetAnalysisSizePx == 224
+        )
     }
 
     @Test
@@ -325,5 +325,18 @@ class Category9Phase3ThermalPolicyUnitTest {
         gov.recordFrameDuration(durationMs = 14f, nowMs = t)
         val summary = gov.formatHudGovernorSummary(t)
         assertTrue("the HUD must name the active thermal action: $summary", summary.contains("thermalAction=HEAVY"))
+    }
+
+    private fun assertLegacyVisualDegradationRetired() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf(
+            "governorDisableTaa", "governorDisableMsaa", "governorDisableOit",
+            "occluderLatSegments", "occluderLonSegments", "packageMinTier",
+            "currentTier", "tierTransitionCount"
+        )) {
+            assertFalse("PerformanceGovernor must not retain legacy visual-degradation state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("publishQualityPlan" in methodNames)
     }
 }

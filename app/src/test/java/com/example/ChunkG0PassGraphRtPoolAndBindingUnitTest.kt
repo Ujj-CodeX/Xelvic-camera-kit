@@ -269,8 +269,7 @@ class ChunkG0PassGraphRtPoolAndBindingUnitTest {
         val renderGraph = RenderGraph()
         val faceState = createTrackingFaceState()
 
-        // Render in Tier A: all 5 passes execute; bilateral_beauty runs at scale 0.5 (540x960) with radius 4.0
-        effect.activeTier = "A"
+        // Render with authored pass scales: all 5 passes execute; bilateral_beauty runs at scale 0.5 (540x960) with radius 4.0
         evaluator.evaluate(effect, faceState, effect.propertySlots)
         renderGraph.render(effect, faceState, evaluator, 1080, 1920)
 
@@ -279,33 +278,36 @@ class ChunkG0PassGraphRtPoolAndBindingUnitTest {
             renderGraph.lastExecutedPassNodeIds
         )
         assertTrue(renderGraph.lastSkippedPassNodeIds.isEmpty())
-        val tierABilateralRecord = renderGraph.lastExecutedPassRecords.first { it.passId == "bilateral_beauty" }
-        assertEquals(0.5f, tierABilateralRecord.effectiveScaleFactor, 1e-4f)
-        assertEquals(4.0f, tierABilateralRecord.resolvedParams["radius"] ?: 0f, 1e-4f)
+        val authoredBilateralRecord = renderGraph.lastExecutedPassRecords.first { it.passId == "bilateral_beauty" }
+        assertEquals(0.5f, authoredBilateralRecord.effectiveScaleFactor, 1e-4f)
+        assertEquals(4.0f, authoredBilateralRecord.resolvedParams["radius"] ?: 0f, 1e-4f)
 
-        val softSkinRtTierA = renderGraph.rtPool.getNamedTarget("\$rt:softSkin")
-        assertNotNull(softSkinRtTierA)
-        assertEquals(540, softSkinRtTierA!!.width)
-        assertEquals(960, softSkinRtTierA.height)
+        val softSkinRtAuthored = renderGraph.rtPool.getNamedTarget("\$rt:softSkin")
+        assertNotNull(softSkinRtAuthored)
+        assertEquals(540, softSkinRtAuthored!!.width)
+        assertEquals(960, softSkinRtAuthored.height)
 
-        // Render in Tier C: film_grain is disabled via data, bilateral_beauty drops to 0.25 scale (270x480) and radius 2.0
-        effect.activeTier = "C"
+        // Render with certified RuntimeVisualConfig postScale override (0.25 -> 270x480); required passes stay enabled!
+        val scaledVisualConfig = com.example.engine.runtime.RuntimeVisualConfig(
+            planId = "g0_plan",
+            variantId = "universal",
+            passScaleOverrides = mapOf("bilateral_beauty" to 0.25f)
+        )
         evaluator.evaluate(effect, faceState, effect.propertySlots)
-        renderGraph.render(effect, faceState, evaluator, 1080, 1920)
+        renderGraph.render(effect, faceState, evaluator, 1080, 1920, visualConfig = scaledVisualConfig)
 
         assertEquals(
-            listOf("camera_in", "skin_mask_gen", "bilateral_beauty", "present_out"),
+            listOf("camera_in", "skin_mask_gen", "bilateral_beauty", "film_grain", "present_out"),
             renderGraph.lastExecutedPassNodeIds
         )
-        assertEquals(listOf("film_grain"), renderGraph.lastSkippedPassNodeIds)
-        val tierCBilateralRecord = renderGraph.lastExecutedPassRecords.first { it.passId == "bilateral_beauty" }
-        assertEquals(0.25f, tierCBilateralRecord.effectiveScaleFactor, 1e-4f)
-        assertEquals(2.0f, tierCBilateralRecord.resolvedParams["radius"] ?: 0f, 1e-4f)
+        val scaledBilateralRecord = renderGraph.lastExecutedPassRecords.first { it.passId == "bilateral_beauty" }
+        assertEquals(0.25f, scaledBilateralRecord.effectiveScaleFactor, 1e-4f)
+        assertEquals(4.0f, scaledBilateralRecord.resolvedParams["radius"] ?: 0f, 1e-4f)
 
-        val softSkinRtTierC = renderGraph.rtPool.getNamedTarget("\$rt:softSkin")
-        assertNotNull(softSkinRtTierC)
-        assertEquals(270, softSkinRtTierC!!.width)
-        assertEquals(480, softSkinRtTierC.height)
+        val softSkinRtScaled = renderGraph.rtPool.getNamedTarget("\$rt:softSkin")
+        assertNotNull(softSkinRtScaled)
+        assertEquals(270, softSkinRtScaled!!.width)
+        assertEquals(480, softSkinRtScaled.height)
     }
 
     @Test

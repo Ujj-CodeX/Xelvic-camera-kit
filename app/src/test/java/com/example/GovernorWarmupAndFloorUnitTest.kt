@@ -22,12 +22,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /**
- * Pure-JVM unit tests for Chunk: Governor False Demotions + Probe Warm-Up:
- * 1. Tier change (visual quality) is NEVER triggered by `resultAge` alone; tracker-cost throttling
- *    is disabled by default (`enableTrackerCostThrottle = false`) so healthy render + thermal with
- *    `conv + inf = 46 ms` and `age = 180 ms` never changes cadence, analysis size, or tier.
- *    When `enableTrackerCostThrottle = true`, high `resultAge` + high `conv + inf` reduces only
- *    Step 1 (tracker cadence / analysis size down to floor), never visual tier.
+ * Pure-JVM unit tests for Chunk: Governor False Demotions + Probe Warm-Up (XACA A01 migration:
+ * the legacy visual tier/degradation ladder is retired; only independent tracker safety knobs
+ * can degrade):
+ * 1. Tracker-cost throttling is disabled by default (`enableTrackerCostThrottle = false`) so healthy
+ *    render + thermal with `conv + inf = 46 ms` and `age = 180 ms` never changes cadence or analysis
+ *    size. When `enableTrackerCostThrottle = true`, high `resultAge` + high `conv + inf` reduces only
+ *    the tracker cadence/analysis step, never any visual state.
  * 2. Warm-up durations: `5 s` after delegate switch to GPU, `3 s` after CPU delegate switch,
  *    filter switch, analysis rebind, or resume. During warm-up:
  *    - Age/inference are not fed into governor decisions.
@@ -37,8 +38,7 @@ import org.junit.Test
  *      `age p50/p95`, and retains them in `dumpCsv()` with `warmup=true`.
  * 3. Analysis size floor: default `minAnalysisLongEdgePx = 320` and initial `targetAnalysisSizePx = 320`
  *    on startup (even on low-end device config unless `minAnalysisLongEdgePx` is explicitly lowered).
- * 4. Step 5 (`isPreviewQualityReduced`) never becomes `true` automatically unless explicitly enabled
- *    via debug/config flag (`allowPreviewQualityReduction = true` or `setDebugPreviewQualityReduced(true)`).
+ * 4. The legacy preview-quality-reduction flag is retired: overload only drives tracker steps.
  * 5. Continuous render mode gate: frame-interval input is used only when `isContinuousRender == true`.
  * 6. Demote/promote transition reasons (`signal name + value`) are logged on `LatencyProbe.cachedHudLine`
  *    and in `dumpCsv()`.
@@ -96,12 +96,8 @@ class GovernorWarmupAndFloorUnitTest {
             320,
             gov.targetAnalysisSizePx
         )
-        assertEquals(
-            "Healthy render + thermal with conv+inf=46ms and age=180ms must NEVER demote visual tier",
-            PerformanceGovernor.Tier.A,
-            gov.currentTier
-        )
         assertEquals("none", gov.lastTransitionReason)
+        assertLegacyVisualDegradationRetired()
 
         // Now verify the gated tracker-cost throttle path (enableTrackerCostThrottle = true):
         // 1) High age (180 ms) when conv + inf is fast (12 ms <= 33.3 ms) must NOT throttle even with flag = true
@@ -123,10 +119,10 @@ class GovernorWarmupAndFloorUnitTest {
             30,
             gov.targetTrackerCadenceHz
         )
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
+        assertEquals(320, gov.targetAnalysisSizePx)
 
         // 2) High age (180 ms) caused by high conv + inf (46 ms > 33.3 ms) with flag = true reduces
-        // ONLY Step 1 (cadence 30 -> 24 -> 20 -> 15 Hz, size stays at 320 floor) and NEVER demotes Tier A!
+        // ONLY the tracker step (cadence 30 -> 24 -> 20 -> 15 Hz, size stays at 320 floor).
         for (cycle in 0 until 10) {
             tMs += PerformanceGovernor.DWELL_WINDOW_MS + 100L
             for (i in 0 until 40) {
@@ -145,17 +141,14 @@ class GovernorWarmupAndFloorUnitTest {
         assertEquals(15, gov.targetTrackerCadenceHz)
         assertEquals(320, gov.targetAnalysisSizePx)
         assertEquals(
-            "Age/tracker-cost must NEVER demote visual tier (Steps 2-5) even after exhausting Step 1",
-            PerformanceGovernor.Tier.A,
-            gov.currentTier
+            PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
+            gov.lastDegradationStep
         )
-        assertEquals(16, gov.occluderLatSegments)
-        assertEquals(24, gov.occluderLonSegments)
-        assertFalse(gov.isPreviewQualityReduced)
         assertTrue(
             "Transition reason must log age and conv+inf",
             gov.lastTransitionReason.startsWith("demote:age=180.0ms(conv+inf=46.0ms)")
         )
+        assertLegacyVisualDegradationRetired()
     }
 
     /**
@@ -221,8 +214,9 @@ class GovernorWarmupAndFloorUnitTest {
             gov.frameTimeP95Ms,
             0.1f
         )
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
         assertEquals(30, gov.targetTrackerCadenceHz)
+        assertEquals("none", gov.lastTransitionReason)
 
         // Verify sustained slowness (e.g. consecutive 120ms frames) inside warm-up is NOT hidden
         val govSustained = PerformanceGovernor(context = null, isLowEndDevice = false)
@@ -493,44 +487,32 @@ class GovernorWarmupAndFloorUnitTest {
         assertEquals(15, highEndGov.targetTrackerCadenceHz)
         assertEquals(320, highEndGov.targetAnalysisSizePx)
 
-        // R6: Step 1c demotes AA (TAA -> MSAA) before any visual-tier change, still respecting
-        // the analysis-size floor.
-        triggerOverloadStep()
-        assertTrue("TAA must demote before the visual tier", highEndGov.governorDisableTaa)
-        assertEquals(320, highEndGov.targetAnalysisSizePx)
-
-        triggerOverloadStep()
-        assertTrue(highEndGov.governorDisableMsaa)
-        assertEquals(320, highEndGov.targetAnalysisSizePx)
-
         // Because default minAnalysisLongEdgePx == 320, the analysis-size step must NOT reduce
-        // targetAnalysisSizePx to 256. The ladder instead advances to the OIT step (S3-1) before
-        // moving to Step 2 (Tier A -> Tier B).
-        triggerOverloadStep()
+        // targetAnalysisSizePx to 256, and the legacy visual ladder no longer exists: repeated
+        // overload leaves the tracker at its floor with authored visuals untouched.
+        repeat(6) { triggerOverloadStep() }
         assertEquals(
             "targetAnalysisSizePx must never drop below default 320px floor",
             320,
             highEndGov.targetAnalysisSizePx
         )
-        assertTrue("Ladder must advance to the OIT step next", highEndGov.governorDisableOit)
-        assertEquals(PerformanceGovernor.DegradationStep.OIT_QUALITY, highEndGov.lastDegradationStep)
-
-        // Step 2: Tier A -> Tier B
-        triggerOverloadStep()
-        assertEquals(PerformanceGovernor.Tier.B, highEndGov.currentTier)
+        assertEquals(PerformanceGovernor.MIN_TRACKER_CADENCE_HZ, highEndGov.targetTrackerCadenceHz)
+        assertEquals(
+            PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
+            highEndGov.lastDegradationStep
+        )
+        assertLegacyVisualDegradationRetired()
     }
 
     /**
-     * Requirement 3 (Approved Change 3) & Requirement 4 (Approved Change 4):
-     * - `isPreviewQualityReduced` (Step 5) never becomes `true` automatically under sustained overload;
-     *   only via explicit debug/config flag (`allowPreviewQualityReduction = true` or `setDebugPreviewQualityReduced(true)`).
+     * Requirement 3 (Approved Change 3) & Requirement 4 (Approved Change 4), migrated for A01:
+     * - The legacy preview-quality-reduction flag is retired; sustained overload drives only the
+     *   independent tracker safety knobs and never mutates visual state.
      * - Governor frame-interval input is used ONLY when `isContinuousRender == true`; ignored when `false`.
      */
     @Test
-    fun testPreviewQualityReducedNeverAutomaticAndContinuousRenderModeGate() {
+    fun testPreviewQualityReductionRetiredAndContinuousRenderModeGate() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        assertFalse(gov.allowPreviewQualityReduction)
-        assertFalse(gov.isPreviewQualityReduced)
 
         var tMs = 10_000L
         gov.reset(nowMs = tMs)
@@ -550,30 +532,30 @@ class GovernorWarmupAndFloorUnitTest {
             30,
             gov.targetTrackerCadenceHz
         )
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
 
-        // 2. Continuous render mode: drive through all degradation steps (cadence -> Tier B -> Tier C -> segments)
-        // and verify isPreviewQualityReduced NEVER becomes true automatically
+        // 2. Continuous render mode: sustained overload drives only the tracker step.
         for (step in 0 until 15) {
             tMs += PerformanceGovernor.DWELL_WINDOW_MS + 100L
             for (i in 0 until 20) {
                 gov.recordFrameDuration(durationMs = 50.0f, nowMs = tMs, isContinuousRender = true)
             }
             tMs += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+            gov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = tMs,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             gov.recordFrameDuration(durationMs = 50.0f, nowMs = tMs, isContinuousRender = true)
         }
-        assertEquals(PerformanceGovernor.Tier.C, gov.currentTier)
-        assertEquals(8, gov.occluderLatSegments)
-        assertEquals(12, gov.occluderLonSegments)
-        assertFalse(
-            "isPreviewQualityReduced must NEVER become true automatically",
-            gov.isPreviewQualityReduced
+        assertEquals(PerformanceGovernor.MIN_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+        assertEquals(
+            PerformanceGovernor.DegradationStep.TRACKER_CADENCE_AND_ANALYSIS_SIZE,
+            gov.lastDegradationStep
         )
-
-        // 3. Explicit debug setter enables Step 5 preview quality reduction
-        gov.setDebugPreviewQualityReduced(true)
-        assertTrue(gov.isPreviewQualityReduced)
-        assertEquals("debug:previewQualityReduced=true", gov.lastTransitionReason)
+        assertLegacyVisualDegradationRetired()
     }
 
     /**
@@ -653,5 +635,21 @@ class GovernorWarmupAndFloorUnitTest {
         )
         val csvAfterPromote = probe.dumpCsv().trim().lines()
         assertEquals("promote:headroom(frameP95=14.0ms)", csvAfterPromote.last().split(",")[18])
+    }
+
+    private fun assertLegacyVisualDegradationRetired() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf(
+            "currentTier", "packageMinTier", "tierTransitionCount", "maxTextureSize",
+            "occluderLatSegments", "occluderLonSegments",
+            "governorDisableTaa", "governorDisableMsaa", "governorDisableOit",
+            "allowPreviewQualityReduction", "isPreviewQualityReduced"
+        )) {
+            assertFalse("PerformanceGovernor must not retain legacy state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        for (legacy in listOf("publishQualityPlan", "setDebugPreviewQualityReduced")) {
+            assertFalse("PerformanceGovernor must not retain legacy API '$legacy'", legacy in methodNames)
+        }
     }
 }

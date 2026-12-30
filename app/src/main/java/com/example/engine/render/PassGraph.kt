@@ -1,6 +1,6 @@
 package com.example.engine.render
 
-import com.example.engine.governor.TierPolicy
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.scene.PropertySlots
 import org.json.JSONArray
 import org.json.JSONObject
@@ -226,59 +226,41 @@ class PassGraph(
 ) {
 
     /**
-     * Resolves whether `passNode` is active in the current tier (respecting `tierConfig.disabledPasses`).
+     * Resolves whether `passNode` is active (authored `enabledByDefault`; XACA never disables
+     * passes via legacy tier overrides).
      */
-    fun isPassEnabledInTier(
-        passNode: PassNode,
-        tierConfig: TierPolicy.EffectiveTierConfig?
-    ): Boolean {
-        if (!passNode.enabledByDefault) return false
-        if (tierConfig == null) return true
-        return passNode.id !in tierConfig.disabledPasses &&
-            passNode.templateId !in tierConfig.disabledPasses
-    }
+    fun isPassEnabled(passNode: PassNode): Boolean = passNode.enabledByDefault
 
     /**
-     * Resolves the effective resolution scale (`1.0`, `0.5`, `0.25`) for `passNode` in the active tier.
+     * Resolves the effective resolution scale (`1.0`, `0.5`, `0.25`) for `passNode` using any
+     * certified runtime control scale carried in [visualConfig].
      */
     fun resolveEffectiveScale(
         passNode: PassNode,
-        tierConfig: TierPolicy.EffectiveTierConfig?
+        visualConfig: RuntimeVisualConfig? = null
     ): Float {
-        val overrideScale = tierConfig?.passScaleOverrides?.get(passNode.id)
-            ?: tierConfig?.passScaleOverrides?.get(passNode.templateId)
+        val overrideScale = visualConfig?.passScaleOverrides?.get(passNode.id)
+            ?: visualConfig?.passScaleOverrides?.get(passNode.templateId)
         return (overrideScale ?: passNode.scaleFactor).coerceIn(0.125f, 1.0f)
     }
 
     /**
      * Resolves the runtime parameter map for `passNode`, combining:
      * 1. Base compiled `passNode.params`
-     * 2. Tier parameter overrides (`tierConfig.paramOverrides["pass:<id>.<param>"]` or `["<id>.<param>"]`)
-     * 3. Dynamic `PropertySlots` signal bindings (`pass:<id>.<param>`) written by `BehaviorRunner`
+     * 2. Dynamic `PropertySlots` signal bindings (`pass:<id>.<param>`) written by `BehaviorRunner`
      */
     fun resolvePassParams(
         passNode: PassNode,
         slots: PropertySlots?,
-        tierConfig: TierPolicy.EffectiveTierConfig?
+        @Suppress("UNUSED_PARAMETER") visualConfig: RuntimeVisualConfig? = null
     ): Map<String, Float> {
-        if (passNode.params.isEmpty() &&
-            (tierConfig == null || tierConfig.paramOverrides.isEmpty()) &&
-            (slots == null || slots.dynamicParamCount == 0)
-        ) {
+        if (passNode.params.isEmpty() && (slots == null || slots.dynamicParamCount == 0)) {
             return emptyMap()
         }
 
         val out = LinkedHashMap<String, Float>(passNode.params.size + 4)
         for ((k, v) in passNode.params) {
             var resolved = v
-            if (tierConfig != null && tierConfig.paramOverrides.isNotEmpty()) {
-                val tierVal = tierConfig.paramOverrides["pass:${passNode.id}.$k"]
-                    ?: tierConfig.paramOverrides["${passNode.id}.$k"]
-                    ?: tierConfig.paramOverrides[k]
-                if (tierVal != null) {
-                    resolved = tierVal
-                }
-            }
             if (slots != null) {
                 resolved = slots.getDynamicParam("pass:${passNode.id}.$k", resolved)
             }

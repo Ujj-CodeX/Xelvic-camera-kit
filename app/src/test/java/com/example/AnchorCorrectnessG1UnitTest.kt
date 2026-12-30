@@ -178,7 +178,7 @@ class AnchorCorrectnessG1UnitTest {
         val overlay = DebugOverlay()
         overlay.isEnabled = true
         overlay.anchorResolver = compiledCustomHead.anchorResolver
-        assertTrue(overlay.projectOverlayGeometry(faceState, 1080f, 1920f, fps = 60f, tier = "A"))
+        assertTrue(overlay.projectOverlayGeometry(faceState, 1080f, 1920f, fps = 60f, planLabel = "Normal"))
         assertEquals(0.05f, overlay.lastResolvedHeadCenterFW[0], 1e-5f)
         assertEquals(0.32f, overlay.lastResolvedHeadCenterFW[1], 1e-5f)
         assertEquals(-0.18f, overlay.lastResolvedHeadCenterFW[2], 1e-5f)
@@ -560,7 +560,7 @@ class AnchorCorrectnessG1UnitTest {
 
             // Project with showResolvedAnchorMarkers = false
             overlay.showResolvedAnchorMarkers = false
-            assertTrue(overlay.projectOverlayGeometry(state, viewW, viewH, fps = 60f, tier = "A"))
+            assertTrue(overlay.projectOverlayGeometry(state, viewW, viewH, fps = 60f, planLabel = "Normal"))
 
             val screen234 = FacePoseAdapter.mapLandmarkToView(u234, 0.50f, imgToView, isFrontCamera, viewW, viewH)
             val gizmoOriginX = overlay.lastProjectedGizmoOriginPx[0]
@@ -576,7 +576,7 @@ class AnchorCorrectnessG1UnitTest {
 
             // Enable showResolvedAnchorMarkers and verify head_center, forehead, and custom landmark anchor project cleanly
             overlay.showResolvedAnchorMarkers = true
-            assertTrue(overlay.projectOverlayGeometry(state, viewW, viewH, fps = 60f, tier = "A"))
+            assertTrue(overlay.projectOverlayGeometry(state, viewW, viewH, fps = 60f, planLabel = "Normal"))
             assertEquals("brow_lm", overlay.lastResolvedCustomLandmarkAnchorName)
             assertTrue(
                 "Forehead resolved anchor marker must project above head_center marker on screen",

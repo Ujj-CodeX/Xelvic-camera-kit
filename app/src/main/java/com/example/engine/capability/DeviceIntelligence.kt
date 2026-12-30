@@ -74,24 +74,24 @@ class DeviceIntelligence(
     }
 
     /**
-     * Correlates existing telemetry with the current QualityPlan/lens epoch. No new rolling window
-     * or logging path is created: every value is read from [Phase0Telemetry], the governor or
-     * [TrackerTelemetry], and missing values stay UNAVAILABLE.
+     * Correlates existing telemetry with the active [RuntimeExecutionSnapshot] / lens epoch. No new
+     * rolling window or logging path is created: every value is read from [Phase0Telemetry], the
+     * governor, or [TrackerTelemetry], and missing values stay UNAVAILABLE.
      */
     fun captureTransient(
         telemetry: Phase0Telemetry,
         governor: PerformanceGovernor? = null,
         trackerTelemetry: TrackerTelemetry? = null,
-        nowMs: Long = clock()
+        nowMs: Long = clock(),
+        activeSnapshot: RuntimeExecutionSnapshot? = null
     ): TransientWorkloadEvidence {
         val availability = telemetry.availabilityReport().toMap()
-        val plan = governor?.publishedQualityPlan
         val tracker = trackerTelemetry
         return TransientWorkloadEvidence(
             observedAtMs = nowMs,
-            lensEpochId = plan?.epochId,
+            lensEpochId = activeSnapshot?.epoch,
             telemetryEpochId = telemetry.epochId,
-            packageId = plan?.packageId ?: telemetry.epochPackage,
+            packageId = activeSnapshot?.packageId ?: telemetry.epochPackage,
             thermalStatus = if (telemetry.frameCount > 0L) {
                 CapabilityReading.measured(
                     telemetry.lastThermalStatus,

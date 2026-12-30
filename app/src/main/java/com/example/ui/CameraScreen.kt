@@ -44,7 +44,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.rememberAsyncImagePainter
 import com.example.camera.CameraController
 import com.example.engine.capability.RuntimeExecutionSnapshot
-import com.example.engine.capability.XacaFeatureFlags
 import com.example.engine.capability.XacaRuntimeDiagnostics
 import com.example.engine.debug.DebugOverlay
 import com.example.engine.render.XelvicGlSurfaceView
@@ -185,13 +184,13 @@ object DebugHudLayoutCalculator {
         val topBarHeight = maxOf(44f * density, pillTextHeight)
         val topBarBounds = HudRect(padH, topBarTop, screenW - padH, topBarTop + topBarHeight)
 
-        // (b) Debug toggle row (10 pills: RES / FMT / DEL / PRED / BLEND / PRIO / RPRIO / CONV / ANC / PATH)
-        // Wrapped via FlowRow so on 360dp screens all 10 pills wrap into 2+ rows without horizontal clipping,
+        // (b) Debug toggle row (9 diagnostics pills: FMT / DEL / PRED / BLEND / PRIO / RPRIO / ANC / MASK / IRIS)
+        // Wrapped via FlowRow so on 360dp screens all 9 pills wrap into 2+ rows without horizontal clipping,
         // and the HUD card starts below the measured bottom of the last wrapped row.
         val debugRowBounds = if (isDebugEnabled) {
             val rowTop = topBarBounds.bottom + spacingPx
             val pillHeight = (11f * fontScale * density) + (14f * density)
-            val pillCount = 10
+            val pillCount = 9
             val singlePillEstW = (62f * fontScale * density) + (16f * density)
             val availW = (screenW - 2f * padH).coerceAtLeast(1f)
             val pillsPerRow = ((availW + spacingPx) / (singlePillEstW + spacingPx)).toInt().coerceAtLeast(1)
@@ -263,24 +262,6 @@ fun CameraScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val cameraController = remember { CameraController(context, lifecycleOwner) }
-    LaunchedEffect(cameraController, filterRepository) {
-        // Prefetch at the governor's live tier cap instead of the 1024 default.
-        filterRepository.textureCapProvider = { cameraController.governor.maxTextureSize }
-        // D7: warm-up ends when the active effect's resources are prepared, not by clock alone.
-        // WS-7: readiness is scoped to the context generation the shaders were warmed for, so a
-        // GPU stage left over from a previous EGL context cannot end the warm-up early.
-        cameraController.governor.warmupResourceReady = {
-            val activeId = filterRepository.activeEffect.value?.packageId
-            if (activeId == null) {
-                true
-            } else {
-                filterRepository.preloader.isWarmupReady(
-                    activeId,
-                    filterRepository.preloader.warmedContextGeneration
-                )
-            }
-        }
-    }
     val installedFilters by filterRepository.installedFilters.collectAsState()
     val activeEffect by filterRepository.activeEffect.collectAsState()
     val activeSnapshot by filterRepository.activeSnapshot.collectAsState()
@@ -292,17 +273,32 @@ fun CameraScreen(
     // R6: RT/AA telemetry source for the debug HUD line.
     var renderGraphRef by remember { mutableStateOf<com.example.engine.render.RenderGraph?>(null) }
 
+    LaunchedEffect(cameraController, filterRepository) {
+        // D7 / WS-7 / A10-B: warm-up ends when the active effect's resources are genuinely ready
+        // for the LIVE EGL context generation (recognizing genuinely GPU-ready XACA plans and
+        // never comparing warmedContextGeneration against itself after context loss).
+        cameraController.governor.warmupResourceReady = {
+            val activeId = filterRepository.activeEffect.value?.packageId
+            if (activeId == null) {
+                true
+            } else {
+                val liveContextGen = renderGraphRef?.resourceOwner?.contextGeneration
+                    ?: glSurfaceView?.renderGraph?.resourceOwner?.contextGeneration
+                    ?: -1
+                filterRepository.preloader.isWarmupReady(activeId, liveContextGen)
+            }
+        }
+    }
+
     var isDebugEnabled by remember { mutableStateOf(false) }
     var isPredictionEnabled by remember { mutableStateOf(true) }
-    var resolutionMode by remember { mutableStateOf(com.example.engine.perception.AnalysisResolutionMode.SMALL) }
     var useRgbaFormat by remember { mutableStateOf(false) }
     var useGpuDelegate by remember { mutableStateOf(false) }
     var isBlendshapesDebugEnabled by remember { mutableStateOf(true) }
     var useLowAnalysisPriority by remember { mutableStateOf(false) }
     var useHighRenderPriority by remember { mutableStateOf(false) }
-    var conversionMode by remember { mutableStateOf(com.example.engine.perception.ConversionMode.FAST) }
     var showResolvedAnchorMarkers by remember { mutableStateOf(false) }
-    var pathMode by remember { mutableStateOf(com.example.engine.render.CompositionMode.SINGLE_SCENE_GL) }
+    val pathMode = com.example.engine.render.CompositionMode.SINGLE_SCENE_GL
     var maskDebugMode by remember { mutableStateOf(com.example.engine.render.RegionMaskPass.DebugMaskMode.OFF) }
     var irisAnalysisSizePx by remember { mutableIntStateOf(480) }
     var activeDelegateStatus by remember { mutableStateOf("CPU") }
@@ -318,7 +314,7 @@ fun CameraScreen(
         }
     }
     var currentFps by remember { mutableFloatStateOf(30f) }
-    var currentTier by remember { mutableStateOf("A") }
+    var currentPlanLabel by remember { mutableStateOf("Normal") }
     var isFaceTracking by remember { mutableStateOf(false) }
 
     // ~2 Hz HUD text revision counter and collapsible section state (Latency expanded by default)
@@ -336,10 +332,12 @@ fun CameraScreen(
     var noFaceRetakeMessage by remember { mutableStateOf<String?>(null) }
     var isRecordingVideo by remember { mutableStateOf(false) }
     var isStartingVideoRecording by remember { mutableStateOf(false) }
+    var isStoppingVideoRecording by remember { mutableStateOf(false) }
     var recordingElapsedSec by remember { mutableIntStateOf(0) }
+    val isRecordingControlsLocked = isStartingVideoRecording || isRecordingVideo || isStoppingVideoRecording
 
     val startVideoRecordingWithAudio: (Boolean) -> Unit = { enableAudio ->
-        if (!isRecordingVideo && !isCapturing && !isStartingVideoRecording) {
+        if (!isRecordingVideo && !isCapturing && !isStartingVideoRecording && !isStoppingVideoRecording) {
             val outDir = File(context.cacheDir, "recordings").apply { mkdirs() }
             val outMp4 = File(outDir, "xelvic_clip_${System.currentTimeMillis()}.mp4")
             isStartingVideoRecording = true
@@ -360,33 +358,43 @@ fun CameraScreen(
         }
     }
 
-    val stopAndSaveVideoRecording: () -> Unit = {
-        if (isRecordingVideo) {
-            isRecordingVideo = false
-            val res = cameraController.stopVideoRecording(
-                previewView = previewViewRef,
-                glView = glSurfaceView
-            )
-            if (res != null) {
-                if (res.errorMessage != null) {
-                    // Never present a failed or unplayable capture as a saved video.
-                    res.outputFile.delete()
+    val handleFinalizedVideoResult: (android.content.Context, com.example.engine.capture.VideoRecorderPipeline.RecordingResult) -> Unit = { ctx, res ->
+        // A08: manual stop and lifecycle/auto-stop use the exact same finalization & save gate.
+        // Failed or empty recordings are cleaned up and never saved to MediaStore.
+        coroutineScope.launch {
+            when (val saveRes = MediaStoreSaver.finalizeAndSaveVideoRecording(ctx, res)) {
+                is MediaStoreSaver.SaveResult.Saved -> {
                     Toast.makeText(
-                        context,
-                        "Video recording failed: ${res.errorMessage}",
+                        ctx,
+                        "Video saved to Movies/Xelvic (${res.recordedFrameCount} frames)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                is MediaStoreSaver.SaveResult.Failed -> {
+                    Toast.makeText(
+                        ctx,
+                        saveRes.reason,
                         Toast.LENGTH_LONG
                     ).show()
-                } else {
-                    coroutineScope.launch {
-                        val uri = MediaStoreSaver.saveVideo(context, res.outputFile)
-                        val msg = if (uri != null) {
-                            "Video saved to Movies/Xelvic (${res.recordedFrameCount} frames)"
-                        } else {
-                            "Video recorded (${res.recordedFrameCount} frames)"
-                        }
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    }
                 }
+            }
+        }
+    }
+
+    val stopAndSaveVideoRecording: () -> Unit = {
+        if (isRecordingVideo && !isStoppingVideoRecording) {
+            isStoppingVideoRecording = true
+            isRecordingVideo = false
+            val res = try {
+                cameraController.stopVideoRecording(
+                    previewView = previewViewRef,
+                    glView = glSurfaceView
+                )
+            } finally {
+                isStoppingVideoRecording = false
+            }
+            if (res != null) {
+                handleFinalizedVideoResult(context, res)
             }
         }
     }
@@ -433,52 +441,70 @@ fun CameraScreen(
             noFaceRetakeMessage = null
             coroutineScope.launch {
                 try {
-                    // X5.1: pin the active package/effect/plan snapshot at the shutter request, not
-                    // on the delayed camera callback/photo worker.
-                    val snapshotAtRequest = filterRepository.activeSnapshot.value
-                    val currentEffect = snapshotAtRequest.effect ?: activeEffect
-                    val captureSnapshot = if (snapshotAtRequest.effect != null || snapshotAtRequest.executionPlan != null) {
-                        snapshotAtRequest
-                    } else {
-                        currentEffect?.let {
-                            RuntimeExecutionSnapshot(
-                                filterId = snapshotAtRequest.filterId,
-                                packageId = it.packageId,
-                                effect = it,
-                                executionPlan = null,
-                                activationGeneration = 0L
-                            )
-                        }
-                    }
+                    // X5.1 / A01: pin the authoritative active XACA runtime snapshot at the shutter
+                    // request. Normal camera operates plan-free (effect == null, plan == null);
+                    // filter renders require a pinned ExecutionPlan (never synthesize planless snapshots).
+                    val captureSnapshot = filterRepository.activeSnapshot.value
+                    val currentEffect = captureSnapshot.effect
                     glSurfaceView?.applyRuntimeSnapshot(captureSnapshot)
                     // X5.4: pin certified runtime-control state at the same shutter boundary.
                     val runtimeControlState = glSurfaceView?.captureRuntimeControlState()
 
                     val pv = previewViewRef
-                    val previewBmp = pv?.bitmap
+                    // A08: never read PreviewView.bitmap in SINGLE_SCENE_GL (Preview is bound to
+                    // CameraInputSurface, not PreviewView).
+                    val previewBmp: Bitmap? = null
                     val previewAspect = if (pv != null && pv.width > 0 && pv.height > 0) {
                         pv.width.toFloat() / pv.height.toFloat()
                     } else {
                         9f / 16f
                     }
-                    val result = cameraController.capturePhoto(
-                        activeEffect = currentEffect,
-                        previewBitmap = previewBmp,
-                        targetAspectRatio = previewAspect,
-                        runtimeSnapshot = captureSnapshot,
-                        runtimeControlState = runtimeControlState
-                    )
-                    if (result != null) {
-                        lastCapturedPhoto = result.bitmap
-                        val uri = MediaStoreSaver.saveBitmap(context, result.bitmap)
-                        if (result.canOneTapRetake && result.userNotificationMessage != null) {
-                            noFaceRetakeMessage = result.userNotificationMessage
-                            Toast.makeText(context, result.userNotificationMessage, Toast.LENGTH_LONG).show()
-                        } else {
+                    when (
+                        val outcome = cameraController.capturePhotoOutcome(
+                            activeEffect = currentEffect,
+                            previewBitmap = previewBmp,
+                            targetAspectRatio = previewAspect,
+                            runtimeSnapshot = captureSnapshot,
+                            runtimeControlState = runtimeControlState
+                        )
+                    ) {
+                        is com.example.engine.photo.StillPipeline.CaptureOutcome.Success -> {
+                            when (val saveRes = MediaStoreSaver.saveBitmapResult(context, outcome.result.bitmap)) {
+                                is MediaStoreSaver.SaveResult.Saved -> {
+                                    lastCapturedPhoto = outcome.result.bitmap
+                                    Toast.makeText(context, "Photo saved to Pictures/Xelvic", Toast.LENGTH_SHORT).show()
+                                }
+                                is MediaStoreSaver.SaveResult.Failed -> {
+                                    Toast.makeText(
+                                        context,
+                                        "Failed to save photo: ${saveRes.reason}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                        is com.example.engine.photo.StillPipeline.CaptureOutcome.NoFaceRetake -> {
+                            // Preserve intentional no-face capture policy with explicit save validation.
+                            noFaceRetakeMessage = outcome.message
+                            when (val saveRes = MediaStoreSaver.saveBitmapResult(context, outcome.result.bitmap)) {
+                                is MediaStoreSaver.SaveResult.Saved -> {
+                                    lastCapturedPhoto = outcome.result.bitmap
+                                    Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                                }
+                                is MediaStoreSaver.SaveResult.Failed -> {
+                                    Toast.makeText(
+                                        context,
+                                        "Failed to save photo: ${saveRes.reason}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                        is com.example.engine.photo.StillPipeline.CaptureOutcome.Failed -> {
                             Toast.makeText(
                                 context,
-                                if (uri != null) "Photo saved to Pictures/Xelvic" else "Photo captured",
-                                Toast.LENGTH_SHORT
+                                "Photo capture failed: ${outcome.reason}",
+                                Toast.LENGTH_LONG
                             ).show()
                         }
                     }
@@ -528,50 +554,26 @@ fun CameraScreen(
     // Unified SINGLE_SCENE_GL pipeline handles 3D AR/VR, Beauty, and 3D+Beauty combo filters seamlessly with zero surface hot-swap.
     LaunchedEffect(activeSnapshot, activeEffect, previewViewRef, glSurfaceView) {
         val snapshot = activeSnapshot
-        val effective = snapshot.effect ?: activeEffect
-        if (snapshot.effect != null || snapshot.executionPlan != null) {
+        val effective = snapshot.effect
+        if (effective != null && snapshot.executionPlan != null) {
             glSurfaceView?.applyRuntimeSnapshot(snapshot)
         } else if (effective != null) {
-            val xacaEnabled = XacaFeatureFlags.executionPlanActivationEnabled
             XacaRuntimeDiagnostics.log(
                 site = "CameraScreen.applyActiveSnapshot",
                 packageId = effective.packageId,
                 packageSchema = effective.schemaVersion,
-                runtimePath = "legacy_preview_synthesized",
-                fallbackReason = if (!xacaEnabled) "flag_disabled" else "active_snapshot_missing_plan",
-                enabled = xacaEnabled
+                runtimePath = "rejected_missing_execution_plan",
+                fallbackReason = "active_snapshot_missing_plan"
             )
-            glSurfaceView?.applyRuntimeSnapshot(
-                RuntimeExecutionSnapshot(
-                    filterId = snapshot.filterId,
-                    packageId = effective.packageId,
-                    effect = effective,
-                    executionPlan = null,
-                    activationGeneration = 0L
-                )
-            )
+            glSurfaceView?.applyRuntimeSnapshot(RuntimeExecutionSnapshot.EMPTY)
         } else {
             glSurfaceView?.applyRuntimeSnapshot(RuntimeExecutionSnapshot.EMPTY)
         }
+        val validEffect = if (snapshot.executionPlan != null) effective else null
         debugOverlay.anchorResolver = com.example.engine.scene.AnchorResolver(
-            effective?.anchorResolver?.customAnchors ?: emptyMap()
+            validEffect?.anchorResolver?.customAnchors ?: emptyMap()
         )
-        cameraController.applyEffectRequirements(effective)
-        val needsSingleSceneGl = effective?.nodes?.any {
-            it.type == "post" || it.type == "recolor" || it.type == "eyeColor"
-        } == true
-        if (needsSingleSceneGl &&
-            pathMode != com.example.engine.render.CompositionMode.SINGLE_SCENE_GL &&
-            previewViewRef != null &&
-            glSurfaceView != null
-        ) {
-            pathMode = com.example.engine.render.CompositionMode.SINGLE_SCENE_GL
-            cameraController.setPathMode(
-                com.example.engine.render.CompositionMode.SINGLE_SCENE_GL,
-                previewViewRef,
-                glSurfaceView
-            )
-        }
+        cameraController.applyEffectRequirements(validEffect)
     }
 
     Box(
@@ -620,7 +622,7 @@ fun CameraScreen(
                             viewWidth = width.toFloat(),
                             viewHeight = height.toFloat(),
                             fps = currentFps,
-                            tier = currentTier
+                            planLabel = currentPlanLabel
                         )
                     }
                 }
@@ -638,13 +640,22 @@ fun CameraScreen(
                     applyRuntimeSnapshot(filterRepository.activeSnapshot.value)
                     onVideoRecordingAutoStopped = { autoResult ->
                         isRecordingVideo = false
-                        coroutineScope.launch {
-                            MediaStoreSaver.saveVideo(ctx, autoResult.outputFile)
+                        isStartingVideoRecording = false
+                        isStoppingVideoRecording = false
+                        cameraController.onRecordingAutoStopped()
+                        handleFinalizedVideoResult(ctx, autoResult)
+                    }
+                    onRecordingSessionEnded = {
+                        if (!isRecordingVideo && isStartingVideoRecording && !isRecordingLocked) {
+                            isStartingVideoRecording = false
+                        }
+                        if (!isRecordingLocked) {
+                            cameraController.onRecordingAutoStopped()
                         }
                     }
-                    onFpsCalculated = { fps, tier ->
+                    onFpsCalculated = { fps, planLabel ->
                         currentFps = fps
-                        currentTier = tier
+                        currentPlanLabel = planLabel
                         isFaceTracking = cameraController.signalPipeline.lifecycle.isVisible
                         activeDelegateStatus = cameraController.faceProvider.activeDelegateLabel
                         if (debugOverlay.isEnabled) {
@@ -657,7 +668,7 @@ fun CameraScreen(
                             debugOverlay.refreshCachedHudStringsIfNeeded(
                                 faceState = state,
                                 fps = fps,
-                                tier = tier,
+                                planLabel = planLabel,
                                 fovYCropDeg = fovCrop,
                                 fovYViewDeg = fovView
                             )
@@ -665,11 +676,18 @@ fun CameraScreen(
                         }
                         diagnosticView.postInvalidate()
                     }
+                    onMeasuredPlanTelemetry = { plan, transient, frames ->
+                        filterRepository.recordObservedPlanTelemetry(plan, transient, frames)
+                    }
                 }
                 glSurfaceView = glView
-                // X5.1: wire plan-aware activation providers and the GL-thread readiness callback.
+                // X5.1 / A05 / A01: wire plan-aware activation providers, recording mutation lock, and GL readiness.
+                filterRepository.recordingMutationGuard = {
+                    cameraController.isRecordingMutationLocked ||
+                        (glSurfaceView?.isRecordingLocked == true)
+                }
                 filterRepository.textureCacheProvider = { glSurfaceView?.renderGraph?.textures }
-                filterRepository.planTextureMaxSizeProvider = { cameraController.governor.maxTextureSize }
+                filterRepository.glbModelCacheProvider = { glSurfaceView?.renderGraph?.modelCache }
                 filterRepository.capabilitySnapshotProvider = {
                     glSurfaceView?.deviceIntelligence?.stableSnapshot
                         ?: filterRepository.deviceIntelligence.stableSnapshot
@@ -753,7 +771,7 @@ fun CameraScreen(
                             letterSpacing = 1.sp
                         )
                         Text(
-                            text = "Tier $currentTier • ${"%.0f".format(currentFps)} fps",
+                            text = "$currentPlanLabel • ${"%.0f".format(currentFps)} fps",
                             color = Color(0xFF38BDF8),
                             fontSize = 11.sp
                         )
@@ -765,11 +783,14 @@ fun CameraScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Import .xfilter / .zip package button
+                    // Import .xfilter / .zip package button (locked during STARTING/RECORDING/STOPPING)
                     IconButton(
                         onClick = {
-                            importFilterLauncher.launch("*/*")
+                            if (!isRecordingControlsLocked) {
+                                importFilterLauncher.launch("*/*")
+                            }
                         },
+                        enabled = !isRecordingControlsLocked,
                         modifier = Modifier
                             .size(44.dp)
                             .background(Color.Black.copy(alpha = 0.5f), CircleShape)
@@ -793,7 +814,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = state,
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -812,13 +833,16 @@ fun CameraScreen(
                         )
                     }
 
-                    // Camera switch button
+                    // Camera switch button (locked during STARTING/RECORDING/STOPPING)
                     IconButton(
                         onClick = {
-                            previewViewRef?.let {
-                                cameraController.toggleCamera(it)
+                            if (!isRecordingControlsLocked) {
+                                previewViewRef?.let {
+                                    cameraController.toggleCamera(it)
+                                }
                             }
                         },
+                        enabled = !isRecordingControlsLocked,
                         modifier = Modifier
                             .size(44.dp)
                             .background(Color.Black.copy(alpha = 0.5f), CircleShape)
@@ -833,7 +857,7 @@ fun CameraScreen(
                 }
             }
 
-            // (b) Debug A/B switches row (RES / FMT / DEL / PRED / BLEND / PRIO / RPRIO) + (c) Collapsible HUD Card
+            // (b) Debug diagnostics switches row (FMT / DEL / PRED / BLEND / PRIO / RPRIO / ANC / MASK / IRIS) + (c) Collapsible HUD Card
             if (isDebugEnabled) {
                 Spacer(modifier = Modifier.height(6.dp))
                 FlowRow(
@@ -846,43 +870,7 @@ fun CameraScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // 1. Resolution Mode toggle (SMALL default vs LEGACY)
-                    Surface(
-                        color = if (resolutionMode == com.example.engine.perception.AnalysisResolutionMode.SMALL) {
-                            Color(0xFF0284C7).copy(alpha = 0.88f)
-                        } else {
-                            Color(0xFF475569).copy(alpha = 0.88f)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .testTag("analysis_res_mode_toggle")
-                            .clickable {
-                                val next = if (resolutionMode == com.example.engine.perception.AnalysisResolutionMode.LEGACY) {
-                                    com.example.engine.perception.AnalysisResolutionMode.SMALL
-                                } else {
-                                    com.example.engine.perception.AnalysisResolutionMode.LEGACY
-                                }
-                                resolutionMode = next
-                                cameraController.setAnalysisResolutionMode(next, previewViewRef)
-                                debugOverlay.refreshCachedHudStringsIfNeeded(
-                                    faceState = cameraController.signalPipeline.getLatestState(),
-                                    fps = currentFps,
-                                    tier = currentTier,
-                                    force = true
-                                )
-                                hudTextRevision = debugOverlay.hudTextRevision
-                            }
-                    ) {
-                        Text(
-                            text = "RES:${resolutionMode.name}",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                        )
-                    }
-
-                    // 2. Output Format toggle (YUV_420_888 default vs RGBA_8888)
+                    // 1. Output Format toggle (YUV_420_888 default vs RGBA_8888)
                     Surface(
                         color = if (useRgbaFormat) Color(0xFF8B5CF6).copy(alpha = 0.88f) else Color(0xFF475569).copy(alpha = 0.88f),
                         shape = RoundedCornerShape(14.dp),
@@ -894,7 +882,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -909,7 +897,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 3. MediaPipe Delegate toggle (CPU default vs GPU, with GPU->CPU fallback indicator)
+                    // 2. MediaPipe Delegate toggle (CPU default vs GPU, with GPU->CPU fallback indicator)
                     Surface(
                         color = if (useGpuDelegate) Color(0xFFD97706).copy(alpha = 0.88f) else Color(0xFF475569).copy(alpha = 0.88f),
                         shape = RoundedCornerShape(14.dp),
@@ -922,7 +910,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -937,7 +925,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 4. Prediction ON/OFF toggle
+                    // 3. Prediction ON/OFF toggle
                     Surface(
                         color = if (isPredictionEnabled) Color(0xFF10B981).copy(alpha = 0.88f) else Color(0xFF64748B).copy(alpha = 0.88f),
                         shape = RoundedCornerShape(14.dp),
@@ -950,7 +938,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -965,7 +953,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 5. Face Blendshapes ON/OFF toggle (recreates landmarker on analysisExecutor with 3s warm-up)
+                    // 4. Face Blendshapes ON/OFF toggle (recreates landmarker on analysisExecutor with 3s warm-up)
                     Surface(
                         color = if (isBlendshapesDebugEnabled) Color(0xFF0D9488).copy(alpha = 0.88f) else Color(0xFF64748B).copy(alpha = 0.88f),
                         shape = RoundedCornerShape(14.dp),
@@ -977,7 +965,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -992,7 +980,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 6. Analysis/Conversion Thread Priority toggle (NORM default vs LOW)
+                    // 5. Analysis/Conversion Thread Priority toggle (NORM default vs LOW)
                     Surface(
                         color = if (useLowAnalysisPriority) Color(0xFFEC4899).copy(alpha = 0.88f) else Color(0xFF475569).copy(alpha = 0.88f),
                         shape = RoundedCornerShape(14.dp),
@@ -1004,7 +992,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -1019,7 +1007,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 7. GL Render Thread Priority toggle (NORM default vs HIGH)
+                    // 6. GL Render Thread Priority toggle (NORM default vs HIGH)
                     Surface(
                         color = if (useHighRenderPriority) Color(0xFFF59E0B).copy(alpha = 0.88f) else Color(0xFF475569).copy(alpha = 0.88f),
                         shape = RoundedCornerShape(14.dp),
@@ -1031,7 +1019,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -1046,43 +1034,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 8. Conversion Fast/Old Path toggle (CONV:FAST default vs CONV:OLD)
-                    Surface(
-                        color = if (conversionMode == com.example.engine.perception.ConversionMode.FAST) {
-                            Color(0xFF10B981).copy(alpha = 0.88f)
-                        } else {
-                            Color(0xFF475569).copy(alpha = 0.88f)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .testTag("conversion_mode_toggle")
-                            .clickable {
-                                val next = if (conversionMode == com.example.engine.perception.ConversionMode.FAST) {
-                                    com.example.engine.perception.ConversionMode.OLD
-                                } else {
-                                    com.example.engine.perception.ConversionMode.FAST
-                                }
-                                conversionMode = next
-                                cameraController.setConversionMode(next)
-                                debugOverlay.refreshCachedHudStringsIfNeeded(
-                                    faceState = cameraController.signalPipeline.getLatestState(),
-                                    fps = currentFps,
-                                    tier = currentTier,
-                                    force = true
-                                )
-                                hudTextRevision = debugOverlay.hudTextRevision
-                            }
-                    ) {
-                        Text(
-                            text = "CONV:${conversionMode.name}",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                        )
-                    }
-
-                    // 9. Resolved Anchor Markers toggle (ANC:OFF default vs ANC:ON)
+                    // 7. Resolved Anchor Markers toggle (ANC:OFF default vs ANC:ON)
                     Surface(
                         color = if (showResolvedAnchorMarkers) {
                             Color(0xFFDB2777).copy(alpha = 0.88f)
@@ -1108,43 +1060,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 10. Path Mode toggle (PATH:A default vs PATH:B single-scene GL)
-                    Surface(
-                        color = if (pathMode == com.example.engine.render.CompositionMode.SINGLE_SCENE_GL) {
-                            Color(0xFF0EA5E9).copy(alpha = 0.88f)
-                        } else {
-                            Color(0xFF475569).copy(alpha = 0.88f)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .testTag("path_mode_debug_toggle")
-                            .clickable {
-                                val next = if (pathMode == com.example.engine.render.CompositionMode.TRANSPARENT_OVERLAY) {
-                                    com.example.engine.render.CompositionMode.SINGLE_SCENE_GL
-                                } else {
-                                    com.example.engine.render.CompositionMode.TRANSPARENT_OVERLAY
-                                }
-                                pathMode = next
-                                cameraController.setPathMode(next, previewViewRef, glSurfaceView)
-                                debugOverlay.refreshCachedHudStringsIfNeeded(
-                                    faceState = cameraController.signalPipeline.getLatestState(),
-                                    fps = currentFps,
-                                    tier = currentTier,
-                                    force = true
-                                )
-                                hudTextRevision = debugOverlay.hudTextRevision
-                            }
-                    ) {
-                        Text(
-                            text = if (pathMode == com.example.engine.render.CompositionMode.SINGLE_SCENE_GL) "PATH:B" else "PATH:A",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                        )
-                    }
-
-                    // 11. Region Mask Viewer toggle (MASK:OFF -> EYES -> MOUTH -> IRIS -> SKIN)
+                    // 8. Region Mask Viewer toggle (MASK:OFF -> EYES -> MOUTH -> IRIS -> SKIN)
                     Surface(
                         color = if (maskDebugMode != com.example.engine.render.RegionMaskPass.DebugMaskMode.OFF) {
                             Color(0xFF059669).copy(alpha = 0.88f)
@@ -1161,7 +1077,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -1177,7 +1093,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // 12. Iris Analysis Size toggle (IRIS:480 default -> 640 -> 320 -> 480)
+                    // 9. Iris Analysis Size toggle (IRIS:480 default -> 640 -> 320 -> 480)
                     Surface(
                         color = if (cameraController.governor.isIrisTrackingRequired) {
                             Color(0xFF7C3AED).copy(alpha = 0.88f)
@@ -1192,7 +1108,7 @@ fun CameraScreen(
                                 debugOverlay.refreshCachedHudStringsIfNeeded(
                                     faceState = cameraController.signalPipeline.getLatestState(),
                                     fps = currentFps,
-                                    tier = currentTier,
+                                    planLabel = currentPlanLabel,
                                     force = true
                                 )
                                 hudTextRevision = debugOverlay.hudTextRevision
@@ -1293,23 +1209,31 @@ fun CameraScreen(
                 contentPadding = PaddingValues(horizontal = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // "None" option
+                // "None" option (locked during STARTING/RECORDING/STOPPING)
                 item {
                     FilterItem(
                         title = "Normal",
                         previewPath = null,
                         isSelected = selectedId == null,
-                        onClick = { filterRepository.deselectFilter() }
+                        onClick = {
+                            if (!isRecordingControlsLocked) {
+                                filterRepository.deselectFilter()
+                            }
+                        }
                     )
                 }
 
-                // Installed reference filters
+                // Installed reference filters (locked during STARTING/RECORDING/STOPPING)
                 items(installedFilters) { filter ->
                     FilterItem(
                         title = filter.name,
                         previewPath = filter.previewPath,
                         isSelected = filter.id == selectedId,
-                        onClick = { filterRepository.selectFilter(filter.id) }
+                        onClick = {
+                            if (!isRecordingControlsLocked) {
+                                filterRepository.selectFilterAsync(filter.id)
+                            }
+                        }
                     )
                 }
             }

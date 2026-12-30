@@ -452,7 +452,7 @@ class ProjectionCorrectnessUnitTest {
 
         val viewW = 900f
         val viewH = 1200f // Wide view: viewAspect = 0.75 > cropAspect = 0.5625
-        assertTrue(overlay.projectOverlayGeometry(state, viewW, viewH, fps = 60f, tier = "A"))
+        assertTrue(overlay.projectOverlayGeometry(state, viewW, viewH, fps = 60f, planLabel = "Normal"))
 
         val expectedViewFov = projParams.visibleViewFovYDeg(viewW / viewH)
         assertEquals(72.0f, overlay.lastUsedFovYCropDeg, 1e-4f)

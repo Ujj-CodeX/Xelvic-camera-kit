@@ -1,32 +1,21 @@
 package com.example.engine.capability
 
 import android.util.Log
-import com.example.BuildConfig
 import com.example.engine.scene.CompiledEffect
 
 /**
- * XACA runtime integration flag.
+ * XACA A01 — standalone XACA runtime constants.
  *
- * Temporary debug verification default: debug builds enable plan activation by default; release
- * builds remain OFF and the setter clamps to false outside debug, so production can never enter the
- * plan path implicitly. xfilter/3 packages still take the legacy path even when enabled, because
- * they have no xfilter/4 visual contract.
+ * XACA is the exclusive filter execution runtime in both debug and release builds. There is no
+ * feature flag to disable XACA or re-enter legacy filter activation/tier fallback.
  */
-object XacaFeatureFlags {
-    /** Compile-time build-type default (debug = enabled, release = disabled). */
-    val debugBuildDefaultEnabled: Boolean
-        get() = BuildConfig.DEBUG
-
-    @Volatile
-    var executionPlanActivationEnabled: Boolean = BuildConfig.DEBUG
-        set(value) {
-            field = value && BuildConfig.DEBUG
-        }
+object XacaRuntime {
+    const val EXCLUSIVE_XACA_ENABLED: Boolean = true
 }
 
 /**
- * Temporary X5 activation-verification diagnostics. Every decision line records: XACA enabled,
- * package id/schema, actual runtime path, planId, variantId and fallback reason (or `-`).
+ * XACA activation diagnostics. Every decision line records package id/schema, actual runtime path,
+ * planId, variantId and failure/rejection reason (or `-`).
  */
 object XacaRuntimeDiagnostics {
     const val TAG = "XacaActivation"
@@ -39,7 +28,7 @@ object XacaRuntimeDiagnostics {
         planId: String? = null,
         variantId: String? = null,
         fallbackReason: String? = null,
-        enabled: Boolean = XacaFeatureFlags.executionPlanActivationEnabled
+        enabled: Boolean = XacaRuntime.EXCLUSIVE_XACA_ENABLED
     ) {
         Log.i(
             TAG,
@@ -53,8 +42,10 @@ object XacaRuntimeDiagnostics {
 
 /**
  * Immutable runtime snapshot published atomically by the repository after genuine GPU readiness.
- * The package, compiled effect and pinned [ExecutionPlan] always travel together; legacy packages
- * have `executionPlan == null` and `activationGeneration == 0`.
+ *
+ * - Normal camera operates without a filter or execution plan ([EMPTY], [isNormal] == true).
+ * - Active filter execution always carries a compiled [effect] bound to an immutable
+ *   [executionPlan] ([isXacaPlan] == true).
  */
 data class RuntimeExecutionSnapshot(
     val filterId: String?,
@@ -67,7 +58,8 @@ data class RuntimeExecutionSnapshot(
     val planId: String? get() = executionPlan?.planId
     val contractHash: String? get() = executionPlan?.contractHash
     val variantId: String? get() = executionPlan?.variantId
-    val isXacaPlan: Boolean get() = executionPlan != null
+    val isXacaPlan: Boolean get() = effect != null && executionPlan != null
+    val isNormal: Boolean get() = effect == null && executionPlan == null
 
     companion object {
         val EMPTY = RuntimeExecutionSnapshot(null, null, null, null, 0L, 0L)

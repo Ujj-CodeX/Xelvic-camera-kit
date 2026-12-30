@@ -1,7 +1,5 @@
 package com.example
 
-import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometrySnapshot
 import com.example.engine.pkg.Compiler
 import com.example.engine.pkg.PackageValidator
@@ -611,10 +609,8 @@ class FaceMeshTextureStep8UnitTest {
         assertTrue(mat.protectLips)
         assertTrue(mat.protectMouthInterior)
 
-        // Verify tier texture size overrides (A=1024, B=512, C=256)
-        assertEquals(1024, TierPolicy.resolveEffectiveTier(compiled, PerformanceGovernor.Tier.A, 1024).textureMaxSize)
-        assertEquals(512, TierPolicy.resolveEffectiveTier(compiled, PerformanceGovernor.Tier.B, 1024).textureMaxSize)
-        assertEquals(256, TierPolicy.resolveEffectiveTier(compiled, PerformanceGovernor.Tier.C, 1024).textureMaxSize)
+        // Verify authored RuntimeVisualConfig texture bound
+        assertEquals(1024, com.example.engine.runtime.RuntimeVisualConfig.AUTHORED_DEFAULT.textureMaxSize)
 
         // 5. Execute RenderGraph + SceneEvaluator across frontal, smile, blink, and head turn poses
         val renderGraph = RenderGraph()

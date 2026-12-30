@@ -510,8 +510,7 @@ class FaceMeshOccluderParityUnitTest {
             signalBus = SignalBus(totalSlots = 0, derivedSignals = emptyList(), slotIndexMap = emptyMap()),
             behaviorRunner = BehaviorRunner(emptyList(), emptyList(), emptyList(), emptyList(), nodeCount = 2),
             anchorResolver = AnchorResolver(),
-            propertySlots = PropertySlots(nodeCount = 2),
-            tierOverrides = emptyMap()
+            propertySlots = PropertySlots(nodeCount = 2)
         )
 
         val visibleState = state.copy(

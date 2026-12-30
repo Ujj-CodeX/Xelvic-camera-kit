@@ -368,7 +368,7 @@ class Category10W4VerificationGatesUnitTest {
             "render/ModelRenderer.kt",
             "render/FacialTransferFrame.kt",
             "render/MaterialRegistry.kt",
-            "governor/FacialTransferPolicy.kt"
+            "runtime/RuntimeVisualConfig.kt"
         )
         for (rel in livePathSources) {
             val text = sourceText("src/main/java/com/example/engine/$rel")

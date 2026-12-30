@@ -174,7 +174,6 @@ class ModelRenderer {
         programs: MaterialRegistry,
         textureId: Int,
         clips: List<BehaviorRunner.CompiledClip> = emptyList(),
-        activeTier: String = "A",
         frontFacing: Boolean = false,
         normalMapTexId: Int = 0,
         metallicRoughnessMapTexId: Int = 0,
@@ -648,9 +647,6 @@ class ModelRenderer {
             for (blendPass in 0..1) {
                 for (glbNodeIndex in model.nodes.indices) {
                     val glbNode = model.nodes[glbNodeIndex]
-                    if (!isGlbNodeVisibleForTier(glbNode.name, activeTier)) {
-                        continue
-                    }
                     val primitives = model.meshesForGltfMeshIndex(glbNode.meshIndex)
                     if (primitives.isEmpty()) continue
 
@@ -727,7 +723,6 @@ class ModelRenderer {
         currentViewProjection: FloatArray,
         previousViewProjection: FloatArray,
         taa: TaaRenderer,
-        activeTier: String = "A",
         allMaterials: Map<String, CompiledMaterial> = emptyMap(),
         poseState: GlbPoseState? = null
     ): Int {
@@ -767,7 +762,6 @@ class ModelRenderer {
         if (model.nodes.isNotEmpty()) {
             for (glbNodeIndex in model.nodes.indices) {
                 val glbNode = model.nodes[glbNodeIndex]
-                if (!isGlbNodeVisibleForTier(glbNode.name, activeTier)) continue
                 val parentIndex = glbNode.parentIndex
                 // Rebuild from this node's root so a GLB instanced at several rigid nodes does not
                 // inherit the last colour-pass transform. Category 10 W2 (P-W2.5): with a poseState
@@ -830,16 +824,6 @@ class ModelRenderer {
             }
         }
         return draws
-    }
-
-    private fun isGlbNodeVisibleForTier(nodeName: String, tier: String): Boolean {
-        val lower = nodeName.lowercase()
-        return when (tier.uppercase()) {
-            "A" -> !lower.contains("lod_b") && !lower.contains("lod_c")
-            "B" -> !lower.contains("lod_a") && !lower.contains("lod_c")
-            "C" -> !lower.contains("lod_a") && !lower.contains("lod_b")
-            else -> true
-        }
     }
 
 }

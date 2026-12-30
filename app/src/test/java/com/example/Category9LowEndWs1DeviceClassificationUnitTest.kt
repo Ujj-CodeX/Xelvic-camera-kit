@@ -12,11 +12,11 @@ import org.junit.Test
 /**
  * Low-end performance correction — WS-1: entry-device capability classification.
  *
- * Pins the two halves of the capability plane:
- * - **Initial quality-tier selection:** RAM/core entry classification and a positively matched entry
- *   GPU start the device at Tier B. They never lower the ceiling — Tier A stays attainable.
- * - **Capability ceiling:** only a positively matched weak-GPU family (`GpuClass.LOW`) lowers the
- *   ceiling, one-way, to Tier B.
+ * XACA A01 migration: the legacy Tier A/B/C selector/ceiling is permanently retired. Device
+ * classification now selects only the non-tier tracker analysis starting size (entry devices and
+ * positively matched entry GPUs start at [PerformanceGovernor.ANALYSIS_SIZE_LOW_PX]) while the
+ * tracker can still promote to the full analysis size on sustained headroom. Visual appearance is
+ * owned exclusively by the pinned `ExecutionPlan` + certified runtime controls.
  *
  * Also pins the 4 GB-class RAM byte boundary and exact-token GPU matching (no broad family prefixes).
  */
@@ -83,91 +83,123 @@ class Category9LowEndWs1DeviceClassificationUnitTest {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Ceiling vs starting tier
+    // Entry starting analysis size vs full analysis size attainable
     // ---------------------------------------------------------------------------------------------
 
     @Test
-    fun entryDeviceStartsAtTierBButKeepsTierAAttainable() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.startingTier)
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
-        assertEquals("RAM/core entry classification must not lower the ceiling", PerformanceGovernor.Tier.A, gov.capability.ceilingTier)
-        assertEquals(PerformanceGovernor.Tier.A, gov.maxAttainableTier())
+    fun entryDeviceStartsAtLowAnalysisAndKeepsHighAnalysisAttainable() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
+        assertFalse("entry device starts below full analysis size", gov.isAtMaxQuality())
 
         driveSustainedHeadroom(gov, startMs = 10_000L, windows = 12, windowMs = 8_000L)
 
         assertEquals(
-            "An entry device must be able to promote to Tier A on sustained headroom",
-            PerformanceGovernor.Tier.A,
-            gov.currentTier
+            "An entry device must be able to promote to full analysis size on sustained headroom",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            gov.targetAnalysisSizePx
         )
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
         assertTrue(gov.isAtMaxQuality())
     }
 
     @Test
-    fun entryGpuProfileSelectsStartingTierWithoutLoweringTheCeiling() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
+    fun entryGpuProfileSelectsStartingAnalysisSizeWithoutRewritingCurrentSession() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = false,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.capability.startingAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
 
         gov.applyDeviceProfile(
             DeviceProfile.classify("Adreno (TM) 613", "Qualcomm"),
             nowMs = 10_000L
         )
 
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.startingTier)
-        assertEquals("An entry GPU must not permanently prohibit Tier A", PerformanceGovernor.Tier.A, gov.capability.ceilingTier)
-        assertEquals(PerformanceGovernor.Tier.A, gov.maxAttainableTier())
-        assertEquals("The runtime tier is not rewritten mid-session (D6)", PerformanceGovernor.Tier.A, gov.currentTier)
         assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
-        assertEquals(PerformanceGovernor.TEXTURE_MAX_MED, gov.capability.startingTextureMaxSize)
-
-        // The next session reset starts at B; promotion can still reach A.
-        gov.reset(nowMs = 20_000L)
-        assertEquals(PerformanceGovernor.Tier.B, gov.currentTier)
-        assertEquals(PerformanceGovernor.Tier.B, gov.composeEffectiveTier())
-        driveSustainedHeadroom(gov, startMs = 30_000L, windows = 12, windowMs = 8_000L)
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-    }
-
-    @Test
-    fun weakGpuCeilingIsOneWayAndEntryProfileCannotRaiseIt() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
-        gov.applyDeviceProfile(weakProfile("Adreno (TM) 506"), nowMs = 10_000L)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.ceilingTier)
-        assertEquals(PerformanceGovernor.Tier.B, gov.maxAttainableTier())
-
-        gov.applyDeviceProfile(DeviceProfile.classify("Adreno (TM) 613", "Qualcomm"), nowMs = 20_000L)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.ceilingTier)
-        gov.applyDeviceProfile(DeviceProfile.classify("Adreno (TM) 640", "Qualcomm"), nowMs = 30_000L)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.ceilingTier)
-        assertEquals(PerformanceGovernor.Tier.B, gov.maxAttainableTier())
-    }
-
-    @Test
-    fun contentFloorStillWinsOverEntryStartingTier() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
-        gov.packageMinTier = "A"
         assertEquals(
-            "A Lens's content floor lifts the entry starting tier to A",
-            PerformanceGovernor.Tier.A,
-            gov.composeEffectiveTier()
+            "The current session's tracker sizing is not rewritten mid-session (D6)",
+            PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX,
+            gov.targetAnalysisSizePx
         )
+
+        // The next session reset starts at the low analysis size; promotion can still reach 320.
+        gov.reset(nowMs = 20_000L)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
+        driveSustainedHeadroom(gov, startMs = 30_000L, windows = 12, windowMs = 8_000L)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+        assertTrue(gov.isAtMaxQuality())
+    }
+
+    @Test
+    fun weakGpuProfileDoesNotImposeATierCeilingOrAlterPlanOwnedVisualState() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
+        gov.applyDeviceProfile(weakProfile("Adreno (TM) 506"), nowMs = 10_000L)
+        assertEquals(DeviceProfile.GpuClass.LOW, gov.capability.gpuClass)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
+
+        // A later capable GPU probe cannot raise or lower a non-existent tier ceiling; the tracker
+        // policy remains the sole device-driven sizing authority.
+        gov.applyDeviceProfile(DeviceProfile.classify("Adreno (TM) 640", "Qualcomm"), nowMs = 20_000L)
+        assertEquals(DeviceProfile.GpuClass.HIGH, gov.capability.gpuClass)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
+        assertLegacyTierStateRetired()
+    }
+
+    @Test
+    fun legacyTierAndContentFloorStateAreRetired() {
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
+        assertLegacyTierStateRetired()
         gov.reset(nowMs = 10_000L)
-        // WS-2/S3-4: reset clears package-scoped content state; the new Lens's own floor still wins.
-        assertNull(gov.packageMinTier)
-        gov.packageMinTier = "A"
-        assertEquals(PerformanceGovernor.Tier.A, gov.composeEffectiveTier())
+        // Reset restores the device-level starting analysis size; there is no package tier floor.
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.targetAnalysisSizePx)
+        assertNull(CompiledEffectTierProbe.minTierField())
     }
 
     @Test
     fun capableDeviceBehaviourIsUnchanged() {
         val gov = PerformanceGovernor(context = null, isLowEndDevice = false)
-        val before = gov.capability
+        val before = gov.capability.startingAnalysisSizePx
         gov.applyDeviceProfile(DeviceProfile.classify("Adreno (TM) 640", "Qualcomm"), nowMs = 10_000L)
         gov.applyDeviceProfile(DeviceProfile.UNKNOWN, nowMs = 10_000L)
-        assertEquals(before, gov.capability)
-        assertEquals(PerformanceGovernor.Tier.A, gov.currentTier)
-        assertEquals(PerformanceGovernor.Tier.A, gov.maxAttainableTier())
+        assertEquals(before, gov.capability.startingAnalysisSizePx)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
+        assertTrue(gov.isAtMaxQuality())
+    }
+
+    private fun assertLegacyTierStateRetired() {
+        val fieldNames = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        for (legacy in listOf("currentTier", "packageMinTier", "activeTier", "tierOverrides", "ceilingTier")) {
+            assertFalse("PerformanceGovernor must not retain legacy tier state '$legacy'", legacy in fieldNames)
+        }
+        val methodNames = PerformanceGovernor::class.java.declaredMethods.map { it.name }.toSet()
+        for (legacy in listOf("composeEffectiveTier", "maxAttainableTier", "publishQualityPlan", "currentQualityPlan")) {
+            assertFalse("PerformanceGovernor must not retain legacy tier API '$legacy'", legacy in methodNames)
+        }
+    }
+
+    private object CompiledEffectTierProbe {
+        fun minTierField(): java.lang.reflect.Field? =
+            com.example.engine.scene.CompiledEffect::class.java.declaredFields
+                .firstOrNull { it.name == "minTier" }
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -41,23 +41,34 @@ class GovernorResetDeviceEnvironmentUnitTest {
 
     @Test
     fun resetPreservesTheCapabilityPlaneAndNeverExceedsItOnALowEndDevice() {
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = true)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.startingTier)
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = true,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
+        assertEquals(
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            gov.capability.startingAnalysisSizePx
+        )
 
-        // Drive the runtime tier up to A, then reset.
+        // A reset re-derives tracker sizing from the capability plane.
         gov.reset(nowMs = 10_000L)
         assertEquals(
-            "A reset must re-derive the runtime tier from the capability plane",
-            PerformanceGovernor.Tier.B,
-            gov.currentTier
+            "A reset must re-derive the tracker target from the capability plane",
+            PerformanceGovernor.ANALYSIS_SIZE_LOW_PX,
+            gov.targetAnalysisSizePx
         )
-        assertEquals(512, gov.maxTextureSize)
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
 
         // The capability plane itself is immutable and cannot be widened by a reset.
         assertTrue(gov.capability.isLowEndDevice)
-        assertEquals(PerformanceGovernor.Tier.B, gov.capability.startingTier)
-        assertEquals(512, gov.capability.startingTextureMaxSize)
-        assertEquals(PerformanceGovernor.Tier.A, gov.capability.ceilingTier)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_LOW_PX, gov.capability.startingAnalysisSizePx)
+        // A01: the legacy tier plane no longer exists.
+        val fields = PerformanceGovernor.DeviceCapability::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("startingTier" in fields)
+        assertFalse("ceilingTier" in fields)
+        assertFalse("startingTextureMaxSize" in fields)
+        assertFalse("ceilingTextureMaxSize" in fields)
     }
 
     @Test
@@ -112,24 +123,34 @@ class GovernorResetDeviceEnvironmentUnitTest {
         gov.reset(nowMs = now)
 
         var steps = 0
-        while (!gov.governorDisableTaa && steps < 12) {
+        while ((gov.targetTrackerCadenceHz > PerformanceGovernor.MIN_TRACKER_CADENCE_HZ ||
+                gov.targetAnalysisSizePx > PerformanceGovernor.ANALYSIS_SIZE_LOW_PX) && steps < 12
+        ) {
             now += PerformanceGovernor.DWELL_WINDOW_MS + 100L
             repeat(20) { gov.recordFrameDuration(durationMs = 45.0f, nowMs = now) }
             now += PerformanceGovernor.DEMOTE_DELAY_MS + 100L
+            gov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = now,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             gov.recordFrameDuration(durationMs = 45.0f, nowMs = now)
             steps++
         }
-        assertTrue("Precondition: session must be demoted", gov.governorDisableTaa)
+        assertTrue(
+            "Precondition: session tracker must be demoted",
+            gov.targetTrackerCadenceHz == PerformanceGovernor.MIN_TRACKER_CADENCE_HZ &&
+                gov.targetAnalysisSizePx == PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
 
         gov.reset(nowMs = now)
 
         // Session state — this is what a reset is for.
-        assertFalse(gov.governorDisableTaa)
-        assertFalse(gov.governorDisableMsaa)
-        assertFalse(gov.governorDisableOit)
         assertEquals(PerformanceGovernor.DegradationStep.NONE, gov.lastDegradationStep)
         assertEquals("none", gov.lastTransitionReason)
-        assertEquals(30, gov.targetTrackerCadenceHz)
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
+        assertEquals(PerformanceGovernor.ANALYSIS_SIZE_HIGH_PX, gov.targetAnalysisSizePx)
     }
 
     @Test
@@ -176,11 +197,11 @@ class GovernorResetDeviceEnvironmentUnitTest {
             ThermalMonitor.THERMAL_STATUS_MODERATE,
             gov.thermalStatus
         )
-        assertEquals(gov.capability.startingTier, gov.currentTier)
+        assertEquals(PerformanceGovernor.MAX_TRACKER_CADENCE_HZ, gov.targetTrackerCadenceHz)
         assertEquals(
-            "Runtime tier must never exceed the device's measured ceiling after a reset",
-            gov.capability.startingTextureMaxSize,
-            gov.maxTextureSize
+            "Tracker sizing after reset is re-derived from the capability plane and analysis floor",
+            maxOf(gov.capability.startingAnalysisSizePx, gov.minAnalysisLongEdgePx),
+            gov.targetAnalysisSizePx
         )
     }
 
@@ -314,27 +335,50 @@ class GovernorResetDeviceEnvironmentUnitTest {
     fun theGovernorReleasesTheLatchAndThenPromotesAfterSustainedClearance() {
         val clock = FakeClock()
         val monitor = monitorOn(clock, memory = { healthy() })
-        val gov = PerformanceGovernor(context = null, isLowEndDevice = false, thermalMonitor = monitor)
+        val gov = PerformanceGovernor(
+            context = null,
+            isLowEndDevice = false,
+            thermalMonitor = monitor,
+            minAnalysisLongEdgePx = PerformanceGovernor.ANALYSIS_SIZE_LOW_PX
+        )
         gov.reset(nowMs = 0L)
 
         monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
         gov.recordFrameDuration(durationMs = 45f, nowMs = clock.now)
         assertTrue(gov.isMemoryPressured)
 
-        // Demote to the floor while the device keeps being trimmed, which is what holds a real latch:
-        // without the repeated trims the sustained-clearance policy would (correctly) release it.
-        repeat(40) {
+        // Under memory pressure with demonstrated CPU/tracker contention, only the tracker safety
+        // knobs degrade; authored visuals are never touched.
+        repeat(12) {
             clock.advance(PerformanceGovernor.DWELL_WINDOW_MS + 100L)
             monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            gov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = clock.now,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             repeat(20) { gov.recordFrameDuration(durationMs = 45f, nowMs = clock.now) }
             clock.advance(PerformanceGovernor.DEMOTE_DELAY_MS + 100L)
             monitor.reportMemoryTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            gov.reportFrameAttribution(
+                displayCapped = false,
+                cadenceMs = Float.NaN,
+                atMs = clock.now,
+                loadCause = PerformanceGovernor.LoadCause.CPU_BOUND
+            )
             gov.recordFrameDuration(durationMs = 45f, nowMs = clock.now)
         }
-        assertTrue("precondition: the device is degraded", gov.governorDisableTaa)
+        val degradedCadence = gov.targetTrackerCadenceHz
+        assertTrue(
+            "precondition: the tracker must be degraded under pressure + contention",
+            degradedCadence < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ
+        )
         assertTrue("precondition: the latch is still held", gov.isMemoryPressured)
-        val floorScore = qualityScore(gov)
-        assertTrue("precondition: quality is reduced", floorScore > 0)
+        val legacyFields = PerformanceGovernor::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("governorDisableTaa" in legacyFields)
+        assertFalse("governorDisableMsaa" in legacyFields)
+        assertFalse("governorDisableOit" in legacyFields)
 
         // The trims stop and the platform shows clearance. Enough wall time to clear both the
         // sustained window and the promotion back-off schedule (up to 30 s).
@@ -344,25 +388,9 @@ class GovernorResetDeviceEnvironmentUnitTest {
         }
         assertFalse("the release must reach the governor", gov.isMemoryPressured)
         assertTrue(
-            "with the latch cleared the governor must restore quality (score $floorScore -> ${qualityScore(gov)})",
-            qualityScore(gov) < floorScore
+            "with the latch cleared the governor must promote the tracker back ($degradedCadence -> ${gov.targetTrackerCadenceHz})",
+            gov.targetTrackerCadenceHz > degradedCadence
         )
-    }
-
-    /**
-     * How many quality features are currently shed. Promotion runs in reverse priority order, so the
-     * first steps restore occluders rather than the tier — asserting on one field would miss them.
-     */
-    private fun qualityScore(gov: PerformanceGovernor): Int {
-        var score = 0
-        if (gov.governorDisableTaa) score++
-        if (gov.governorDisableMsaa) score++
-        if (gov.governorDisableOit) score++
-        if (gov.currentTier != gov.capability.startingTier) score++
-        if (gov.targetTrackerCadenceHz < PerformanceGovernor.MAX_TRACKER_CADENCE_HZ) score++
-        if (gov.occluderLatSegments < 16) score++
-        if (gov.occluderLonSegments < 24) score++
-        return score
     }
 
     /**

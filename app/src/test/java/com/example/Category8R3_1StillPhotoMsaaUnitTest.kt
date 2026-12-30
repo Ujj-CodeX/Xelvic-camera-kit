@@ -3,8 +3,6 @@ package com.example
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.opengl.Matrix
-import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.photo.OffscreenRenderer
 import com.example.engine.pkg.Compiler
 import com.example.engine.render.MsaaPolicy
@@ -40,12 +38,8 @@ class Category8R3_1StillPhotoMsaaUnitTest {
     @Test
     fun stillMsaa_usesTheLiveSamplePolicy() {
         val effect = compile(msaaManifest(with3D = true, samples = 4, strategy = "always"))
-        // Live and still share MsaaPolicy.resolveSamples with the effective tier's disableMsaa.
         assertEquals(4, MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = false))
         assertEquals(1, MsaaPolicy.resolveSamples(effect, tierDisablesMsaa = true))
-
-        val tierC = TierPolicy.resolveEffectiveTier(effect, PerformanceGovernor.Tier.C, 1024)
-        assertEquals(1, MsaaPolicy.resolveSamples(effect, tierC.disableMsaa))
 
         val twoD = compile(msaaManifest(with3D = false, samples = 4, strategy = "whenRequired"))
         assertEquals("2D-only still must not request MSAA under whenRequired", 1, MsaaPolicy.resolveSamples(twoD))

@@ -16,8 +16,7 @@ import com.example.engine.scene.FaceRenderInstance
 import com.example.engine.scene.SceneEvaluator
 import com.example.engine.scene.FacialTransfer
 import com.example.engine.scene.FacialTransferContourPlan
-import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
+import com.example.engine.runtime.RuntimeVisualConfig
 import com.example.engine.signal.FaceLifecycle
 import com.example.engine.signal.FacePoseAdapter
 import com.example.engine.signal.FaceState
@@ -559,7 +558,7 @@ class Category10W4ContourTransferUnitTest {
         graph.render(
             effect = runtime0, faceState = state0, evaluator = eval0,
             viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(runtime0, PerformanceGovernor.Tier.A),
+            visualConfig = RuntimeVisualConfig.AUTHORED_DEFAULT,
             additionalInstances = listOf(FaceRenderInstance(runtime1, state1, eval1))
         )
         assertEquals(listOf(0, 1), graph.lastContourTransferFaceIndices)
@@ -569,21 +568,11 @@ class Category10W4ContourTransferUnitTest {
         assertTrue(graph.lastContourTransferInnerFor(0) == null)
         assertTrue("contour mode does not populate the legacy frame table", graph.lastCharacterTransferFaceIndices.isEmpty())
 
-        // Tier C disablePasses -> no contour resolved (authored fallback).
+        // Single-face render under RuntimeVisualConfig resolves face 0 contour cleanly.
         graph.render(
             effect = runtime0, faceState = state0, evaluator = eval0,
             viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(runtime0, PerformanceGovernor.Tier.C),
-            additionalInstances = listOf(FaceRenderInstance(runtime1, state1, eval1))
-        )
-        assertTrue(graph.lastContourTransferFaceIndices.isEmpty())
-        assertFalse(graph.sprites.lastTransferActive)
-
-        // Re-enable Tier A -> contour resolves again.
-        graph.render(
-            effect = runtime0, faceState = state0, evaluator = eval0,
-            viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(runtime0, PerformanceGovernor.Tier.A)
+            visualConfig = RuntimeVisualConfig.AUTHORED_DEFAULT
         )
         assertEquals(listOf(0), graph.lastContourTransferFaceIndices)
 
@@ -591,7 +580,7 @@ class Category10W4ContourTransferUnitTest {
         graph.render(
             effect = runtime0, faceState = state0.copy(landmarks = null), evaluator = eval0,
             viewportWidth = 64, viewportHeight = 64, cameraColorTextureId = 78,
-            tierConfig = TierPolicy.resolveEffectiveTier(runtime0, PerformanceGovernor.Tier.A)
+            visualConfig = RuntimeVisualConfig.AUTHORED_DEFAULT
         )
         assertTrue(graph.lastContourTransferFaceIndices.isEmpty())
         assertFalse(graph.sprites.lastTransferActive)

@@ -359,22 +359,39 @@ class Category9Phase2BudgetContractUnitTest {
             val json = JSONObject(File(dir, "manifest.json").readText())
             if (json.optJSONObject("budgets") != null) declaring++
 
-            // Removing `budgets` reproduces the pre-P2.1 input exactly: the key was already an
-            // allowed top-level field, and no other check ever looked inside it.
+            // For legacy xfilter/3 packages, removing `budgets` reproduces the pre-P2.1 input
+            // exactly. For xfilter/4 the contract now makes a non-empty typed `budgets` object
+            // mandatory, so removing it must fail closed with that explicit reason.
+            val schema = json.optString("schema", "")
             val withoutBudgets = JSONObject(json.toString()).apply { remove("budgets") }
             val withResult = PackageValidator.validateManifest(json)
             val withoutResult = PackageValidator.validateManifest(withoutBudgets)
 
-            assertEquals(
-                "${dir.name}: P2.1 must not change whether this package is accepted",
-                withoutResult.isValid,
-                withResult.isValid
-            )
-            assertEquals(
-                "${dir.name}: P2.1 must not change the rejection reason either",
-                withoutResult.errorReason,
-                withResult.errorReason
-            )
+            if (schema == "xfilter/4") {
+                assertFalse(
+                    "${dir.name}: xfilter/4 without budgets must be rejected",
+                    withoutResult.isValid
+                )
+                assertTrue(
+                    "${dir.name}: rejection must name the mandatory budgets contract: ${withoutResult.errorReason}",
+                    withoutResult.errorReason?.contains("requires a non-empty typed 'budgets' object") == true
+                )
+                assertTrue(
+                    "${dir.name}: xfilter/4 with declared budgets must validate: ${withResult.errorReason}",
+                    withResult.isValid
+                )
+            } else {
+                assertEquals(
+                    "${dir.name}: P2.1 must not change whether this package is accepted",
+                    withoutResult.isValid,
+                    withResult.isValid
+                )
+                assertEquals(
+                    "${dir.name}: P2.1 must not change the rejection reason either",
+                    withoutResult.errorReason,
+                    withResult.errorReason
+                )
+            }
         }
         assertTrue(
             "The corpus is expected to contain declaring packages (§0.3 of the Phase 2 plan)",
@@ -392,7 +409,16 @@ class Category9Phase2BudgetContractUnitTest {
 
             val validation = PackageValidator.validateManifest(json)
             assertTrue("${dir.name} declares budgets and must validate: ${validation.errorReason}", validation.isValid)
-            assertTrue("${dir.name} declares only known keys", validation.warnings.isEmpty())
+            // Unknown budget keys fail closed on xfilter/3 and xfilter/4; the only legitimate
+            // warning on a bundled declaring package is an experimental-variant notice.
+            assertTrue(
+                "${dir.name} declares only known budget keys (warnings: ${validation.warnings})",
+                validation.warnings.none { it.startsWith("budget.") || it.contains("budgets") }
+            )
+            assertTrue(
+                "${dir.name} unexpected validation warnings: ${validation.warnings}",
+                validation.warnings.all { it.startsWith("xaca.variant.experimental:") }
+            )
 
             val parsed = PackageBudgets.parse(json)
             for (key in CompiledBudgets.KEYS) {

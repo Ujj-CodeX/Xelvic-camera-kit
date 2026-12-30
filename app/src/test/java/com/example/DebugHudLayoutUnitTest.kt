@@ -236,7 +236,7 @@ class DebugHudLayoutUnitTest {
         )
 
         // First call at t = 1.0s refreshes all cached strings and increments hudTextRevision to 1
-        val refreshed1 = overlay.refreshCachedHudStringsIfNeeded(faceState, fps = 59.8f, tier = "A")
+        val refreshed1 = overlay.refreshCachedHudStringsIfNeeded(faceState, fps = 59.8f, planLabel = "Normal")
         assertTrue(refreshed1)
         assertEquals(1, overlay.hudTextRevision)
         assertTrue(overlay.cachedGovWarmupLine.contains("demote:frameP95=38.2ms"))
@@ -247,18 +247,18 @@ class DebugHudLayoutUnitTest {
         // Subsequent frame 16ms later (< 500ms refresh interval) must NOT reformat strings or increment hudTextRevision
         fakeNowNs += 16_666_667L
         val modifiedState = faceState.copy(yawDeg = 25.0f)
-        val refreshedEarly = overlay.refreshCachedHudStringsIfNeeded(modifiedState, fps = 45.0f, tier = "B")
+        val refreshedEarly = overlay.refreshCachedHudStringsIfNeeded(modifiedState, fps = 45.0f, planLabel = "universal")
         assertFalse("HUD strings must not reformat inside 500ms (~2 Hz) window", refreshedEarly)
         assertEquals(1, overlay.hudTextRevision)
         assertTrue("Pose line must remain cached until 500ms expires", overlay.cachedPoseLine.contains("Y:5.2"))
 
         // Advance past 500ms (~2 Hz interval) -> refreshes cached strings and increments hudTextRevision to 2
         fakeNowNs += LatencyProbe.DEFAULT_HUD_REFRESH_INTERVAL_NS
-        val refreshedAfter500ms = overlay.refreshCachedHudStringsIfNeeded(modifiedState, fps = 45.0f, tier = "B")
+        val refreshedAfter500ms = overlay.refreshCachedHudStringsIfNeeded(modifiedState, fps = 45.0f, planLabel = "universal")
         assertTrue(refreshedAfter500ms)
         assertEquals(2, overlay.hudTextRevision)
         assertTrue(overlay.cachedPoseLine.contains("Y:25.0"))
-        assertTrue(overlay.cachedCameraLine.contains("Tier B"))
+        assertTrue(overlay.cachedCameraLine.contains("Plan universal"))
     }
 
     @Test

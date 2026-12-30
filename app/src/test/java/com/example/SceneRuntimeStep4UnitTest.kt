@@ -364,12 +364,5 @@ class SceneRuntimeStep4UnitTest {
         assertEquals(150L, compiled.lifecyclePolicy.holdMs)
         assertEquals(200L, compiled.lifecyclePolicy.fadeMs)
         assertEquals("hideAndReset", compiled.lifecyclePolicy.afterFade)
-
-        // Appendix A condition 8: Tier C overrides
-        val tierC = compiled.tierOverrides["C"]
-        assertNotNull("Tier C overrides must be compiled", tierC)
-        assertTrue(tierC!!.disabledBehaviors.contains("smile_swell"))
-        assertTrue(tierC.disabledBehaviors.contains("head_inertia"))
-        assertTrue(tierC.disabledBehaviors.contains("burst_on_open"))
     }
 }

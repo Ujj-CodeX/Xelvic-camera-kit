@@ -4,8 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.opengl.Matrix
 import com.example.engine.capture.AnalysisFrame
-import com.example.engine.governor.PerformanceGovernor
-import com.example.engine.governor.TierPolicy
 import com.example.engine.perception.FaceGeometryProvider
 import com.example.engine.perception.FaceGeometrySnapshot
 import com.example.engine.perception.ProviderConfig
@@ -608,40 +606,18 @@ class PostProcessingStep10UnitTest {
         assertEquals("colorGrade", gradeNode.postEffect)
         assertEquals(0.18f, gradeNode.postParams["warmth"] ?: 0f, 1e-4f)
 
-        // 3. Verify Tier C disables expensive skinSoften pass while keeping colorGrade active
+        // 3. Verify authored execution executes both skinSoften and colorGrade in order
         val faceState = buildSyntheticFaceState()
         val evaluator = SceneEvaluator(maxNodes = 64)
         val renderGraph = RenderGraph()
 
-        compiled.activeTier = "C"
-        val tierCEffective = TierPolicy.resolveEffectiveTier(compiled, PerformanceGovernor.Tier.C, 256)
         compiled.signalBus.evaluate(faceState, 0.5f)
         compiled.behaviorRunner.step(
             dt = 0.016f,
             signalBus = compiled.signalBus,
             faceState = faceState,
             slots = compiled.propertySlots,
-            nowMs = 500L,
-            disabledBehaviors = tierCEffective.disabledBehaviors,
-            hiddenNodes = tierCEffective.hideNodes
-        )
-        evaluator.evaluate(compiled, faceState, compiled.propertySlots)
-        renderGraph.render(compiled, faceState, evaluator, 1080, 1920)
-        assertEquals(1, renderGraph.lastRenderedPostCount)
-        assertEquals("beauty_warm_grade", renderGraph.post.lastExecutedPasses.single().nodeId)
-
-        // 4. Verify Tier A executes both skinSoften and colorGrade in order
-        compiled.activeTier = "A"
-        val tierAEffective = TierPolicy.resolveEffectiveTier(compiled, PerformanceGovernor.Tier.A, 1024)
-        compiled.signalBus.evaluate(faceState, 0.5f)
-        compiled.behaviorRunner.step(
-            dt = 0.016f,
-            signalBus = compiled.signalBus,
-            faceState = faceState,
-            slots = compiled.propertySlots,
-            nowMs = 500L,
-            disabledBehaviors = tierAEffective.disabledBehaviors,
-            hiddenNodes = tierAEffective.hideNodes
+            nowMs = 500L
         )
         evaluator.evaluate(compiled, faceState, compiled.propertySlots)
         renderGraph.render(compiled, faceState, evaluator, 1080, 1920)

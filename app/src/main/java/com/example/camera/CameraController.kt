@@ -404,8 +404,57 @@ class CameraController(
         }, ContextCompat.getMainExecutor(context))
     }
 
+    /** A05: recording lifecycle lock & pinned tracker requirements so recording never drifts. */
+    private val recordingControlLock = Any()
+
+    @Volatile
+    var recordingPhase: com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase =
+        com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+        private set
+
+    /** True during STARTING, RECORDING, or STOPPING; blocks lens flip & live tracker drift. */
+    val isRecordingMutationLocked: Boolean
+        get() = recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+
+    private var hasPinnedRecordingTrackerEffect: Boolean = false
+    private var pinnedRecordingTrackerEffect: CompiledEffect? = null
+    private var latestLiveEffectForTracker: CompiledEffect? = null
+
     fun applyEffectRequirements(effect: CompiledEffect?) {
-        cameraSession.applyEffectRequirements(effect)
+        val effectToApply: CompiledEffect? = synchronized(recordingControlLock) {
+            latestLiveEffectForTracker = effect
+            if (hasPinnedRecordingTrackerEffect) {
+                pinnedRecordingTrackerEffect
+            } else {
+                effect
+            }
+        }
+        cameraSession.applyEffectRequirements(effectToApply)
+    }
+
+    private fun pinTrackerRequirementsForRecording(pinnedEffect: CompiledEffect?) {
+        synchronized(recordingControlLock) {
+            hasPinnedRecordingTrackerEffect = true
+            pinnedRecordingTrackerEffect = pinnedEffect
+        }
+        cameraSession.applyEffectRequirements(pinnedEffect)
+    }
+
+    private fun releaseTrackerRequirementsAfterRecording() {
+        val restored: CompiledEffect? = synchronized(recordingControlLock) {
+            hasPinnedRecordingTrackerEffect = false
+            pinnedRecordingTrackerEffect = null
+            latestLiveEffectForTracker
+        }
+        cameraSession.applyEffectRequirements(restored)
+    }
+
+    /** A05: called when lifecycle interruption auto-stops recording on the GL view. */
+    fun onRecordingAutoStopped() {
+        synchronized(recordingControlLock) {
+            recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+        }
+        releaseTrackerRequirementsAfterRecording()
     }
 
     fun onPause() {
@@ -471,6 +520,10 @@ class CameraController(
 
     @OptIn(TransformExperimental::class)
     fun toggleCamera(previewView: PreviewView) {
+        if (isRecordingMutationLocked) {
+            Log.i(TAG, "Ignoring camera flip while recording phase=$recordingPhase")
+            return
+        }
         val nextFront = !_isFrontCamera.value
         _isFrontCamera.value = nextFront
         // Clear cached PreviewView transform immediately on lens switch so stale lens transform is not reused
@@ -629,6 +682,27 @@ class CameraController(
         height: Int = cachedPreviewHeight.coerceAtLeast(2)
     ): Boolean {
         val view = glView ?: return false
+        synchronized(recordingControlLock) {
+            if (recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE) {
+                return false
+            }
+            recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING
+        }
+        val pinnedGeometry = com.example.engine.capture.VideoRecorderPipeline.PinnedCameraGeometry(
+            isFrontCamera = _isFrontCamera.value,
+            displayRotationDegrees = cameraSession.displayRotationDegrees,
+            bindGeneration = bindGeneration,
+            viewportWidth = width,
+            viewportHeight = height
+        )
+        val pin = view.beginRecordingSession(pinnedGeometry)
+        if (pin == null) {
+            synchronized(recordingControlLock) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+            }
+            return false
+        }
+        pinTrackerRequirementsForRecording(pin.effect)
         if (pathMode != CompositionMode.SINGLE_SCENE_GL) {
             pathModeBeforeRecording = pathMode
             setPathMode(CompositionMode.SINGLE_SCENE_GL, previewView, view)
@@ -642,11 +716,22 @@ class CameraController(
             enableAudio = enableAudio,
             useHardwareCodec = true
         )
-        val started = view.startVideoRecording(config)
-        if (!started && pathModeBeforeRecording != null) {
-            val restore = pathModeBeforeRecording!!
-            pathModeBeforeRecording = null
-            setPathMode(restore, previewView, view)
+        val started = view.startVideoRecorderOnCurrentThread(config, pin.sessionId)
+        if (started) {
+            synchronized(recordingControlLock) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING
+            }
+            view.onVideoRecordingStarted()
+        } else {
+            synchronized(recordingControlLock) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+            }
+            releaseTrackerRequirementsAfterRecording()
+            if (pathModeBeforeRecording != null) {
+                val restore = pathModeBeforeRecording!!
+                pathModeBeforeRecording = null
+                setPathMode(restore, previewView, view)
+            }
         }
         return started
     }
@@ -654,10 +739,10 @@ class CameraController(
     /**
      * Non-blocking recording start for the UI thread.
      *
-     * The path-mode switch stays on the main thread; `MediaCodec`/`AudioRecord`/`MediaMuxer`
-     * initialization runs on [recordingInitExecutor], and the result/activation is posted back to
-     * the main thread. Existing synchronous [startVideoRecording] remains for tests and callers that
-     * explicitly want blocking initialization.
+     * A05: pins the complete recording session (snapshot including explicit Normal, certified
+     * runtime-control state, camera geometry, resource leases and tracker requirements) atomically
+     * on the caller thread BEFORE dispatching `MediaCodec`/`AudioRecord`/`MediaMuxer`
+     * initialization to [recordingInitExecutor].
      */
     fun startVideoRecordingAsync(
         outputFile: java.io.File,
@@ -672,6 +757,29 @@ class CameraController(
             onComplete(false)
             return
         }
+        synchronized(recordingControlLock) {
+            if (recordingPhase != com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE) {
+                onComplete(false)
+                return
+            }
+            recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STARTING
+        }
+        val pinnedGeometry = com.example.engine.capture.VideoRecorderPipeline.PinnedCameraGeometry(
+            isFrontCamera = _isFrontCamera.value,
+            displayRotationDegrees = cameraSession.displayRotationDegrees,
+            bindGeneration = bindGeneration,
+            viewportWidth = width,
+            viewportHeight = height
+        )
+        val pin = view.beginRecordingSession(pinnedGeometry)
+        if (pin == null) {
+            synchronized(recordingControlLock) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+            }
+            onComplete(false)
+            return
+        }
+        pinTrackerRequirementsForRecording(pin.effect)
         if (pathMode != CompositionMode.SINGLE_SCENE_GL) {
             pathModeBeforeRecording = pathMode
             setPathMode(CompositionMode.SINGLE_SCENE_GL, previewView, view)
@@ -688,24 +796,38 @@ class CameraController(
         try {
             recordingInitExecutor.execute {
                 val started = try {
-                    view.startVideoRecorderOnCurrentThread(config)
+                    view.startVideoRecorderOnCurrentThread(config, pin.sessionId)
                 } catch (_: Throwable) {
+                    view.abortStartingRecordingSession(pin.sessionId)
                     false
                 }
                 mainHandler.post {
-                    if (started) {
+                    if (started && view.recordingPhase == com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING) {
+                        synchronized(recordingControlLock) {
+                            recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.RECORDING
+                        }
                         view.onVideoRecordingStarted()
+                        onComplete(true)
                     } else {
+                        synchronized(recordingControlLock) {
+                            recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+                        }
+                        releaseTrackerRequirementsAfterRecording()
                         val restore = pathModeBeforeRecording
                         pathModeBeforeRecording = null
                         if (restore != null && restore != pathMode) {
                             setPathMode(restore, previewView, view)
                         }
+                        onComplete(false)
                     }
-                    onComplete(started)
                 }
             }
         } catch (_: Throwable) {
+            view.abortStartingRecordingSession(pin.sessionId)
+            synchronized(recordingControlLock) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+            }
+            releaseTrackerRequirementsAfterRecording()
             val restore = pathModeBeforeRecording
             pathModeBeforeRecording = null
             if (restore != null && restore != pathMode) {
@@ -716,21 +838,30 @@ class CameraController(
     }
 
     /**
-     * Stops active GPU + AAC video recording and restores the user's previous `pathMode` if it was
-     * temporarily switched to `SINGLE_SCENE_GL` for recording.
+     * Stops active GPU + AAC video recording, releases leases/pins, restores tracker requirements,
+     * and restores the user's previous `pathMode` if it was temporarily switched to `SINGLE_SCENE_GL`.
      */
     fun stopVideoRecording(
         previewView: PreviewView?,
         glView: com.example.engine.render.XelvicGlSurfaceView?
     ): com.example.engine.capture.VideoRecorderPipeline.RecordingResult? {
         val view = glView ?: return null
-        val res = view.stopVideoRecording()
-        val restore = pathModeBeforeRecording
-        pathModeBeforeRecording = null
-        if (restore != null && restore != pathMode) {
-            setPathMode(restore, previewView, view)
+        synchronized(recordingControlLock) {
+            recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.STOPPING
         }
-        return res
+        return try {
+            view.stopVideoRecording()
+        } finally {
+            val restore = pathModeBeforeRecording
+            pathModeBeforeRecording = null
+            if (restore != null && restore != pathMode) {
+                setPathMode(restore, previewView, view)
+            }
+            synchronized(recordingControlLock) {
+                recordingPhase = com.example.engine.capture.VideoRecorderPipeline.RecordingSessionPhase.IDLE
+            }
+            releaseTrackerRequirementsAfterRecording()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -868,16 +999,22 @@ class CameraController(
                     } catch (_: Throwable) {
                         null
                     }
-                    val cropW = cropRect?.width()?.takeIf { it > 0 } ?: imageProxy.width.coerceAtLeast(1)
-                    val cropH = cropRect?.height()?.takeIf { it > 0 } ?: imageProxy.height.coerceAtLeast(1)
-                    val rotNorm = FacePoseAdapter.normalizeRotationDegrees(rot)
-                    val uprightCropW = if (rotNorm == 90 || rotNorm == 270) cropH else cropW
-                    val uprightCropH = if (rotNorm == 90 || rotNorm == 270) cropW else cropH
-                    val cropAspect = uprightCropW.toFloat() / uprightCropH.toFloat().coerceAtLeast(1f)
-
                     val viewW = cachedPreviewWidth.coerceAtLeast(1)
                     val viewH = cachedPreviewHeight.coerceAtLeast(1)
-                    val viewAspect = viewW.toFloat() / viewH.toFloat()
+                    // A07: derive oriented crop size and fallback FILL_CENTER transform from the
+                    // single shared CameraViewportGeometry descriptor.
+                    val analysisGeometry = com.example.engine.capture.CameraViewportGeometry.forAnalysisFrame(
+                        bufferWidth = imageProxy.width,
+                        bufferHeight = imageProxy.height,
+                        cropRect = cropRect,
+                        rotationDegrees = rot,
+                        viewportWidth = viewW,
+                        viewportHeight = viewH,
+                        isFrontCamera = frameIsFront
+                    )
+                    val (orientedCropWFloat, orientedCropHFloat) = analysisGeometry.orientedCropDimensions()
+                    val uprightCropW = orientedCropWFloat.toInt().coerceAtLeast(1)
+                    val uprightCropH = orientedCropHFloat.toInt().coerceAtLeast(1)
 
                     val previewOutTransform = cachedPreviewOutputTransform
                     var composedWithCameraX = false
@@ -902,12 +1039,7 @@ class CameraController(
                     }
 
                     if (!composedWithCameraX) {
-                        FacePoseAdapter.computeManualFillCenterImageToViewTransform(
-                            cropAspectRatio = cropAspect,
-                            viewAspectRatio = viewAspect,
-                            isFrontCamera = frameIsFront,
-                            outMatrix9 = reusableImageToViewFloats
-                        )
+                        analysisGeometry.computeAnalysisImageToViewTransform(reusableImageToViewFloats)
                     }
 
                     submittedToSession = true
@@ -988,22 +1120,29 @@ class CameraController(
         }
     }
 
+    /** A08 test seam: allows injecting deterministic JPEG decode failures in headless tests. */
+    internal var jpegDecoderForTest: ((ByteArray) -> Bitmap?)? = null
+
     /**
-     * Captures a photograph via CameraX `ImageCapture` and processes it on the dedicated photo
-     * background worker via `StillPipeline.processStillPhoto`.
+     * A08: explicit still-photo capture returning [StillPipeline.CaptureOutcome] (`Success`,
+     * `NoFaceRetake`, or `Failed`).
+     * - Never fabricates a blank bitmap when JPEG decoding fails.
+     * - Never uses unreliable `PreviewView.bitmap` fallback when in `SINGLE_SCENE_GL` mode.
+     * - Propagates XACA visual-contract fidelity failures so degraded captures are never saved.
      */
-    suspend fun capturePhoto(
+    suspend fun capturePhotoOutcome(
         activeEffect: CompiledEffect?,
         previewBitmap: Bitmap? = null,
         glOverlayBitmap: Bitmap? = null,
         targetAspectRatio: Float? = 9f / 16f,
         runtimeSnapshot: com.example.engine.capability.RuntimeExecutionSnapshot? = null,
         runtimeControlState: com.example.engine.runtime.RuntimeControlState? = null
-    ): StillPipeline.PhotoResult? = withContext(photoWorkerDispatcher) {
+    ): StillPipeline.CaptureOutcome = withContext(photoWorkerDispatcher) {
         // BUG-09: freeze the camera configuration at capture submission. The callback must never
         // read mutable lens/generation state that may have changed while the capture was in flight.
         val captureGeneration = bindGeneration
         val captureIsFront = _isFrontCamera.value
+        val capturePathMode = pathMode
         // X5.1: pin the execution-plan/effect snapshot at capture request time, before any delay
         // in CameraX capture or photo-worker processing.
         val pinnedSnapshot = runtimeSnapshot
@@ -1012,59 +1151,74 @@ class CameraController(
         val pinnedRuntimeControlState = runtimeControlState
         val capture = imageCapture
         if (capture != null) {
-            val capturedResult = kotlinx.coroutines.suspendCancellableCoroutine<StillPipeline.PhotoResult?> { continuation ->
+            val capturedOutcome = kotlinx.coroutines.suspendCancellableCoroutine<StillPipeline.CaptureOutcome> { continuation ->
                 capture.takePicture(
                     photoWorkerExecutor,
                     object : ImageCapture.OnImageCapturedCallback() {
                         override fun onCaptureSuccess(image: ImageProxy) {
                             try {
-                                if (captureGeneration != bindGeneration) {
-                                    // Stale capture from a superseded camera bind: reject without
-                                    // substituting preview pose.
-                                    continuation.resume(null) {}
-                                    return
-                                }
-                                val rawBitmap = imageProxyToRawBitmap(image)
-                                val rotation = image.imageInfo.rotationDegrees
-                                val photoResult = stillPipeline.processStillPhoto(
-                                    rawCaptureBitmap = rawBitmap,
-                                    effect = pinnedEffect,
-                                    isFrontCamera = captureIsFront,
-                                    rotationDegrees = rotation,
-                                    targetAspectRatio = targetAspectRatio,
-                                    sourceAlreadyMirrored = false,
-                                    previewFaceStateToIgnore = signalPipeline.getLatestState(),
-                                    governor = governor,
-                                    runtimeSnapshot = pinnedSnapshot,
-                                    runtimeControlState = pinnedRuntimeControlState
+                                val outcome = processCapturedImageProxy(
+                                    image = image,
+                                    captureGeneration = captureGeneration,
+                                    captureIsFront = captureIsFront,
+                                    pinnedEffect = pinnedEffect,
+                                    pinnedSnapshot = pinnedSnapshot,
+                                    pinnedRuntimeControlState = pinnedRuntimeControlState,
+                                    targetAspectRatio = targetAspectRatio
                                 )
-                                if (rawBitmap !== photoResult.bitmap && !rawBitmap.isRecycled) {
-                                    rawBitmap.recycle()
-                                }
-                                continuation.resume(photoResult) {}
+                                continuation.resume(outcome) {}
                             } catch (e: Exception) {
                                 Log.e(TAG, "ImageCapture photo processing error: ${e.message}", e)
-                                continuation.resume(null) {}
+                                continuation.resume(
+                                    StillPipeline.CaptureOutcome.Failed(
+                                        reason = "Photo processing failed: ${e.message}",
+                                        code = StillPipeline.FailureCode.RENDER_FAILED,
+                                        cause = e
+                                    )
+                                ) {}
                             } finally {
                                 image.close()
                             }
                         }
 
                         override fun onError(exception: ImageCaptureException) {
-                            Log.w(TAG, "ImageCapture.takePicture failed (${exception.message}), falling back to still inference on preview frame")
-                            continuation.resume(null) {}
+                            Log.w(TAG, "ImageCapture.takePicture failed: ${exception.message}")
+                            continuation.resume(
+                                StillPipeline.CaptureOutcome.Failed(
+                                    reason = "Camera capture failed: ${exception.message}",
+                                    code = StillPipeline.FailureCode.CAMERA_CAPTURE_FAILED,
+                                    cause = exception
+                                )
+                            ) {}
                         }
                     }
                 )
             }
-            if (capturedResult != null) {
-                return@withContext capturedResult
+            // Only allow explicit PreviewView fallback on CAMERA_CAPTURE_FAILED in TRANSPARENT_OVERLAY
+            // mode. Never mask JPEG_DECODE_FAILED, STALE_CAMERA_GENERATION, or CONTRACT_FIDELITY_VIOLATION,
+            // and never read PreviewView.bitmap in SINGLE_SCENE_GL mode.
+            if (capturedOutcome !is StillPipeline.CaptureOutcome.Failed ||
+                capturedOutcome.code != StillPipeline.FailureCode.CAMERA_CAPTURE_FAILED ||
+                capturePathMode == CompositionMode.SINGLE_SCENE_GL ||
+                previewBitmap == null
+            ) {
+                return@withContext capturedOutcome
             }
-            if (captureGeneration != bindGeneration) return@withContext null
         }
 
+        if (captureGeneration != bindGeneration) {
+            return@withContext StillPipeline.CaptureOutcome.Failed(
+                reason = "Camera configuration changed during capture",
+                code = StillPipeline.FailureCode.STALE_CAMERA_GENERATION
+            )
+        }
+        if (capturePathMode == CompositionMode.SINGLE_SCENE_GL) {
+            return@withContext StillPipeline.CaptureOutcome.Failed(
+                reason = "Photo capture unavailable: PreviewView bitmap fallback is disabled in SINGLE_SCENE_GL mode",
+                code = StillPipeline.FailureCode.PREVIEW_FALLBACK_UNAVAILABLE
+            )
+        }
         if (previewBitmap != null) {
-            if (captureGeneration != bindGeneration) return@withContext null
             return@withContext try {
                 stillPipeline.processStillPhoto(
                     rawCaptureBitmap = previewBitmap,
@@ -1077,22 +1231,137 @@ class CameraController(
                     governor = governor,
                     runtimeSnapshot = pinnedSnapshot,
                     runtimeControlState = pinnedRuntimeControlState
-                )
+                ).toCaptureOutcome()
             } catch (e: Exception) {
                 Log.e(TAG, "Still fallback photo processing error: ${e.message}", e)
-                null
+                StillPipeline.CaptureOutcome.Failed(
+                    reason = "Fallback photo processing failed: ${e.message}",
+                    code = StillPipeline.FailureCode.RENDER_FAILED,
+                    cause = e
+                )
             }
         }
 
-        null
+        StillPipeline.CaptureOutcome.Failed(
+            reason = "ImageCapture unavailable and no valid capture source",
+            code = StillPipeline.FailureCode.CAMERA_CAPTURE_FAILED
+        )
     }
 
-    private fun imageProxyToRawBitmap(image: ImageProxy): Bitmap {
-        val buffer = image.planes[0].buffer
-        val bytes = ByteArray(buffer.remaining())
+    /**
+     * Compatibility wrapper returning [StillPipeline.PhotoResult] for saveable outcomes (`Success`
+     * or `NoFaceRetake`), or `null` for any [StillPipeline.CaptureOutcome.Failed].
+     */
+    suspend fun capturePhoto(
+        activeEffect: CompiledEffect?,
+        previewBitmap: Bitmap? = null,
+        glOverlayBitmap: Bitmap? = null,
+        targetAspectRatio: Float? = 9f / 16f,
+        runtimeSnapshot: com.example.engine.capability.RuntimeExecutionSnapshot? = null,
+        runtimeControlState: com.example.engine.runtime.RuntimeControlState? = null
+    ): StillPipeline.PhotoResult? = when (
+        val outcome = capturePhotoOutcome(
+            activeEffect = activeEffect,
+            previewBitmap = previewBitmap,
+            glOverlayBitmap = glOverlayBitmap,
+            targetAspectRatio = targetAspectRatio,
+            runtimeSnapshot = runtimeSnapshot,
+            runtimeControlState = runtimeControlState
+        )
+    ) {
+        is StillPipeline.CaptureOutcome.Success -> outcome.result
+        is StillPipeline.CaptureOutcome.NoFaceRetake -> outcome.result
+        is StillPipeline.CaptureOutcome.Failed -> null
+    }
+
+    internal fun processCapturedImageProxy(
+        image: ImageProxy,
+        captureGeneration: Long = bindGeneration,
+        captureIsFront: Boolean = _isFrontCamera.value,
+        pinnedEffect: CompiledEffect? = null,
+        pinnedSnapshot: com.example.engine.capability.RuntimeExecutionSnapshot? = null,
+        pinnedRuntimeControlState: com.example.engine.runtime.RuntimeControlState? = null,
+        targetAspectRatio: Float? = 9f / 16f
+    ): StillPipeline.CaptureOutcome {
+        if (captureGeneration != bindGeneration) {
+            return StillPipeline.CaptureOutcome.Failed(
+                reason = "Capture rejected: camera bind generation changed",
+                code = StillPipeline.FailureCode.STALE_CAMERA_GENERATION
+            )
+        }
+        val decoded = decodeImageProxyWithExif(image)
+            ?: return StillPipeline.CaptureOutcome.Failed(
+                reason = "Failed to decode captured JPEG image",
+                code = StillPipeline.FailureCode.JPEG_DECODE_FAILED
+            )
+        val rawBitmap = decoded.bitmap
+        val proxyCrop = try {
+            image.cropRect
+        } catch (_: Throwable) {
+            null
+        }
+        // A07: reconcile CameraX cropRect, sensor rotation, decoded JPEG dimensions, and EXIF
+        // orientation once so StillPipeline never double-rotates, double-crops, or double-mirrors.
+        val stillGeometry = com.example.engine.capture.CameraViewportGeometry.reconcileStillCaptureGeometry(
+            decodedWidth = rawBitmap.width,
+            decodedHeight = rawBitmap.height,
+            proxyWidth = image.width,
+            proxyHeight = image.height,
+            proxyCropRect = proxyCrop,
+            imageInfoRotationDegrees = image.imageInfo.rotationDegrees,
+            exifOrientation = decoded.exifOrientation,
+            isFrontCamera = captureIsFront,
+            sourceAlreadyMirrored = false,
+            targetAspectRatio = targetAspectRatio
+        )
+        val photoResult = stillPipeline.processStillPhoto(
+            rawCaptureBitmap = rawBitmap,
+            effect = pinnedEffect,
+            isFrontCamera = captureIsFront,
+            rotationDegrees = stillGeometry.effectiveRotationDegrees,
+            targetAspectRatio = stillGeometry.targetAspectRatio,
+            sourceAlreadyMirrored = stillGeometry.effectiveSourceAlreadyMirrored,
+            previewFaceStateToIgnore = signalPipeline.getLatestState(),
+            governor = governor,
+            runtimeSnapshot = pinnedSnapshot,
+            runtimeControlState = pinnedRuntimeControlState,
+            sourceCropRect = stillGeometry.bufferCropRect
+        )
+        if (rawBitmap !== photoResult.bitmap && !rawBitmap.isRecycled) {
+            rawBitmap.recycle()
+        }
+        val outcome = photoResult.toCaptureOutcome()
+        if (outcome is StillPipeline.CaptureOutcome.Failed && !photoResult.bitmap.isRecycled) {
+            photoResult.bitmap.recycle()
+        }
+        return outcome
+    }
+
+    private data class DecodedCaptureImage(
+        val bitmap: Bitmap,
+        val exifOrientation: Int
+    )
+
+    private fun decodeImageProxyWithExif(image: ImageProxy): DecodedCaptureImage? {
+        val planes = image.planes
+        if (planes.isEmpty()) return null
+        val buffer = planes[0].buffer
+        val remaining = buffer.remaining()
+        if (remaining <= 0) return null
+        val bytes = ByteArray(remaining)
         buffer.get(bytes)
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            ?: Bitmap.createBitmap(image.width.coerceAtLeast(1), image.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val exifOrientation = com.example.engine.capture.CameraViewportGeometry.readJpegExifOrientation(bytes)
+        val decoder = jpegDecoderForTest
+        val bitmap = if (decoder != null) {
+            decoder(bytes)
+        } else {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } ?: return null
+        if (bitmap.width <= 0 || bitmap.height <= 0 || bitmap.isRecycled) {
+            runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+            return null
+        }
+        return DecodedCaptureImage(bitmap = bitmap, exifOrientation = exifOrientation)
     }
 
     fun stopFrameDelivery() {

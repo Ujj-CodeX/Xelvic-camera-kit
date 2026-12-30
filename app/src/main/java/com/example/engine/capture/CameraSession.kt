@@ -686,7 +686,6 @@ class CameraSession @JvmOverloads constructor(
     fun applyEffectRequirements(effect: CompiledEffect?) {
         val filterChanged = (activeEffect?.packageId != effect?.packageId)
         activeEffect = effect
-        governor.packageMinTier = effect?.minTier
         governor.setFilterIrisRequirement(effect?.requiresIris == true)
         latencyProbe.configuredIrisAnalysisSizePx = governor.irisAnalysisSizePx
         if (filterChanged) {

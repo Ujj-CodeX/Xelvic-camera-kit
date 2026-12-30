@@ -183,7 +183,6 @@ class Category10W1StillMultiFaceUnitTest {
     fun photoEvaluationDoesNotMutateTheLivePreviewEffect() {
         val effect = compile("ref_sticker_2d")
         // Simulate live preview state on the caller's shared effect.
-        effect.activeTier = "C"
         effect.propertySlots.opacity.fill(0.12f)
         effect.propertySlots.visible.fill(0.5f)
         val clip = effect.behaviorRunner.clips.firstOrNull()
@@ -203,7 +202,6 @@ class Category10W1StillMultiFaceUnitTest {
         )
         pipeline.release()
 
-        assertEquals("live activeTier must not be rewritten by photo evaluation", "C", effect.activeTier)
         assertTrue("live propertySlots opacity must not be reset",
             effect.propertySlots.opacity.all { abs(it - 0.12f) < 1e-6f })
         assertTrue("live propertySlots visible must not be reset",
