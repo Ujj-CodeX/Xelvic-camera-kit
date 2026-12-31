@@ -185,6 +185,10 @@ object XFilter4ContractValidator {
             }
         }
 
+        com.example.engine.scene.ScreenSpaceManifestContract.validationError(manifestJson)?.let {
+            return Result(null, "xaca.contract: $it")
+        }
+
         return Result(
             contract = CompiledVisualContract(
                 requiredEffects = requiredEffects,

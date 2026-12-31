@@ -67,8 +67,76 @@ data class CompiledEffect(
      * a selected [com.example.engine.capability.ExecutionPlan]; preserved across
      * [newRuntimeInstance] so multi-face, photo, video and context recovery share the exact closure.
      */
-    val executionClosure: BoundExecutionClosure? = null
+    val executionClosure: BoundExecutionClosure? = null,
+    /**
+     * SS-P1 (SS-05/SS-07): per-node face-lifecycle scoping derived by
+     * [FaceTrackingDependencyAnalyzer]. `true` = node follows face tracking/fade/lens-switch
+     * suppression; `false` = node is proven face-independent (global post, overlay, non-transfer
+     * captureScreenRect) and continues rendering without a face. Null only for legacy direct test
+     * constructors (evaluated conservatively on demand).
+     */
+    val nodeFollowsFaceLifecycle: BooleanArray? = null,
+    /**
+     * SS-P1 (SS-07): true when this effect contains at least one proven face-independent drawable
+     * node or global post pass that can render without a tracked face.
+     */
+    val hasFaceIndependentNodes: Boolean = false,
+    /**
+     * SS-P4 (SS-11): true when the effect actually samples the 2D camera copy texture (`$camera`
+     * pass reads, `facialTransfer`, or camera-blended `faceTexture@1`). Null only for legacy direct
+     * test constructors (computed on demand via [effectiveRequiresCameraCopy]).
+     */
+    val requiresCameraCopy: Boolean? = null
 ) {
+    /** SS-P4 (SS-11): true when this effect requires allocating/drawing `cameraCopyFbo`. */
+    fun effectiveRequiresCameraCopy(): Boolean {
+        requiresCameraCopy?.let { return it }
+        return FaceTrackingDependencyAnalyzer.computeRequiresCameraCopy(nodes, materials, passGraph, maskDefs)
+    }
+    /** SS-P1 (SS-05): true when any tracking output (pose, landmarks, blendshapes, or iris) is required. */
+    val requiresFaceTracking: Boolean
+        get() = requiresPose || requiredLandmarkCount > 0 || requiresBlendshapes || requiresIris
+
+    /** SS-P1 (SS-07): true when node [index] is proven face-independent. */
+    fun isNodeFaceIndependent(index: Int): Boolean {
+        val flags = nodeFollowsFaceLifecycle
+        if (flags != null && index in flags.indices) {
+            return !flags[index]
+        }
+        val node = nodes.getOrNull(index) ?: return false
+        val screenComp = node.effectiveScreenComposition(materials)
+        if (screenComp != null) {
+            return screenComp.lifecycleScope == ScreenLifecycleScope.ALWAYS &&
+                com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, materials)?.facialTransfer == null
+        }
+        return when (node.type) {
+            "overlay" -> true
+            "post" -> node.faceMeshRegion == null &&
+                com.example.engine.render.PostRenderer.normalizeEffectName(node.postEffect ?: "") in
+                FaceTrackingDependencyAnalyzer.GLOBAL_POST_EFFECTS
+            "sprite" -> node.captureScreenRect != null &&
+                com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, materials)?.facialTransfer == null
+            else -> false
+        }
+    }
+
+    /** Effective per-node face-lifecycle array (zero allocation when compiled/bound). */
+    fun effectiveNodeFollowsFaceLifecycle(): BooleanArray {
+        val existing = nodeFollowsFaceLifecycle
+        if (existing != null && existing.size == nodes.size) return existing
+        return BooleanArray(nodes.size) { i -> !isNodeFaceIndependent(i) }
+    }
+
+    /** True when this effect has any face-independent drawable content (handles direct test constructors). */
+    fun effectiveHasFaceIndependentNodes(): Boolean {
+        if (nodeFollowsFaceLifecycle != null) return hasFaceIndependentNodes
+        for (i in nodes.indices) {
+            val n = nodes[i]
+            if (n.type != "group" && isNodeFaceIndependent(i)) return true
+        }
+        return false
+    }
+
     fun reset() {
         propertySlots.reset()
         behaviorRunner.reset()
@@ -209,8 +277,31 @@ data class CompiledNode(
      * only a root `model`/`sprite` node that declares an `attachment` block compiles one.
      */
     val attachment: RigidAttachment? = null,
-    val captureScreenRect: CaptureScreenRect? = null
+    val captureScreenRect: CaptureScreenRect? = null,
+    /**
+     * SS-P2 internal screen-space composition ownership and layout descriptor.
+     * Populated by lowering legacy `overlay` and `captureScreenRect` nodes or internal engine
+     * screen-space nodes. Public manifest exposure is deferred to SS-P3.
+     */
+    val screenComposition: CompiledScreenComposition? = null
 ) {
+    /**
+     * Returns the authoritative [CompiledScreenComposition] for this node, falling back to
+     * deterministic legacy lowering for direct test-constructed `overlay` / `captureScreenRect`
+     * nodes that bypassed [com.example.engine.pkg.Compiler].
+     */
+    fun effectiveScreenComposition(materials: Map<String, CompiledMaterial>): CompiledScreenComposition? {
+        screenComposition?.let { return it }
+        if (type == "overlay") return CompiledScreenComposition.forLegacyOverlay(this)
+        captureScreenRect?.let { rect ->
+            val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(this, materials)
+            return CompiledScreenComposition.forCaptureScreenRect(
+                rect = rect,
+                hasFacialTransfer = mat?.facialTransfer != null
+            )
+        }
+        return null
+    }
     companion object {
         const val ROTATION_FOLLOW_FULL = "full"
         const val ROTATION_FOLLOW_ROLL = "roll"
@@ -510,7 +601,8 @@ data class CompiledPhotoPolicy(
     val clips: String = "settle", // "settle", "freeze"
     val triggers: String = "disarmed",
     val timeSec: Float? = null,
-    val seed: Int? = null
+    val seed: Int? = null,
+    val noFacePolicy: String = ScreenSpaceManifestContract.NO_FACE_POLICY_SKIP
 )
 
 data class CompiledLifecyclePolicy(

@@ -18,6 +18,9 @@ object CapabilityRegistry {
         "node.group@1",
         "node.sprite@1",
         "sprite.captureScreen@1",
+        // SS-P3: declarative xfilter/4 screen-space composition & face-independent still policy.
+        "compose.screenSpace@1",
+        "lifecycle.faceIndependent@1",
         "node.model@1",
         "node.faceMesh@1",
         // Phase 4: implemented Face Mesh geometry controls. Skull/Ear geometry and UV1 are NOT

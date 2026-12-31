@@ -538,9 +538,17 @@ abstract class BaseCompositionSurface(
         // Pass 1: Surface-specific background handling (transparent clear vs single-scene camera pass)
         executePass1Background(effectiveFaceState)
 
-        // BUG-09: after a lens switch/rebind, render the new camera background normally but do not
-        // draw attachments from the previous camera until valid new-camera tracking arrives.
-        if (shouldSuppressAttachmentsForCameraSwitch(effectiveFaceState)) {
+        // SS-07: Pure face-independent effects do not wait for face tracking across camera switches.
+        if (effect != null && !effect.requiresFaceTracking) {
+            awaitingFreshCameraTracking = false
+        }
+
+        // BUG-09 + SS-07: after a lens switch/rebind, render the new camera background normally and
+        // suppress stale face-dependent attachments until valid new-camera tracking arrives.
+        // Face-independent nodes continue rendering across camera switches while face-dependent
+        // nodes are held suppressed.
+        val suppressFaceForSwitch = shouldSuppressAttachmentsForCameraSwitch(effectiveFaceState)
+        if (suppressFaceForSwitch && (effect == null || !effect.effectiveHasFaceIndependentNodes())) {
             additionalFaceRuntimes.clear()
             additionalFaceRuntimesEffect = null
             renderGraph.resourceOwner.drainPendingDeletions()
@@ -552,21 +560,29 @@ abstract class BaseCompositionSurface(
 
         // Scene evaluation & Passes 2–9 using identical CompiledEffect and FaceState
         if (effect != null && visualConfig != null) {
+            val frameFaceState = if (suppressFaceForSwitch) {
+                additionalFaceRuntimes.clear()
+                additionalFaceRuntimesEffect = null
+                effectiveFaceState.copy(isVisible = false, fadeWeight = 0f)
+            } else {
+                effectiveFaceState
+            }
 
             // 1. Evaluate SignalBus in topological order into float slots
-            effect.signalBus.evaluate(effectiveFaceState, renderTimeSec)
+            effect.signalBus.evaluate(frameFaceState, renderTimeSec)
 
-            // 2. Step Behaviors (triggers -> clips -> maps -> springs -> lifecycle fade)
+            // 2. Step Behaviors (triggers -> clips -> maps -> springs -> scoped lifecycle fade)
             effect.behaviorRunner.step(
                 dt = dtSec,
                 signalBus = effect.signalBus,
-                faceState = effectiveFaceState,
+                faceState = frameFaceState,
                 slots = effect.propertySlots,
-                nowMs = nowMs
+                nowMs = nowMs,
+                nodeFollowsFaceLifecycle = effect.effectiveNodeFollowsFaceLifecycle()
             )
 
             // 3. Evaluate Scene Transforms & Anchors
-            sceneEvaluator.evaluate(effect, effectiveFaceState, effect.propertySlots)
+            sceneEvaluator.evaluate(effect, frameFaceState, effect.propertySlots)
 
             // In TRANSPARENT_OVERLAY mode (Path A), fullscreen post nodes cannot read the underlying
             // PreviewView hardware surface and must be skipped in live preview only.
@@ -575,32 +591,6 @@ abstract class BaseCompositionSurface(
                 for (i in nodes.indices) {
                     if (nodes[i].type == "post" && i < sceneEvaluator.isNodeVisible.size) {
                         sceneEvaluator.isNodeVisible[i] = false
-                    }
-                }
-            } else if (mode == CompositionMode.SINGLE_SCENE_GL && !effectiveFaceState.isVisible) {
-                // In SINGLE_SCENE_GL mode (Path B), global camera post-processing nodes (colorGrade,
-                // colorMatrix, vignette, blur) and screen-space overlays do not depend on face landmarks
-                // and remain active on the live camera scene even when no face is currently tracked.
-                val nodes = effect.nodes
-                for (i in nodes.indices) {
-                    val node = nodes[i]
-                    val isGlobalPost = node.type == "post" && (
-                        node.postEffect == "colorGrade" ||
-                            node.postEffect == "colorMatrix" ||
-                            node.postEffect == "vignette" ||
-                            node.postEffect == "blur" ||
-                            node.postEffect == "softFocus" ||
-                            node.postEffect == "lut" ||
-                            node.postEffect == "grain" ||
-                            node.postEffect == "sharpen"
-                        )
-                    if ((isGlobalPost || node.type == "overlay") &&
-                        node.baseVisible &&
-                        i < sceneEvaluator.isNodeVisible.size
-                    ) {
-                        effect.propertySlots.visible[i] = 1f
-                        effect.propertySlots.opacity[i] = node.baseOpacity
-                        sceneEvaluator.isNodeVisible[i] = node.baseOpacity > 0.001f
                     }
                 }
             }
@@ -614,7 +604,7 @@ abstract class BaseCompositionSurface(
             )
             renderGraph.render(
                 effect = effect,
-                faceState = effectiveFaceState,
+                faceState = frameFaceState,
                 evaluator = sceneEvaluator,
                 viewportWidth = sceneRenderWidth(),
                 viewportHeight = sceneRenderHeight(),
@@ -629,7 +619,7 @@ abstract class BaseCompositionSurface(
                 sceneMsaaFboId = sceneMsaaFboForPasses(),
                 sceneMsaaSamples = sceneSamplesForPasses()
             )
-            onAfterRenderGraph(effect, effectiveFaceState)
+            onAfterRenderGraph(effect, frameFaceState)
         } else {
             // Even when no effect is active, drain pending GL deletions and staged preloads
             additionalFaceRuntimes.clear()
@@ -703,7 +693,13 @@ abstract class BaseCompositionSurface(
 
         executePass1Background(primaryFaceState)
 
-        if (shouldSuppressAttachmentsForCameraSwitch(primaryFaceState)) {
+        // SS-07: Pure face-independent effects do not wait for face tracking across camera switches.
+        if (effect != null && !effect.requiresFaceTracking) {
+            awaitingFreshCameraTracking = false
+        }
+
+        val suppressFaceForSwitch = shouldSuppressAttachmentsForCameraSwitch(primaryFaceState)
+        if (suppressFaceForSwitch && (effect == null || !effect.effectiveHasFaceIndependentNodes())) {
             additionalFaceRuntimes.clear()
             additionalFaceRuntimesEffect = null
             renderGraph.resourceOwner.drainPendingDeletions()
@@ -725,6 +721,58 @@ abstract class BaseCompositionSurface(
         val trace = FrameTracing.shared
         trace.begin(FrameTraceSections.RENDER_FRAME)
 
+        if (suppressFaceForSwitch) {
+            // SS-07: hybrid effect awaiting fresh new-camera tracking — drop multi-face instances
+            // and render face-independent nodes only with face-dependent nodes suppressed.
+            additionalFaceRuntimes.clear()
+            additionalFaceRuntimesEffect = null
+            val suppressedFaceState = primaryFaceState.copy(isVisible = false, fadeWeight = 0f)
+            effect.signalBus.evaluate(suppressedFaceState, renderTimeSec)
+            effect.behaviorRunner.step(
+                dt = dtSec,
+                signalBus = effect.signalBus,
+                faceState = suppressedFaceState,
+                slots = effect.propertySlots,
+                nowMs = nowMs,
+                nodeFollowsFaceLifecycle = effect.effectiveNodeFollowsFaceLifecycle()
+            )
+            sceneEvaluator.evaluate(effect, suppressedFaceState, effect.propertySlots)
+            if (mode == CompositionMode.TRANSPARENT_OVERLAY) {
+                val nodes = effect.nodes
+                for (i in nodes.indices) {
+                    if (nodes[i].type == "post" && i < sceneEvaluator.isNodeVisible.size) {
+                        sceneEvaluator.isNodeVisible[i] = false
+                    }
+                }
+            }
+            val frameCtx = DeterministicFrameContext.forPreview(
+                packageId = effect.packageId,
+                renderTimeSec = renderTimeSec,
+                frameIndex = nowMs,
+                explicitSeed = effect.photoPolicy.seed
+            )
+            renderGraph.render(
+                effect = effect,
+                faceState = suppressedFaceState,
+                evaluator = sceneEvaluator,
+                viewportWidth = sceneRenderWidth(),
+                viewportHeight = sceneRenderHeight(),
+                governor = governor,
+                frameContext = frameCtx,
+                visualConfig = visualConfig,
+                renderOverlayNodes = !separatesOverlayTarget,
+                sceneFboId = sceneFboForPasses(),
+                sceneColorTexId = sceneColorTexForPasses(),
+                sceneDepthTexId = sceneDepthTexForPasses(),
+                cameraColorTextureId = cameraColorTexForPasses(),
+                sceneMsaaFboId = sceneMsaaFboForPasses(),
+                sceneMsaaSamples = sceneSamplesForPasses()
+            )
+            onAfterRenderGraph(effect, suppressedFaceState)
+            trace.end()
+            return
+        }
+
         ensureAdditionalFaceRuntimes(effect, effectiveStates.size)
 
         val instances = ArrayList<FaceRenderInstance>(effectiveStates.size)
@@ -741,7 +789,8 @@ abstract class BaseCompositionSurface(
                 signalBus = instance.effect.signalBus,
                 faceState = instance.faceState,
                 slots = instance.effect.propertySlots,
-                nowMs = nowMs
+                nowMs = nowMs,
+                nodeFollowsFaceLifecycle = instance.effect.effectiveNodeFollowsFaceLifecycle()
             )
             instance.evaluator.evaluate(
                 instance.effect,
@@ -948,6 +997,46 @@ class SingleSceneCompositionSurface(
 ) : BaseCompositionSurface(CompositionMode.SINGLE_SCENE_GL, renderGraph, sceneEvaluator) {
 
     companion object {
+        /**
+         * SS-10: computes a column-major 4x4 texture UV transform (`FILL_CENTER`) when presenting
+         * `sceneColorTex` (`srcWidth x srcHeight`, e.g. encoder-aligned recording dimensions) onto
+         * FBO 0 (`dstWidth x dstHeight`), eliminating non-uniform preview stretch whenever aligned
+         * capture aspect differs from surface aspect by > 1e-3.
+         */
+        internal fun computeFillCenterTexMatrix(
+            srcWidth: Int,
+            srcHeight: Int,
+            dstWidth: Int,
+            dstHeight: Int,
+            out16: FloatArray
+        ) {
+            out16.fill(0f)
+            out16[10] = 1f
+            out16[15] = 1f
+            val sw = srcWidth.coerceAtLeast(1).toFloat()
+            val sh = srcHeight.coerceAtLeast(1).toFloat()
+            val dw = dstWidth.coerceAtLeast(1).toFloat()
+            val dh = dstHeight.coerceAtLeast(1).toFloat()
+            val srcAspect = sw / sh
+            val dstAspect = dw / dh
+            if (kotlin.math.abs(srcAspect - dstAspect) <= 1e-3f) {
+                out16[0] = 1f
+                out16[5] = 1f
+                return
+            }
+            if (srcAspect > dstAspect) {
+                val uScale = (dstAspect / srcAspect).coerceIn(1e-5f, 1f)
+                out16[0] = uScale
+                out16[5] = 1f
+                out16[12] = (1f - uScale) * 0.5f
+            } else {
+                val vScale = (srcAspect / dstAspect).coerceIn(1e-5f, 1f)
+                out16[0] = 1f
+                out16[5] = vScale
+                out16[13] = (1f - vScale) * 0.5f
+            }
+        }
+
         private const val VS_CAMERA_BG = """#version 300 es
             layout(location = 0) in vec2 aPosition;
             layout(location = 1) in vec2 aTexCoord;
@@ -1143,6 +1232,37 @@ class SingleSceneCompositionSurface(
     private val identityMatrix16 = FloatArray(16).apply {
         this[0] = 1f; this[5] = 1f; this[10] = 1f; this[15] = 1f
     }
+
+    /** SS-10: scratch 4x4 UV matrix for aspect-preserving FILL_CENTER presentation of sceneColorTex. */
+    private val presentTexMatrixScratch = FloatArray(16).apply {
+        this[0] = 1f; this[5] = 1f; this[10] = 1f; this[15] = 1f
+    }
+
+    /** SS-P4 (SS-11): true when the most recent Pass 1 allocated/drew the 2D camera copy target. */
+    @Volatile
+    var lastFrameUsedCameraCopy: Boolean = false
+        private set
+
+    /** SS-P4 (SS-12): true when the most recent frame rendered display-only overlays directly onto FBO 0. */
+    @Volatile
+    var lastFrameOverlayRenderedDirectToFbo0: Boolean = false
+        private set
+
+    /** SS-P4 (SS-11): live estimated byte footprint of the lazy `cameraCopyFbo` (0 when unallocated). */
+    val estimatedCameraCopyBytes: Long
+        get() = if (cameraCopyFbo != 0 && cameraCopyFboWidth > 0 && cameraCopyFboHeight > 0) {
+            cameraCopyFboWidth.toLong() * cameraCopyFboHeight.toLong() * 4L
+        } else {
+            0L
+        }
+
+    /** SS-P4 (SS-12): live estimated byte footprint of `overlayFbo` (0 when drawing direct to FBO 0). */
+    val estimatedOverlayFboBytes: Long
+        get() = if (overlayFbo != 0 && overlayFboWidth > 0 && overlayFboHeight > 0) {
+            overlayFboWidth.toLong() * overlayFboHeight.toLong() * 4L
+        } else {
+            0L
+        }
 
     /**
      * Last uniform `uMirrorX` value (`0` or `1`) applied in `executePass1Background` (exposed for unit tests).
@@ -1790,21 +1910,32 @@ class SingleSceneCompositionSurface(
         // GL guard. The decision is CPU-side and independent of GL, so making it once here keeps it
         // observable without an EGL context — this is what proves the ladder's AA step reaches the
         // live path, which `currentSceneSampleCount` (the *allocated* target) cannot do off-device.
-        val requestedSamples = resolveSceneMsaaSamples(activeEffect)
+        val effectiveFrameEffect = activeRuntimeSnapshot?.effect ?: activeEffect
+        val requestedSamples = resolveSceneMsaaSamples(effectiveFrameEffect)
         lastResolvedSceneSamples = requestedSamples
+
+        // SS-P4 (SS-11): only allocate and populate `cameraCopyFbo` when the active effect actually
+        // reads `$camera`, uses `facialTransfer`, or uses camera-blended `faceTexture@1`.
+        val needCameraCopy = effectiveFrameEffect?.effectiveRequiresCameraCopy() == true
+        lastFrameUsedCameraCopy = needCameraCopy
 
         if (!hasActiveGlContext()) {
             releaseSceneMsaa()
+            if (!needCameraCopy) releaseCameraCopyFbo()
             return
         }
         ensureSceneFbo(renderW, renderH)
-        ensureCameraCopyFbo(renderW, renderH)
+        if (needCameraCopy) {
+            ensureCameraCopyFbo(renderW, renderH)
+        } else if (cameraCopyFbo != 0 || cameraCopyTex != 0) {
+            releaseCameraCopyFbo()
+        }
         ensureSceneMsaa(requestedSamples, renderW, renderH)
         val sceneDrawFbo = if (msaaSceneFbo != 0) msaaSceneFbo else sceneFbo
 
-        // R1.2: render the camera into a sampleable 2D copy first. `$camera` custom-pass reads
-        // use this texture; the scene target then receives a 1:1 copy so Path B output is unchanged.
-        if (cameraCopyFbo != 0) {
+        if (needCameraCopy && cameraCopyFbo != 0) {
+            // R1.2: render the camera into a sampleable 2D copy first for `$camera` / facialTransfer
+            // readers, then copy 1:1 into `sceneDrawFbo`.
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, cameraCopyFbo)
             GLES30.glViewport(0, 0, renderW, renderH)
             GLES30.glColorMask(true, true, true, true)
@@ -1819,9 +1950,10 @@ class SingleSceneCompositionSurface(
             GLES30.glColorMask(true, true, true, true)
             GLES30.glClearColor(0f, 0f, 0f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-            if (cameraCopyTex != 0) {
+            if (needCameraCopy && cameraCopyTex != 0) {
                 drawCameraCopyToCurrentFbo()
             } else {
+                // SS-11 fast path: single fullscreen draw directly from OES camera into sceneDrawFbo.
                 renderCameraBackgroundToCurrentFbo()
             }
         }
@@ -1909,22 +2041,17 @@ class SingleSceneCompositionSurface(
         if (hasActiveGlContext()) {
             renderGraph.resolveSceneMsaaIfNeeded()
         }
-        // R2/A09: render overlay nodes into the display-only target after the capture/Live scene pass,
-        // consuming the exact immutable frame visual config and bound ExecutionPlan of this frame.
-        var overlayReady = false
-        if (hasActiveGlContext() && effect != null && effect.nodes.any { it.type == "overlay" }) {
-            ensureOverlayFbo(surfaceWidth, surfaceHeight)
-            if (overlayFbo != 0) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, overlayFbo)
-                GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
-                GLES30.glColorMask(true, true, true, true)
-                GLES30.glClearColor(0f, 0f, 0f, 0f)
-                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                renderDisplayOnlyOverlayPass(effect, faceState)
-                overlayReady = true
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                GLES30.glViewport(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
-            }
+        // R2/A09/SS-P4 (SS-12): display-only overlay/screen nodes are rendered directly onto FBO 0
+        // after presenting `sceneColorTex`, avoiding a separate full-res `overlayFbo` (~8.3 MB),
+        // clear, and fullscreen alpha-composite pass while keeping `$scene` / VideoRecorderPipeline
+        // completely free of display-only pixels.
+        lastFrameOverlayRenderedDirectToFbo0 = false
+        val hasDisplayOnlyScreenNodes = effect != null && effect.nodes.any {
+            it.type == "overlay" ||
+                it.screenComposition?.target == com.example.engine.scene.ScreenCompositionTarget.DISPLAY_ONLY
+        }
+        if (hasActiveGlContext() && (overlayFbo != 0 || overlayColorTex != 0)) {
+            releaseOverlayFbo()
         }
 
         if (hasActiveGlContext() && sceneFbo != 0 && sceneColorTex != 0 && bgProgram2D != 0 && bgQuadVao != 0) {
@@ -1948,7 +2075,16 @@ class SingleSceneCompositionSurface(
                 val uIsOesLoc = GLES30.glGetUniformLocation(bgProgram2D, "uIsExternalOes")
                 val uCamTexLoc = GLES30.glGetUniformLocation(bgProgram2D, "uCameraTex")
 
-                GLES30.glUniformMatrix4fv(uTexMatLoc, 1, false, identityMatrix16, 0)
+                val srcW = if (sceneFboWidth > 0) sceneFboWidth else surfaceWidth.coerceAtLeast(1)
+                val srcH = if (sceneFboHeight > 0) sceneFboHeight else surfaceHeight.coerceAtLeast(1)
+                computeFillCenterTexMatrix(
+                    srcWidth = srcW,
+                    srcHeight = srcH,
+                    dstWidth = surfaceWidth.coerceAtLeast(1),
+                    dstHeight = surfaceHeight.coerceAtLeast(1),
+                    out16 = presentTexMatrixScratch
+                )
+                GLES30.glUniformMatrix4fv(uTexMatLoc, 1, false, presentTexMatrixScratch, 0)
                 GLES30.glUniform1i(uMirrorLoc, 0)
                 // sceneColorTex is an OpenGL FBO texture with bottom-left origin (no Y-flip needed)
                 GLES30.glUniform1i(uIsOesLoc, 1)
@@ -1962,8 +2098,9 @@ class SingleSceneCompositionSurface(
                 GLES30.glBindVertexArray(0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
-                if (overlayReady) {
-                    drawOverlayTextureToCurrentFbo()
+                if (hasDisplayOnlyScreenNodes && effect != null) {
+                    renderDisplayOnlyOverlayPass(effect, faceState)
+                    lastFrameOverlayRenderedDirectToFbo0 = true
                 }
             }
         }

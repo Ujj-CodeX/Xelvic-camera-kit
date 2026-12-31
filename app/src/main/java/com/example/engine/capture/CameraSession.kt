@@ -116,6 +116,16 @@ class CameraSession @JvmOverloads constructor(
     var staleResultDroppedCount: Long = 0L
         private set
 
+    /** SS-05: true when the active compiled effect is proven not to require face tracking. */
+    @Volatile
+    var isTrackingSkippedForActiveEffect: Boolean = false
+        private set
+
+    /** SS-05: number of camera analysis frames skipped before tracker submission. */
+    @Volatile
+    var skippedForNoTrackingCount: Long = 0L
+        private set
+
     @Volatile
     var isDebugBlendshapesEnabled: Boolean = true
         private set
@@ -235,6 +245,11 @@ class CameraSession @JvmOverloads constructor(
             if (isPaused) {
                 // Drop any in-flight inference result that arrives while paused
                 droppedWhilePausedCount++
+                return
+            }
+            if (isTrackingSkippedForActiveEffect) {
+                // SS-05: drop any late in-flight inference result after switching to a
+                // face-independent effect so stale FaceState cannot repopulate.
                 return
             }
             if (snapshots.isEmpty()) return
@@ -686,6 +701,15 @@ class CameraSession @JvmOverloads constructor(
     fun applyEffectRequirements(effect: CompiledEffect?) {
         val filterChanged = (activeEffect?.packageId != effect?.packageId)
         activeEffect = effect
+        val skipTracking = effect != null && !effect.requiresFaceTracking
+        isTrackingSkippedForActiveEffect = skipTracking
+        if (skipTracking) {
+            synchronized(trackingStateLock) {
+                multiFaceSignalChain.reset()
+                heldBlendshapesByFace.clear()
+                lastHeldBlendshapes = emptyMap()
+            }
+        }
         governor.setFilterIrisRequirement(effect?.requiresIris == true)
         latencyProbe.configuredIrisAnalysisSizePx = governor.irisAnalysisSizePx
         if (filterChanged) {
@@ -704,6 +728,20 @@ class CameraSession @JvmOverloads constructor(
                 maxFaces = 1,
                 analysisLongEdgePx = governor.targetAnalysisSizePx,
                 // No effect => no tracking output to stabilise => no flow work.
+                computeDenseFlow = false
+            )
+        } else if (skipTracking) {
+            // SS-05: Bound ExecutionPlan proven face-independent => disable all tracker outputs
+            // and dense optical flow; submitAnalysisFrame skips provider.submit until a tracked
+            // effect activates.
+            ProviderConfig(
+                outputPose = false,
+                outputBlendshapes = false,
+                outputLandmarks = false,
+                useGpu = useGpuDelegate,
+                requestedBlendshapes = emptySet(),
+                maxFaces = 1,
+                analysisLongEdgePx = governor.targetAnalysisSizePx,
                 computeDenseFlow = false
             )
         } else {
@@ -993,6 +1031,12 @@ class CameraSession @JvmOverloads constructor(
             // EMERGENCY/SHUTDOWN: stop submitting analysis work. The finally block below closes the
             // proxy exactly once, so this is a drop, not a leak.
             if (isEmergencySuspended) {
+                return false
+            }
+            // SS-05: Active bound ExecutionPlan is proven face-independent — skip tracker
+            // conversion and inference completely. The finally block closes imageProxy once.
+            if (isTrackingSkippedForActiveEffect) {
+                skippedForNoTrackingCount++
                 return false
             }
             val frameGeneration = if (cameraGeneration >= 0L) cameraGeneration else trackingGeneration.get()

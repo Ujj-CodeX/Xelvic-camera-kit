@@ -718,6 +718,10 @@ def validate_xfilter4_contract(manifest, approved_evidence=None):
                 )
             )
 
+    screen_err = screen_space_composition_error(manifest)
+    if screen_err:
+        return XacaContractResult(error_reason=f"xaca.contract: {screen_err}")
+
     return XacaContractResult(
         contract={
             "requiredEffects": required_effects,
@@ -1668,6 +1672,246 @@ def capture_screen_error(manifest):
     return None
 
 
+def screen_space_composition_error(manifest):
+    """SS-P3 parity mirror of Kotlin `ScreenSpaceManifestContract.validationError`."""
+    import math
+
+    CAP_SCREEN_SPACE = "compose.screenSpace@1"
+    CAP_FACE_INDEPENDENT = "lifecycle.faceIndependent@1"
+    ALLOWED_NO_FACE = {"skipAllAndRetake", "renderFaceIndependent"}
+    ALLOWED_SPACES = {"face", "screen"}
+    ALLOWED_COMP_KEYS = {"target", "stage", "lifecycleScope", "mirrorPolicy"}
+    ALLOWED_LAYOUT_KEYS = {
+        "mode", "rect", "canvasAspect", "anchor", "size", "offset",
+        "safeArea", "safeMargins", "flipH", "flipV",
+    }
+    ALLOWED_RECT_KEYS = {"x", "y", "width", "height"}
+    ALLOWED_SIZE_KEYS = {"width", "height", "units", "preserveAspect"}
+    ALLOWED_MARGIN_KEYS = {"left", "top", "right", "bottom"}
+    FORBIDDEN_NODE_KEYS = (
+        "captureScreenRect", "anchor", "parent", "attachment", "alignToCamera", "pivotPreset",
+    )
+    ALLOWED_ANCHORS = {
+        "top_left", "top_center", "top_right",
+        "center_left", "center", "center_right",
+        "bottom_left", "bottom_center", "bottom_right",
+    }
+    ALLOWED_UNITS = {
+        "viewportMin", "viewportMax", "viewportWidth", "viewportHeight",
+        "safeMin", "safeWidth", "safeHeight",
+    }
+
+    def is_finite_num(v):
+        return type(v) in (int, float) and math.isfinite(v)
+
+    schema = (manifest.get("schema") or manifest.get("engineContract") or "").strip()
+    req = manifest.get("requires") or {}
+    declared_features = {
+        f.strip() for f in (req.get("features") or []) if isinstance(f, str) and f.strip()
+    }
+
+    photo = manifest.get("photo")
+    if isinstance(photo, dict) and "noFacePolicy" in photo and photo["noFacePolicy"] is not None:
+        policy = photo["noFacePolicy"]
+        if not isinstance(policy, str):
+            return "photo.noFacePolicy must be a string"
+        if policy not in ALLOWED_NO_FACE:
+            return f"photo.noFacePolicy has unsupported value '{policy}'"
+        if policy == "renderFaceIndependent" and CAP_FACE_INDEPENDENT not in declared_features:
+            return f"photo.noFacePolicy '{policy}' requires feature '{CAP_FACE_INDEPENDENT}'"
+
+    nodes = manifest.get("nodes") or []
+    screen_nodes = []
+    for i, n in enumerate(nodes):
+        if not isinstance(n, dict):
+            continue
+        nid = n.get("id", f"node_{i}")
+        has_space = "space" in n and n["space"] is not None
+        has_comp = "composition" in n and n["composition"] is not None
+        has_layout = "screenLayout" in n and n["screenLayout"] is not None
+        if not (has_space or has_comp or has_layout):
+            continue
+        if has_space:
+            if not isinstance(n["space"], str):
+                return f"Node '{nid}' field 'space' must be a string"
+            space_val = n["space"].strip()
+            if space_val not in ALLOWED_SPACES:
+                return f"Node '{nid}' has unsupported space '{space_val}' (allowed: face, screen)"
+        else:
+            space_val = ""
+        if space_val != "screen":
+            if has_comp or has_layout:
+                return f"Node '{nid}' declares composition/screenLayout without space='screen'"
+            continue
+        screen_nodes.append((i, nid, n))
+
+    if not screen_nodes:
+        return None
+
+    if schema != "xfilter/4":
+        return f"space='screen' nodes require schema 'xfilter/4' and capability '{CAP_SCREEN_SPACE}'"
+
+    exec_has_cap = False
+    for v in (manifest.get("variants") or []):
+        if not isinstance(v, dict):
+            continue
+        exec_map = v.get("execution") or {}
+        if isinstance(exec_map, dict):
+            for raw in exec_map.values():
+                if not isinstance(raw, str):
+                    continue
+                for part in raw.split("+"):
+                    tok = part.strip().split(":asset=", 1)[0].strip()
+                    if tok == CAP_SCREEN_SPACE:
+                        exec_has_cap = True
+    if CAP_SCREEN_SPACE not in declared_features and not exec_has_cap:
+        return f"space='screen' nodes require '{CAP_SCREEN_SPACE}' in requires.features or variants[].execution"
+
+    materials = manifest.get("materials") or {}
+    cameras = (manifest.get("renderGraph") or {}).get("cameras") or []
+
+    for _, nid, n in screen_nodes:
+        if n.get("type") != "sprite":
+            return f"Node '{nid}' with space='screen' must have type 'sprite'"
+        for fk in FORBIDDEN_NODE_KEYS:
+            if fk in n and n[fk] is not None:
+                if not isinstance(n[fk], str) or n[fk].strip():
+                    return f"Node '{nid}' with space='screen' cannot combine with '{fk}'"
+
+        comp = n.get("composition")
+        if not isinstance(comp, dict):
+            return f"Node '{nid}': missing required 'composition' object"
+        for k in comp:
+            if k not in ALLOWED_COMP_KEYS:
+                return f"Node '{nid}': unknown composition field '{k}'"
+        target = comp.get("target")
+        if target not in ("capture", "displayOnly"):
+            return f"Node '{nid}': unsupported composition.target '{target}'"
+        stage = comp.get("stage")
+        if target == "capture":
+            if stage not in ("prePost", "postPost"):
+                return f"Node '{nid}': composition.stage for target='capture' must be 'prePost' or 'postPost'"
+        else:
+            if stage not in (None, "", "displayAfterPresent"):
+                return f"Node '{nid}': composition.stage for target='displayOnly' must be 'displayAfterPresent'"
+        scope = comp.get("lifecycleScope", "always")
+        if scope is not None and scope not in ("always", "face"):
+            return f"Node '{nid}': unsupported composition.lifecycleScope '{scope}'"
+        mirror = comp.get("mirrorPolicy", "never")
+        if mirror is not None and mirror not in ("never", "matchCamera", "always"):
+            return f"Node '{nid}': unsupported composition.mirrorPolicy '{mirror}'"
+
+        layout = n.get("screenLayout")
+        if not isinstance(layout, dict):
+            return f"Node '{nid}': missing required 'screenLayout' object"
+        for k in layout:
+            if k not in ALLOWED_LAYOUT_KEYS:
+                return f"Node '{nid}': unknown screenLayout field '{k}'"
+        mode = layout.get("mode")
+        if mode not in ("cover", "contain", "stretch", "anchor"):
+            return f"Node '{nid}': unsupported screenLayout.mode '{mode}'"
+        if "rect" in layout and layout["rect"] is not None:
+            if mode == "anchor":
+                return f"Node '{nid}': screenLayout.rect is not allowed when mode='anchor'"
+            rect = layout["rect"]
+            if not isinstance(rect, dict):
+                return f"Node '{nid}': screenLayout.rect must be an object"
+            for k in rect:
+                if k not in ALLOWED_RECT_KEYS:
+                    return f"Node '{nid}': unknown screenLayout.rect field '{k}'"
+            for k in ("x", "y", "width", "height"):
+                if not is_finite_num(rect.get(k)):
+                    return f"Node '{nid}': screenLayout.rect.{k} must be numeric"
+            if rect["width"] <= 0 or rect["height"] <= 0:
+                return f"Node '{nid}': screenLayout.rect width/height must be > 0"
+        elif mode == "stretch":
+            return f"Node '{nid}': screenLayout.mode='stretch' requires 'rect'"
+
+        if "canvasAspect" in layout and layout["canvasAspect"] is not None:
+            if mode not in ("cover", "contain"):
+                return f"Node '{nid}': screenLayout.canvasAspect is only valid for mode='cover' or 'contain'"
+            ca = layout["canvasAspect"]
+            if not is_finite_num(ca) or not (0.05 <= ca <= 20.0):
+                return f"Node '{nid}': screenLayout.canvasAspect must be in [0.05, 20.0]"
+
+        if mode == "anchor":
+            if layout.get("anchor") not in ALLOWED_ANCHORS:
+                return f"Node '{nid}': unsupported screenLayout.anchor '{layout.get('anchor')}'"
+            size = layout.get("size")
+            if not isinstance(size, dict):
+                return f"Node '{nid}': screenLayout.mode='anchor' requires 'size' object"
+            for k in size:
+                if k not in ALLOWED_SIZE_KEYS:
+                    return f"Node '{nid}': unknown screenLayout.size field '{k}'"
+            if not is_finite_num(size.get("width")) or not is_finite_num(size.get("height")):
+                return f"Node '{nid}': screenLayout.size width/height must be numeric"
+            if size["width"] <= 0 or size["height"] <= 0:
+                return f"Node '{nid}': screenLayout.size width/height must be > 0"
+            if "units" in size and size["units"] is not None and size["units"] not in ALLOWED_UNITS:
+                return f"Node '{nid}': unsupported screenLayout.size.units '{size['units']}'"
+            if "preserveAspect" in size and size["preserveAspect"] is not None and not isinstance(size["preserveAspect"], bool):
+                return f"Node '{nid}': screenLayout.size.preserveAspect must be a boolean"
+            if "offset" in layout and layout["offset"] is not None:
+                off = layout["offset"]
+                if not isinstance(off, list) or len(off) != 2 or not all(is_finite_num(v) for v in off):
+                    return f"Node '{nid}': screenLayout.offset must be a 2-element finite number array"
+        else:
+            if any(k in layout for k in ("anchor", "size", "offset")):
+                return f"Node '{nid}': screenLayout anchor/size/offset are only valid when mode='anchor'"
+
+        if "safeArea" in layout and layout["safeArea"] is not None:
+            sa = layout["safeArea"]
+            if not (isinstance(sa, bool) or (isinstance(sa, str) and sa.strip() in ("none", "inset"))):
+                return f"Node '{nid}': unsupported screenLayout.safeArea '{sa}'"
+        if "safeMargins" in layout and layout["safeMargins"] is not None:
+            sm = layout["safeMargins"]
+            if not isinstance(sm, dict):
+                return f"Node '{nid}': screenLayout.safeMargins must be an object"
+            for k in sm:
+                if k not in ALLOWED_MARGIN_KEYS:
+                    return f"Node '{nid}': unknown screenLayout.safeMargins field '{k}'"
+            vals = {}
+            for k in ALLOWED_MARGIN_KEYS:
+                v = sm.get(k, 0.0)
+                if not is_finite_num(v) or v < 0:
+                    return f"Node '{nid}': screenLayout.safeMargins.{k} must be non-negative finite"
+                vals[k] = float(v)
+            if vals["left"] + vals["right"] >= 0.99 or vals["top"] + vals["bottom"] >= 0.99:
+                return f"Node '{nid}': screenLayout.safeMargins opposing edges must sum to < 0.99"
+        for fk in ("flipH", "flipV"):
+            if fk in layout and layout[fk] is not None and not isinstance(layout[fk], bool):
+                return f"Node '{nid}': screenLayout.{fk} must be a boolean"
+
+        mat_id = (n.get("material") or "").strip() if isinstance(n.get("material"), str) else ""
+        if not mat_id or not isinstance(materials.get(mat_id), dict):
+            return f"Node '{nid}' with space='screen' references unknown material '{mat_id}'"
+        mat_obj = materials[mat_id]
+        if mat_obj.get("template") != "unlit@1":
+            return f"Node '{nid}' with space='screen' requires material template 'unlit@1'"
+        if target == "displayOnly" and "transfer" in mat_obj:
+            return f"Node '{nid}' with composition.target='displayOnly' cannot use material facial transfer"
+
+        if target == "displayOnly" and cameras:
+            node_layer = (n.get("layer") or "default").strip() if isinstance(n.get("layer"), str) else "default"
+            on_scene = False
+            on_non_scene = False
+            for cam in cameras:
+                if not isinstance(cam, dict):
+                    continue
+                cam_target = (cam.get("target") or "$scene").strip()
+                cam_layers = cam.get("layers")
+                selects = (node_layer == "default") if not cam_layers else (node_layer in cam_layers)
+                if selects:
+                    if cam_target == "$scene":
+                        on_scene = True
+                    else:
+                        on_non_scene = True
+            if on_non_scene and not on_scene:
+                return f"Node '{nid}' with composition.target='displayOnly' cannot be selected solely by a non-scene camera"
+
+    return None
+
+
 def validate_package(package_dir, approved_evidence=None):
     if not os.path.isdir(package_dir):
         print(f"Error: {package_dir} is not a valid directory")
@@ -1715,6 +1959,11 @@ def validate_package(package_dir, approved_evidence=None):
     capture_error = capture_screen_error(manifest)
     if capture_error:
         print("Error: " + capture_error)
+        return 1
+
+    screen_error = screen_space_composition_error(manifest)
+    if screen_error:
+        print("Error: " + screen_error)
         return 1
 
     # Validate assets

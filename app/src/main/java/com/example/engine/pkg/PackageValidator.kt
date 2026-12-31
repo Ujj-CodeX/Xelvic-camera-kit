@@ -436,6 +436,9 @@ object PackageValidator {
         com.example.engine.scene.CaptureScreenRect.validationError(manifestJson)?.let {
             return ValidationResult.fail(it)
         }
+        com.example.engine.scene.ScreenSpaceManifestContract.validationError(manifestJson)?.let {
+            return ValidationResult.fail(it)
+        }
 
         // Validate nodes
         val nodes = manifestJson.optJSONArray("nodes")
@@ -1820,7 +1823,7 @@ object PackageValidator {
             if (sceneLayers.isEmpty()) sceneLayers.add(CompiledRenderResources.DEFAULT_LAYER)
         }
 
-        val passGraph = effectivePassStages(manifestJson)
+        val passGraph = effectivePassStages(manifestJson, sceneLayers)
         val chains = ArrayList<RtMemoryBudget.PostChain>()
         if (passGraph.runsScenePost) {
             chains.add(
@@ -1877,7 +1880,8 @@ object PackageValidator {
             sceneMsaaSamples = sceneMsaaSamples,
             oitRequested = oitRequested,
             postChains = chains,
-            maskIds = maskIds
+            maskIds = maskIds,
+            cameraCopyRequested = manifestRequiresCameraCopy(manifestJson)
         )
     }
 
@@ -1979,15 +1983,17 @@ object PackageValidator {
         val maskIds: List<String>
     )
 
-    private fun effectivePassStages(manifestJson: JSONObject): PassStages {
+    private fun effectivePassStages(manifestJson: JSONObject, sceneLayers: Set<String>): PassStages {
         val passesArr = manifestJson.optJSONArray("passes")
         if (passesArr == null || passesArr.length() == 0) {
-            // Canonical 9-stage graph: `POST_NODES` always runs `PostRenderer.renderPass`, and
-            // `CAMERA_PIXEL_PASSES` reads the built-in `$mask:regions` target.
+            // SS-P4 (SS-13): canonical 9-stage graph allocates PostRenderer ping-pong only when
+            // scene post nodes exist, and `$mask:regions` only when camera-pixel nodes exist.
+            val hasScenePost = postNodeEffects(manifestJson, sceneLayers).isNotEmpty()
+            val hasCameraPixelNodes = manifestHasCameraPixelNodes(manifestJson)
             return PassStages(
-                runsScenePost = true,
+                runsScenePost = hasScenePost,
                 customWriteTargets = emptyList(),
-                maskIds = listOf("regions")
+                maskIds = if (hasCameraPixelNodes) listOf("regions") else emptyList()
             )
         }
         var post = false
@@ -2009,6 +2015,52 @@ object PackageValidator {
             masks.addAll(passMaskRefs(obj))
         }
         return PassStages(post, writes, masks)
+    }
+
+    /** SS-P4 (SS-13): true when the manifest declares any `faceMesh`, `eyeColor`, or `recolor` node. */
+    private fun manifestHasCameraPixelNodes(manifestJson: JSONObject): Boolean {
+        val nodes = manifestJson.optJSONArray("nodes") ?: return false
+        for (i in 0 until nodes.length()) {
+            val t = nodes.optJSONObject(i)?.optString("type", "")?.trim() ?: continue
+            if (t == "faceMesh" || t == "eyeColor" || t == "recolor") return true
+        }
+        return false
+    }
+
+    /**
+     * SS-P4 (SS-11/SS-13): static counterpart to `FaceTrackingDependencyAnalyzer.computeRequiresCameraCopy`
+     * so `RtMemoryBudget` charges `cameraCopyFbo` iff the manifest actually reads `$camera`.
+     */
+    private fun manifestRequiresCameraCopy(manifestJson: JSONObject): Boolean {
+        val materials = manifestJson.optJSONObject("materials")
+        if (materials != null) {
+            for (key in materials.keys()) {
+                val mat = materials.optJSONObject(key) ?: continue
+                if (mat.has("transfer") && !mat.isNull("transfer")) return true
+                val template = mat.optString("template", "").trim()
+                if (template == "faceTransfer@1") return true
+                if (template == "faceTexture@1") {
+                    val blend = mat.optString("blend", "alpha").trim().lowercase()
+                    if (blend in setOf("multiply", "mul", "softlight", "soft_light", "soft-light", "screen")) {
+                        return true
+                    }
+                }
+            }
+        }
+        val passesArr = manifestJson.optJSONArray("passes")
+        if (passesArr != null) {
+            for (i in 0 until passesArr.length()) {
+                val p = passesArr.optJSONObject(i) ?: continue
+                val readsArr = p.optJSONArray("reads")
+                if (readsArr != null) {
+                    for (j in 0 until readsArr.length()) {
+                        if (readsArr.optString(j, "").trim() == "\$camera") return true
+                    }
+                }
+                if (p.optString("input", "").trim() == "\$camera") return true
+            }
+        }
+        return false
     }
 
     private fun passMaskRefs(passObj: JSONObject): List<String> {

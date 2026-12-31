@@ -955,6 +955,9 @@ class OffscreenRenderer {
                 lastPostApplicationCount = 1
                 photoStageOrderScratch.add("POST_ONCE")
             }
+            if (renderGraph.lastPassOrder.contains(RenderGraph.RenderPass.CAPTURE_SCREEN_NODES)) {
+                photoStageOrderScratch.add("CAPTURE_SCREEN_NODES")
+            }
 
             // 3. Read back the resolved single-sample FBO (no CPU double application of PostRenderer!)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
@@ -1098,7 +1101,8 @@ class OffscreenRenderer {
         val faces = ArrayList<FaceRenderInstance>(1 + visibleAdditional.size)
         if (primaryVisible) faces.add(FaceRenderInstance(effect, faceState, evaluator))
         faces.addAll(visibleAdditional)
-        if (faces.isEmpty()) {
+        val hasFaceIndependentContent = effect.effectiveHasFaceIndependentNodes()
+        if (faces.isEmpty() && !hasFaceIndependentContent) {
             return OffscreenRenderOutput(
                 bitmap = outputBmp,
                 backendUsed = RenderBackend.CPU_FALLBACK,
@@ -1114,8 +1118,9 @@ class OffscreenRenderer {
 
         val canvas = Canvas(outputBmp)
         val aspect = width.toFloat() / height.toFloat().coerceAtLeast(1f)
-        // All faces of one still share projection parameters; use the first visible face state.
-        val projectionState = faces.first().faceState
+        // All faces of one still share projection parameters; use the first visible face state,
+        // or the primary face state for face-independent-only renders.
+        val projectionState = faces.firstOrNull()?.faceState ?: faceState
         val fovYViewDeg = projectionState.projectionParams.visibleViewFovYDeg(aspect)
         FacePoseAdapter.createCameraProjection(
             fovYDeg = fovYViewDeg,
@@ -1137,8 +1142,110 @@ class OffscreenRenderer {
         var renderedNodes = 0
         var transientAllocatedBytes = 0L
 
+        // Helper: render a single global screen-space node (CAPTURE PRE_POST / POST_POST or DISPLAY_ONLY)
+        // once per frame via ScreenLayoutSolver + SpriteRenderer.applyScreenSpaceToBitmap.
+        fun drawCpuScreenSpaceNode(nodeIdx: Int, screenComp: com.example.engine.scene.CompiledScreenComposition) {
+            val node = effect.nodes[nodeIdx]
+            val mat = com.example.engine.render.ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
+            val opacity = (node.baseOpacity * effect.propertySlots.opacity[nodeIdx] *
+                effect.propertySlots.visible[nodeIdx] * (mat?.opacity ?: 1f)).coerceIn(0f, 1f)
+            if (opacity <= 0.001f) return
+            val assetId = node.spriteAssetId ?: mat?.mapAssetId
+            val asset = assetId?.let { effect.assets[it] }
+            if (asset == null) {
+                if (assetId != null) missingAssetNodeIdsScratch.add(node.id)
+                return
+            }
+            val bmp = decodeSampledBitmap(asset.localPath, maxTex)
+            if (bmp == null) {
+                missingAssetNodeIdsScratch.add(node.id)
+                return
+            }
+            try {
+                transientAllocatedBytes += bmp.allocationByteCount.toLong()
+                val dynFrame = effect.propertySlots.getDynamicParam(
+                    "pass:${node.id}.frameIndex",
+                    effect.propertySlots.getDynamicParam("sprite:${node.id}.frameIndex", Float.NaN)
+                )
+                val explicitFrameIndex = if (dynFrame.isFinite() && dynFrame >= 0f) {
+                    kotlin.math.round(dynFrame).toInt()
+                } else {
+                    node.spriteFrameIndex
+                }
+                val posBase = nodeIdx * 3
+                val extraTx = if (posBase + 1 < effect.propertySlots.position.size) effect.propertySlots.position[posBase] else 0f
+                val extraTy = if (posBase + 1 < effect.propertySlots.position.size) effect.propertySlots.position[posBase + 1] else 0f
+                val extraSx = if (posBase + 1 < effect.propertySlots.scale.size) effect.propertySlots.scale[posBase] else 1f
+                val extraSy = if (posBase + 1 < effect.propertySlots.scale.size) effect.propertySlots.scale[posBase + 1] else 1f
+                val instanceCount = node.particleCount.coerceIn(1, 32)
+                val particleState = FloatArray(5)
+                for (pIdx in 0 until instanceCount) {
+                    com.example.engine.render.SpriteRenderer.evaluateParticleInstance(
+                        node = node,
+                        particleIndex = pIdx,
+                        renderTimeSec = lastPhotoFrameContext.renderTimeSec,
+                        outState5 = particleState
+                    )
+                    val instOpacity = (opacity * particleState[3]).coerceIn(0f, 1f)
+                    if (instOpacity <= 1e-4f) continue
+                    com.example.engine.render.SpriteRenderer.applyScreenSpaceToBitmap(
+                        targetBitmap = outputBmp,
+                        sourceBitmap = bmp,
+                        composition = screenComp,
+                        opacity = instOpacity,
+                        blendMode = mat?.blend ?: "alpha",
+                        isFrontCamera = projectionState.isFrontCamera,
+                        intrinsicAssetWidth = asset.width.takeIf { it > 0 } ?: bmp.width,
+                        intrinsicAssetHeight = asset.height.takeIf { it > 0 } ?: bmp.height,
+                        rows = node.spriteRows,
+                        cols = node.spriteCols,
+                        fps = node.spriteFps,
+                        loop = node.spriteLoop,
+                        renderTimeSec = lastPhotoFrameContext.renderTimeSec,
+                        frameCount = node.spriteFrameCount,
+                        explicitFrameIndex = explicitFrameIndex,
+                        startFrame = node.spriteStartFrame + particleState[4].toInt(),
+                        colorTint = mat?.color,
+                        offsetNormX = extraTx + particleState[0],
+                        offsetNormY = extraTy + particleState[1],
+                        scaleFactorX = extraSx * particleState[2],
+                        scaleFactorY = extraSy * particleState[2]
+                    )
+                }
+                renderedNodeIdsScratch.add(node.id)
+                renderedNodes++
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+
+        // Partition global screen-space nodes once per frame (never per face).
+        val prePostCaptureScreenNodes = ArrayList<Pair<Int, com.example.engine.scene.CompiledScreenComposition>>()
+        val postPostCaptureScreenNodes = ArrayList<Pair<Int, com.example.engine.scene.CompiledScreenComposition>>()
+        val displayOnlyScreenSprites = ArrayList<Pair<Int, com.example.engine.scene.CompiledScreenComposition>>()
+        for (i in effect.nodes.indices) {
+            val node = effect.nodes[i]
+            if (i >= evaluator.isNodeVisible.size || !evaluator.isNodeVisible[i]) continue
+            if (!node.baseVisible) continue
+            val sc = node.effectiveScreenComposition(effect.materials) ?: continue
+            if (faces.isEmpty() && !effect.isNodeFaceIndependent(i)) continue
+            when {
+                sc.target == com.example.engine.scene.ScreenCompositionTarget.CAPTURE &&
+                    sc.stage == com.example.engine.scene.ScreenCompositionStage.PRE_POST ->
+                    prePostCaptureScreenNodes.add(i to sc)
+                sc.target == com.example.engine.scene.ScreenCompositionTarget.CAPTURE &&
+                    sc.stage == com.example.engine.scene.ScreenCompositionStage.POST_POST ->
+                    postPostCaptureScreenNodes.add(i to sc)
+                sc.target == com.example.engine.scene.ScreenCompositionTarget.DISPLAY_ONLY && node.type != "overlay" ->
+                    displayOnlyScreenSprites.add(i to sc)
+            }
+        }
+        prePostCaptureScreenNodes.sortBy { effect.nodes[it.first].renderOrder }
+        postPostCaptureScreenNodes.sortBy { effect.nodes[it.first].renderOrder }
+        displayOnlyScreenSprites.sortBy { effect.nodes[it.first].renderOrder }
+
         // Stage-major, face-minor order matching RenderGraph:
-        // camera-pixel (all faces) -> opaque (all faces) -> transparent (all faces) -> post once.
+        // camera-pixel (all faces) -> opaque (all faces) -> transparent (all faces) -> pre-post screen once -> post once -> post-post screen once.
         val cameraPixelNodes = ArrayList<CpuFaceNode>()
         val opaqueNodes = ArrayList<CpuFaceNode>()
         val transparentNodes = ArrayList<CpuFaceNode>()
@@ -1148,6 +1255,8 @@ class OffscreenRenderer {
                 val node = nodes[i]
                 if (!face.evaluator.isNodeVisible[i]) continue
                 if (!node.baseVisible) continue
+                // Global screen-space nodes render once per frame, never per face.
+                if (node.effectiveScreenComposition(face.effect.materials) != null) continue
                 when (node.type) {
                     "occluder", "post", "group", "overlay" -> Unit
                     "faceMesh", "eyeColor", "recolor" ->
@@ -1287,6 +1396,11 @@ class OffscreenRenderer {
         // Stage 3: transparent nodes for every visible face, primary first.
         for (entry in transparentNodes) drawNode(entry)
 
+        // Stage 3a: PRE_POST capture screen-space sprites once per frame (before post-processing).
+        for ((idx, sc) in prePostCaptureScreenNodes) {
+            drawCpuScreenSpaceNode(idx, sc)
+        }
+
         // Stage 3b: standalone custom recolor passes, per face in order.
         for (face in faces) {
             val faceEffect = face.effect
@@ -1367,8 +1481,20 @@ class OffscreenRenderer {
         }
         renderedNodes += appliedPostCount
 
+        // Stage 7b: POST_POST capture-integrated screen-space sprites once per frame (strictly
+        // after POST_ONCE and before OVERLAY_NODES; always included in Capture output).
+        if (postPostCaptureScreenNodes.isNotEmpty()) {
+            photoStageOrderScratch.add("CAPTURE_SCREEN_NODES")
+            for ((idx, sc) in postPostCaptureScreenNodes) {
+                drawCpuScreenSpaceNode(idx, sc)
+            }
+        }
+
         if (renderOverlayNodes) {
             photoStageOrderScratch.add("OVERLAY_NODES")
+            for ((idx, sc) in displayOnlyScreenSprites) {
+                drawCpuScreenSpaceNode(idx, sc)
+            }
             val overlayList = ArrayList<Int>()
             for (i in effect.nodes.indices) {
                 val node = effect.nodes[i]

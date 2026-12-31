@@ -154,6 +154,7 @@ enum class PassStageKind {
     OPAQUE_NODES,
     TRANSPARENT_NODES,
     POST_NODES,
+    CAPTURE_SCREEN_NODES,
     OVERLAY_NODES,
     FINAL_OUTPUT,
     CUSTOM_PASS;
@@ -167,6 +168,7 @@ enum class PassStageKind {
             OPAQUE_NODES -> RenderGraph.RenderPass.OPAQUE_NODES
             TRANSPARENT_NODES -> RenderGraph.RenderPass.TRANSPARENT_NODES
             POST_NODES -> RenderGraph.RenderPass.POST_NODES
+            CAPTURE_SCREEN_NODES -> RenderGraph.RenderPass.CAPTURE_SCREEN_NODES
             OVERLAY_NODES -> RenderGraph.RenderPass.OVERLAY_NODES
             FINAL_OUTPUT -> RenderGraph.RenderPass.FINAL_OUTPUT
             CUSTOM_PASS -> null

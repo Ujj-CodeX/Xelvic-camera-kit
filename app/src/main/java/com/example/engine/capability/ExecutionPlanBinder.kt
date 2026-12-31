@@ -261,6 +261,48 @@ object ExecutionPlanBinder {
                 }
 
                 when {
+                    token.capability == com.example.engine.scene.ScreenSpaceManifestContract.CAPABILITY_SCREEN_SPACE ||
+                        token.capability == com.example.engine.scene.CaptureScreenRect.CAPABILITY -> {
+                        if (!seenCategories.add(TokenCategory.NODE)) {
+                            return ExecutionPlanBindingResult.Invalid(
+                                "Duplicate node execution binding in '$rawSpec' for required effect '${required.id}'"
+                            )
+                        }
+                        if (required.nodes.isEmpty()) {
+                            return ExecutionPlanBindingResult.Invalid(
+                                "Screen-space execution mapping '${token.capability}' for '${required.id}' requires at least one sprite node"
+                            )
+                        }
+                        for (nodeId in required.nodes) {
+                            val idx = nodeIndexById.getValue(nodeId)
+                            val node = boundNodes[idx]
+                            if (node.type != "sprite") {
+                                return ExecutionPlanBindingResult.Invalid(
+                                    "Execution mapping '${token.capability}' requires sprite node, got '$nodeId' of type '${node.type}'"
+                                )
+                            }
+                            if (node.effectiveScreenComposition(boundMaterials) == null) {
+                                return ExecutionPlanBindingResult.Invalid(
+                                    "Execution mapping '${token.capability}' cannot bind to face-space sprite '$nodeId' without screenComposition"
+                                )
+                            }
+                            if (explicitAsset != null) {
+                                val updatedNode = rebindNodeAsset(
+                                    node = node,
+                                    asset = explicitAsset,
+                                    effectId = required.id,
+                                    boundMaterials = boundMaterials,
+                                    replacedAssets = replacedForEffect
+                                ) ?: return ExecutionPlanBindingResult.Invalid(
+                                    "Asset '${explicitAsset.id}' (type '${explicitAsset.type}') cannot bind to " +
+                                        "screen-space sprite '$nodeId' via '${token.raw}'"
+                                )
+                                boundNodes[idx] = updatedNode
+                                reboundAssets += explicitAsset.id
+                            }
+                        }
+                    }
+
                     token.capability in NODE_CAPABILITY_TO_TYPE -> {
                         if (!seenCategories.add(TokenCategory.NODE)) {
                             return ExecutionPlanBindingResult.Invalid(
@@ -615,12 +657,34 @@ object ExecutionPlanBinder {
         } else {
             effect.passGraph
         }
+        // SS-P1 (SS-05): derive authoritative tracking requirements & face-lifecycle scoping from
+        // the actual bound ExecutionPlan closure (post-rebind nodes, materials, passes, and tokens).
+        val boundCapabilityTokens = effectBindings.values.flatMap { it.capabilityTokens }
+        val boundTracking = com.example.engine.scene.FaceTrackingDependencyAnalyzer.analyze(
+            nodes = boundNodes,
+            materials = boundMaterials,
+            passGraph = boundPassGraph,
+            maskDefs = effect.maskDefs,
+            signalBus = effect.signalBus,
+            behaviorRunner = effect.behaviorRunner,
+            propertySlots = effect.propertySlots,
+            explicitIrisFeature = false,
+            boundExecutionTokens = boundCapabilityTokens
+        )
         val boundEffect = effect.copy(
             nodes = Collections.unmodifiableList(boundNodes),
             materials = Collections.unmodifiableMap(boundMaterials),
             assets = Collections.unmodifiableMap(boundAssetMap),
             passGraph = boundPassGraph,
-            executionClosure = closure
+            requiredLandmarkCount = boundTracking.requiredLandmarkCount,
+            requiresPose = boundTracking.requiresPose,
+            requiresBlendshapes = boundTracking.requiresBlendshapes,
+            requiresIris = boundTracking.requiresIris,
+            requestedBlendshapes = boundTracking.requestedBlendshapes,
+            executionClosure = closure,
+            nodeFollowsFaceLifecycle = boundTracking.nodeFollowsFaceLifecycle,
+            hasFaceIndependentNodes = boundTracking.hasFaceIndependentNodes,
+            requiresCameraCopy = boundTracking.requiresCameraCopy
         )
         val preloadPlan = SelectivePreloadPlan(
             packageId = effect.packageId,

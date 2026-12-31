@@ -238,7 +238,8 @@ class BehaviorRunner(
         slots: PropertySlots,
         nowMs: Long = System.currentTimeMillis(),
         disabledBehaviors: Set<String> = emptySet(),
-        hiddenNodes: Set<Int> = emptySet()
+        hiddenNodes: Set<Int> = emptySet(),
+        nodeFollowsFaceLifecycle: BooleanArray? = null
     ) {
         val clampedDt = dt.coerceIn(0.001f, 0.05f)
 
@@ -294,13 +295,24 @@ class BehaviorRunner(
         stepSprings(clampedDt, faceState, slots, disabledBehaviors, hiddenNodes)
 
         // 6. Apply Lifecycle Fade (scale x fadeWeight, opacity x fadeWeight)
+        // SS-07: Only nodes that follow the face lifecycle are faded/hidden when no face is
+        // tracked. Face-independent nodes preserve their evaluated scale, opacity, and visibility
+        // while still honoring tier hiddenNodes.
         val fade = faceState.fadeWeight
         for (i in 0 until nodeCount) {
-            slots.scale[i * 3] *= fade
-            slots.scale[i * 3 + 1] *= fade
-            slots.scale[i * 3 + 2] *= fade
-            slots.opacity[i] *= fade
-            if (!faceState.isVisible || hiddenNodes.contains(i)) {
+            val followsFace = nodeFollowsFaceLifecycle == null ||
+                i !in nodeFollowsFaceLifecycle.indices ||
+                nodeFollowsFaceLifecycle[i]
+            if (followsFace) {
+                slots.scale[i * 3] *= fade
+                slots.scale[i * 3 + 1] *= fade
+                slots.scale[i * 3 + 2] *= fade
+                slots.opacity[i] *= fade
+                if (!faceState.isVisible) {
+                    slots.visible[i] = 0f
+                }
+            }
+            if (hiddenNodes.contains(i)) {
                 slots.visible[i] = 0f
             }
         }
@@ -331,7 +343,8 @@ class BehaviorRunner(
         faceState: FaceState,
         slots: PropertySlots,
         disabledBehaviors: Set<String> = emptySet(),
-        hiddenNodes: Set<Int> = emptySet()
+        hiddenNodes: Set<Int> = emptySet(),
+        nodeFollowsFaceLifecycle: BooleanArray? = null
     ): PhotoEvaluationReport {
         slots.reset()
 
@@ -432,13 +445,22 @@ class BehaviorRunner(
         }
 
         // 5. Apply visibility and fade weight
+        // SS-07: Scoped lifecycle fade; default null preserves legacy all-nodes-follow-face behavior.
         val fade = if (faceState.isVisible) faceState.fadeWeight.coerceIn(0f, 1f) else 0f
         for (i in 0 until nodeCount) {
-            slots.scale[i * 3] *= fade
-            slots.scale[i * 3 + 1] *= fade
-            slots.scale[i * 3 + 2] *= fade
-            slots.opacity[i] *= fade
-            if (!faceState.isVisible || hiddenNodes.contains(i)) {
+            val followsFace = nodeFollowsFaceLifecycle == null ||
+                i !in nodeFollowsFaceLifecycle.indices ||
+                nodeFollowsFaceLifecycle[i]
+            if (followsFace) {
+                slots.scale[i * 3] *= fade
+                slots.scale[i * 3 + 1] *= fade
+                slots.scale[i * 3 + 2] *= fade
+                slots.opacity[i] *= fade
+                if (!faceState.isVisible) {
+                    slots.visible[i] = 0f
+                }
+            }
+            if (hiddenNodes.contains(i)) {
                 slots.visible[i] = 0f
             }
         }

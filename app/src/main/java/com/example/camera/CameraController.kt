@@ -1134,10 +1134,20 @@ class CameraController(
         activeEffect: CompiledEffect?,
         previewBitmap: Bitmap? = null,
         glOverlayBitmap: Bitmap? = null,
-        targetAspectRatio: Float? = 9f / 16f,
+        targetAspectRatio: Float? = null,
         runtimeSnapshot: com.example.engine.capability.RuntimeExecutionSnapshot? = null,
         runtimeControlState: com.example.engine.runtime.RuntimeControlState? = null
     ): StillPipeline.CaptureOutcome = withContext(photoWorkerDispatcher) {
+        // SS-10: default still-capture aspect ratio to the live viewport aspect ratio (falling back
+        // to 9:16 only when no viewport dimensions have been published yet) for WYSIWYG parity.
+        val resolvedTargetAspectRatio = targetAspectRatio ?: run {
+            val opts = cameraInputSurface.options
+            if (opts.viewportWidth > 0 && opts.viewportHeight > 0) {
+                opts.viewportWidth.toFloat() / opts.viewportHeight.toFloat()
+            } else {
+                9f / 16f
+            }
+        }
         // BUG-09: freeze the camera configuration at capture submission. The callback must never
         // read mutable lens/generation state that may have changed while the capture was in flight.
         val captureGeneration = bindGeneration
@@ -1164,7 +1174,7 @@ class CameraController(
                                     pinnedEffect = pinnedEffect,
                                     pinnedSnapshot = pinnedSnapshot,
                                     pinnedRuntimeControlState = pinnedRuntimeControlState,
-                                    targetAspectRatio = targetAspectRatio
+                                    targetAspectRatio = resolvedTargetAspectRatio
                                 )
                                 continuation.resume(outcome) {}
                             } catch (e: Exception) {
@@ -1225,7 +1235,7 @@ class CameraController(
                     effect = pinnedEffect,
                     isFrontCamera = captureIsFront,
                     rotationDegrees = 0,
-                    targetAspectRatio = targetAspectRatio,
+                    targetAspectRatio = resolvedTargetAspectRatio,
                     sourceAlreadyMirrored = captureIsFront,
                     previewFaceStateToIgnore = signalPipeline.getLatestState(),
                     governor = governor,

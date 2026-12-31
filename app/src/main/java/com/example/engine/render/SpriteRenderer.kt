@@ -11,6 +11,12 @@ import android.graphics.RectF
 import android.opengl.GLES30
 import android.opengl.Matrix
 import com.example.engine.scene.CompiledNode
+import com.example.engine.scene.CompiledScreenComposition
+import com.example.engine.scene.SafeMargins
+import com.example.engine.scene.ScreenLayoutMode
+import com.example.engine.scene.ScreenLayoutSolver
+import com.example.engine.scene.ScreenLayoutSpec
+import com.example.engine.scene.ScreenMirrorPolicy
 import com.example.engine.signal.FacePoseAdapter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -108,71 +114,34 @@ class SpriteRenderer {
             fit: String = "cover",
             safeArea: Boolean = false
         ): OverlayPlacement {
-            val vw = viewportWidth.coerceAtLeast(1).toFloat()
-            val vh = viewportHeight.coerceAtLeast(1).toFloat()
-            val aw = assetWidth.coerceAtLeast(1).toFloat()
-            val ah = assetHeight.coerceAtLeast(1).toFloat()
-
-            val insetX = if (safeArea) vw * SAFE_AREA_HORIZONTAL_INSET_FRACTION else 0f
-            val insetY = if (safeArea) vh * SAFE_AREA_VERTICAL_INSET_FRACTION else 0f
-            val boxLeft = insetX
-            val boxTop = insetY
-            val boxRight = (vw - insetX).coerceAtLeast(boxLeft + 1f)
-            val boxBottom = (vh - insetY).coerceAtLeast(boxTop + 1f)
-            val boxW = boxRight - boxLeft
-            val boxH = boxBottom - boxTop
-
-            val boxAspect = boxW / boxH
-            val assetAspect = aw / ah
-
-            return if (fit.equals("contain", ignoreCase = true)) {
-                val (drawW, drawH) = if (assetAspect > boxAspect) {
-                    boxW to (boxW / assetAspect)
-                } else {
-                    (boxH * assetAspect) to boxH
-                }
-                val left = boxLeft + (boxW - drawW) * 0.5f
-                val top = boxTop + (boxH - drawH) * 0.5f
-                OverlayPlacement(
-                    dstLeftPx = left,
-                    dstTopPx = top,
-                    dstRightPx = left + drawW,
-                    dstBottomPx = top + drawH,
-                    u0 = 0f,
-                    v0 = 0f,
-                    u1 = 1f,
-                    v1 = 1f,
-                    isMirroredHorizontally = false
-                )
+            val mode = if (fit.equals("contain", ignoreCase = true)) {
+                ScreenLayoutMode.CONTAIN
             } else {
-                // Default "cover": fills the target box and crops excess UVs symmetrically
-                var u0 = 0f
-                var v0 = 0f
-                var u1 = 1f
-                var v1 = 1f
-                if (assetAspect > boxAspect) {
-                    val visibleFracX = (boxAspect / assetAspect).coerceIn(0f, 1f)
-                    val marginU = (1f - visibleFracX) * 0.5f
-                    u0 = marginU
-                    u1 = 1f - marginU
-                } else if (assetAspect < boxAspect) {
-                    val visibleFracY = (assetAspect / boxAspect).coerceIn(0f, 1f)
-                    val marginV = (1f - visibleFracY) * 0.5f
-                    v0 = marginV
-                    v1 = 1f - marginV
-                }
-                OverlayPlacement(
-                    dstLeftPx = boxLeft,
-                    dstTopPx = boxTop,
-                    dstRightPx = boxRight,
-                    dstBottomPx = boxBottom,
-                    u0 = u0,
-                    v0 = v0,
-                    u1 = u1,
-                    v1 = v1,
-                    isMirroredHorizontally = false
-                )
+                ScreenLayoutMode.COVER
             }
+            val solved = ScreenLayoutSolver.solve(
+                layout = ScreenLayoutSpec(
+                    mode = mode,
+                    safeArea = safeArea
+                ),
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                assetWidth = assetWidth,
+                assetHeight = assetHeight,
+                mirrorPolicy = ScreenMirrorPolicy.NEVER,
+                isFrontCamera = false
+            )
+            return OverlayPlacement(
+                dstLeftPx = solved.dstLeftPx,
+                dstTopPx = solved.dstTopPx,
+                dstRightPx = solved.dstRightPx,
+                dstBottomPx = solved.dstBottomPx,
+                u0 = solved.u0,
+                v0 = solved.v0,
+                u1 = solved.u1,
+                v1 = solved.v1,
+                isMirroredHorizontally = solved.isMirroredHorizontally
+            )
         }
 
         /**
@@ -723,6 +692,174 @@ class SpriteRenderer {
             targetBitmap.setPixels(targetPixels, 0, vw, 0, 0, vw, vh)
             return placement
         }
+
+        /**
+         * SS-P3: deterministic CPU fallback compositor for any [CompiledScreenComposition] node
+         * (`CAPTURE` `PRE_POST`/`POST_POST` or `DISPLAY_ONLY`), sharing [ScreenLayoutSolver] math,
+         * intrinsic aspect ratio, explicit mirroring policy, flipbook, particles, and all 7 blend
+         * modes with the OpenGL ES 3.0 path.
+         */
+        @JvmOverloads
+        fun applyScreenSpaceToBitmap(
+            targetBitmap: Bitmap,
+            sourceBitmap: Bitmap,
+            composition: CompiledScreenComposition,
+            opacity: Float = 1.0f,
+            blendMode: String = "alpha",
+            isFrontCamera: Boolean = false,
+            intrinsicAssetWidth: Int = sourceBitmap.width,
+            intrinsicAssetHeight: Int = sourceBitmap.height,
+            runtimeSafeMargins: SafeMargins? = null,
+            rows: Int = 1,
+            cols: Int = 1,
+            fps: Float = 0f,
+            loop: Boolean = true,
+            renderTimeSec: Float = 0f,
+            frameCount: Int = 0,
+            explicitFrameIndex: Int = -1,
+            startFrame: Int = 0,
+            colorTint: FloatArray? = null,
+            offsetNormX: Float = 0f,
+            offsetNormY: Float = 0f,
+            scaleFactorX: Float = 1f,
+            scaleFactorY: Float = 1f
+        ): ScreenLayoutSolver.SolvedScreenLayout {
+            val vw = targetBitmap.width.coerceAtLeast(1)
+            val vh = targetBitmap.height.coerceAtLeast(1)
+            val aw = sourceBitmap.width.coerceAtLeast(1)
+            val ah = sourceBitmap.height.coerceAtLeast(1)
+            val r = rows.coerceAtLeast(1)
+            val c = cols.coerceAtLeast(1)
+            val layoutW = (if (intrinsicAssetWidth > 0) intrinsicAssetWidth else aw) / c
+            val layoutH = (if (intrinsicAssetHeight > 0) intrinsicAssetHeight else ah) / r
+
+            val solved = ScreenLayoutSolver.solve(
+                layout = composition.layout,
+                viewportWidth = vw,
+                viewportHeight = vh,
+                assetWidth = layoutW.coerceAtLeast(1),
+                assetHeight = layoutH.coerceAtLeast(1),
+                mirrorPolicy = composition.mirrorPolicy,
+                isFrontCamera = isFrontCamera,
+                runtimeSafeMargins = runtimeSafeMargins
+            )
+            val effOpacity = opacity.coerceIn(0f, 1f)
+            if (effOpacity <= 1e-4f) return solved
+
+            val uvRect = computeFlipbookUvRect(
+                rows = r,
+                cols = c,
+                fps = fps,
+                loop = loop,
+                renderTimeSec = renderTimeSec,
+                frameCount = frameCount,
+                explicitFrameIndex = explicitFrameIndex,
+                startFrame = startFrame,
+                texWidth = aw,
+                texHeight = ah
+            )
+            val fbU0 = uvRect[0]
+            val fbV0 = uvRect[1]
+            val fbUScale = uvRect[2]
+            val fbVScale = uvRect[3]
+
+            val tintR = colorTint?.getOrElse(0) { 1f }?.coerceIn(0f, 1f) ?: 1f
+            val tintG = colorTint?.getOrElse(1) { 1f }?.coerceIn(0f, 1f) ?: 1f
+            val tintB = colorTint?.getOrElse(2) { 1f }?.coerceIn(0f, 1f) ?: 1f
+
+            val sfX = scaleFactorX.coerceAtLeast(0.01f)
+            val sfY = scaleFactorY.coerceAtLeast(0.01f)
+            val baseCx = (solved.dstLeftPx + solved.dstRightPx) * 0.5f + offsetNormX * vw.toFloat() * 0.5f
+            val baseCy = (solved.dstTopPx + solved.dstBottomPx) * 0.5f - offsetNormY * vh.toFloat() * 0.5f
+            val halfW = (solved.dstRightPx - solved.dstLeftPx) * 0.5f * sfX
+            val halfH = (solved.dstBottomPx - solved.dstTopPx) * 0.5f * sfY
+            val rawX0 = (baseCx - halfW).roundToInt()
+            val rawY0 = (baseCy - halfH).roundToInt()
+            val rawX1 = (baseCx + halfW).roundToInt()
+            val rawY1 = (baseCy + halfH).roundToInt()
+            val fullW = (rawX1 - rawX0).coerceAtLeast(1)
+            val fullH = (rawY1 - rawY0).coerceAtLeast(1)
+            val dstX0 = rawX0.coerceIn(0, vw)
+            val dstY0 = rawY0.coerceIn(0, vh)
+            val dstX1 = rawX1.coerceIn(dstX0, vw)
+            val dstY1 = rawY1.coerceIn(dstY0, vh)
+            if (dstX1 <= dstX0 || dstY1 <= dstY0) return solved
+
+            val targetPixels = IntArray(vw * vh)
+            val srcPixels = IntArray(aw * ah)
+            targetBitmap.getPixels(targetPixels, 0, vw, 0, 0, vw, vh)
+            sourceBitmap.getPixels(srcPixels, 0, aw, 0, 0, aw, ah)
+
+            val mode = blendMode.lowercase()
+            for (dy in dstY0 until dstY1) {
+                val ty = ((dy - rawY0) + 0.5f) / fullH.toFloat()
+                val localV = (solved.v0 + solved.vScale * ty).coerceIn(0f, 1f)
+                val v = (fbV0 + localV * fbVScale).coerceIn(0f, 1f)
+                val sy = (v * ah.toFloat()).toInt().coerceIn(0, ah - 1)
+                val dstRow = dy * vw
+                val srcRow = sy * aw
+                for (dx in dstX0 until dstX1) {
+                    val tx = ((dx - rawX0) + 0.5f) / fullW.toFloat()
+                    val localU = (solved.u0 + solved.uScale * tx).coerceIn(0f, 1f)
+                    val u = (fbU0 + localU * fbUScale).coerceIn(0f, 1f)
+                    val sx = (u * aw.toFloat()).toInt().coerceIn(0, aw - 1)
+
+                    val srcPx = srcPixels[srcRow + sx]
+                    val srcA = if (mode == "opaque") {
+                        effOpacity
+                    } else {
+                        (((srcPx ushr 24) and 0xFF) / 255f) * effOpacity
+                    }
+                    if (srcA <= 1e-4f) continue
+
+                    val srcR = (((srcPx ushr 16) and 0xFF) / 255f) * tintR
+                    val srcG = (((srcPx ushr 8) and 0xFF) / 255f) * tintG
+                    val srcB = ((srcPx and 0xFF) / 255f) * tintB
+
+                    val dstPx = targetPixels[dstRow + dx]
+                    val dstA = (dstPx ushr 24) and 0xFF
+                    val dstR = ((dstPx ushr 16) and 0xFF) / 255f
+                    val dstG = ((dstPx ushr 8) and 0xFF) / 255f
+                    val dstB = ((dstPx and 0xFF) / 255f)
+
+                    if (mode == "overlay" || mode == "softlight") {
+                        val outR = if (mode == "overlay") blendOverlay(srcR, dstR, srcA) else blendSoftLight(srcR, dstR, srcA)
+                        val outG = if (mode == "overlay") blendOverlay(srcG, dstG, srcA) else blendSoftLight(srcG, dstG, srcA)
+                        val outB = if (mode == "overlay") blendOverlay(srcB, dstB, srcA) else blendSoftLight(srcB, dstB, srcA)
+                        val dstAF = dstA / 255f
+                        val outA = if (mode == "overlay") srcA * srcA + dstAF * (1f - srcA) else dstAF * (1f + srcA)
+                        targetPixels[dstRow + dx] = ((outA.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255) shl 24) or
+                            ((outR * 255f).roundToInt().coerceIn(0, 255) shl 16) or
+                            ((outG * 255f).roundToInt().coerceIn(0, 255) shl 8) or
+                            ((outB * 255f).roundToInt().coerceIn(0, 255))
+                        continue
+                    }
+
+                    val (blendR, blendG, blendB) = when (mode) {
+                        "screen" -> Triple(
+                            1f - (1f - dstR) * (1f - srcR),
+                            1f - (1f - dstG) * (1f - srcG),
+                            1f - (1f - dstB) * (1f - srcB)
+                        )
+                        "multiply" -> Triple(dstR * srcR, dstG * srcG, dstB * srcB)
+                        "additive", "add" -> Triple(
+                            (dstR + srcR).coerceIn(0f, 1f),
+                            (dstG + srcG).coerceIn(0f, 1f),
+                            (dstB + srcB).coerceIn(0f, 1f)
+                        )
+                        else -> Triple(srcR, srcG, srcB)
+                    }
+
+                    val outR = ((dstR + (blendR - dstR) * srcA).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                    val outG = ((dstG + (blendG - dstG) * srcA).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                    val outB = ((dstB + (blendB - dstB) * srcA).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                    val outA = max(dstA, (srcA * 255f).roundToInt().coerceIn(0, 255))
+                    targetPixels[dstRow + dx] = (outA shl 24) or (outR shl 16) or (outG shl 8) or outB
+                }
+            }
+            targetBitmap.setPixels(targetPixels, 0, vw, 0, 0, vw, vh)
+            return solved
+        }
     }
 
     private var vao = 0
@@ -735,12 +872,17 @@ class SpriteRenderer {
     private val composedOverlayUvScratch = floatArrayOf(0f, 0f, 1f, 1f)
     private val spriteLayoutScratch = SpriteLayoutOut()
     private val spriteUvWindowScratch = floatArrayOf(0f, 0f, 1f, 1f)
+    private val screenLayoutScratch = ScreenLayoutSolver.MutableSolvedScreenLayout()
     private val lastColorUniformScratch = floatArrayOf(1f, 1f, 1f, 1f)
 
     var lastFrontFaceMode: Int = GLES30.GL_CCW
         private set
 
     var lastOverlayPlacement: OverlayPlacement? = null
+        private set
+
+    /** SS-P2: solved screen-space layout from the most recent [renderScreenSpace] call. */
+    var lastScreenLayout: ScreenLayoutSolver.SolvedScreenLayout? = null
         private set
 
     val lastFlipbookUvRect: FloatArray
@@ -764,8 +906,65 @@ class SpriteRenderer {
     var lastTransferActive: Boolean = false
         private set
 
+    /** SS-P4 (SS-14): cached GL uniform locations keyed by program handle. */
+    private data class UniformLocations(
+        val program: Int,
+        val uMvp: Int,
+        val uColor: Int,
+        val uHasTexture: Int,
+        val uUvRect: Int,
+        val uTexture: Int,
+        val uHasTransfer: Int,
+        val uTransferStrength: Int,
+        val uTransferFeather: Int,
+        val uTransferFrame: Int,
+        val uHasCameraTexture: Int,
+        val uCameraTexture: Int
+    )
+
+    private val uniformCache = HashMap<Int, UniformLocations>(4)
+    private var lastUniformLocations: UniformLocations? = null
+
+    /** SS-P4 (SS-14): count of cache misses triggering `glGetUniformLocation` (exposed for tests). */
+    internal var uniformLookupMissCount: Int = 0
+        private set
+
+    internal fun invalidateUniformCache() {
+        uniformCache.clear()
+        lastUniformLocations = null
+    }
+
+    private fun resolveUniformLocations(program: Int): UniformLocations {
+        val last = lastUniformLocations
+        if (last != null && last.program == program) return last
+        val existing = uniformCache[program]
+        if (existing != null) {
+            lastUniformLocations = existing
+            return existing
+        }
+        uniformLookupMissCount++
+        val resolved = UniformLocations(
+            program = program,
+            uMvp = GLES30.glGetUniformLocation(program, "uMVP"),
+            uColor = GLES30.glGetUniformLocation(program, "uColor"),
+            uHasTexture = GLES30.glGetUniformLocation(program, "uHasTexture"),
+            uUvRect = GLES30.glGetUniformLocation(program, "uUvRect"),
+            uTexture = GLES30.glGetUniformLocation(program, "uTexture"),
+            uHasTransfer = GLES30.glGetUniformLocation(program, "uHasTransfer"),
+            uTransferStrength = GLES30.glGetUniformLocation(program, "uTransferStrength"),
+            uTransferFeather = GLES30.glGetUniformLocation(program, "uTransferFeather"),
+            uTransferFrame = GLES30.glGetUniformLocation(program, "uTransferFrame"),
+            uHasCameraTexture = GLES30.glGetUniformLocation(program, "uHasCameraTexture"),
+            uCameraTexture = GLES30.glGetUniformLocation(program, "uCameraTexture")
+        )
+        uniformCache[program] = resolved
+        lastUniformLocations = resolved
+        return resolved
+    }
+
     @JvmOverloads
     fun init(resourceOwner: GlResourceOwner? = null) {
+        invalidateUniformCache()
         vao = 0
         vbo = 0
         ibo = 0
@@ -909,17 +1108,18 @@ class SpriteRenderer {
         MaterialRegistry.applyOitUniforms(
             program, oitEnabled, oitPass, oitPrevDepthTexId, oitInvViewportX, oitInvViewportY
         )
-        val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
-        val uColorLoc = GLES30.glGetUniformLocation(program, "uColor")
-        val uHasTexLoc = GLES30.glGetUniformLocation(program, "uHasTexture")
-        val uUvRectLoc = GLES30.glGetUniformLocation(program, "uUvRect")
+        val locs = resolveUniformLocations(program)
+        val uMvpLoc = locs.uMvp
+        val uColorLoc = locs.uColor
+        val uHasTexLoc = locs.uHasTexture
+        val uUvRectLoc = locs.uUvRect
 
         // Category 10 W4 (P-W4.2): landmark-driven transfer on the sprite's authored region.
-        val uHasTransferLoc = GLES30.glGetUniformLocation(program, "uHasTransfer")
-        val uTransferStrengthLoc = GLES30.glGetUniformLocation(program, "uTransferStrength")
-        val uTransferFeatherLoc = GLES30.glGetUniformLocation(program, "uTransferFeather")
-        val uTransferFrameLoc = GLES30.glGetUniformLocation(program, "uTransferFrame")
-        val uHasCamLoc = GLES30.glGetUniformLocation(program, "uHasCameraTexture")
+        val uHasTransferLoc = locs.uHasTransfer
+        val uTransferStrengthLoc = locs.uTransferStrength
+        val uTransferFeatherLoc = locs.uTransferFeather
+        val uTransferFrameLoc = locs.uTransferFrame
+        val uHasCamLoc = locs.uHasCameraTexture
         if (uHasTransferLoc >= 0) GLES30.glUniform1i(uHasTransferLoc, if (transferActive) 1 else 0)
         if (uTransferStrengthLoc >= 0) GLES30.glUniform1f(uTransferStrengthLoc, transferStrength.coerceIn(0f, 1f))
         if (uTransferFeatherLoc >= 0) GLES30.glUniform1f(uTransferFeatherLoc, transferFeather.coerceIn(0f, 1f))
@@ -932,8 +1132,7 @@ class SpriteRenderer {
             }
             GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cameraTextureId)
-            val uCamLoc = GLES30.glGetUniformLocation(program, "uCameraTexture")
-            if (uCamLoc >= 0) GLES30.glUniform1i(uCamLoc, 5)
+            if (locs.uCameraTexture >= 0) GLES30.glUniform1i(locs.uCameraTexture, 5)
         }
 
         GLES30.glUniform1i(uHasTexLoc, if (textureId != 0) 1 else 0)
@@ -947,8 +1146,7 @@ class SpriteRenderer {
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT)
             }
-            val uTexLoc = GLES30.glGetUniformLocation(program, "uTexture")
-            GLES30.glUniform1i(uTexLoc, 0)
+            GLES30.glUniform1i(locs.uTexture, 0)
         }
 
         GLES30.glBindVertexArray(vao)
@@ -1094,17 +1292,17 @@ class SpriteRenderer {
         GLES30.glDepthMask(false)
         GLES30.glUseProgram(program)
 
-        val uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
-        val uColorLoc = GLES30.glGetUniformLocation(program, "uColor")
-        val uHasTexLoc = GLES30.glGetUniformLocation(program, "uHasTexture")
-        val uUvRectLoc = GLES30.glGetUniformLocation(program, "uUvRect")
+        val locs = resolveUniformLocations(program)
+        val uMvpLoc = locs.uMvp
+        val uColorLoc = locs.uColor
+        val uHasTexLoc = locs.uHasTexture
+        val uUvRectLoc = locs.uUvRect
 
         GLES30.glUniform1i(uHasTexLoc, if (textureId != 0) 1 else 0)
         if (textureId != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
-            val uTexLoc = GLES30.glGetUniformLocation(program, "uTexture")
-            GLES30.glUniform1i(uTexLoc, 0)
+            GLES30.glUniform1i(locs.uTexture, 0)
         }
 
         GLES30.glBindVertexArray(vao)
@@ -1162,8 +1360,178 @@ class SpriteRenderer {
         return placement
     }
 
+    /**
+     * SS-P2: renders any screen-space composition node (`CAPTURE` `PRE_POST`/`POST_POST` or
+     * `DISPLAY_ONLY`) using [ScreenLayoutSolver] and the existing unit-quad VAO + unlit shader
+     * (zero extra render targets, copies, or readbacks).
+     */
+    @JvmOverloads
+    fun renderScreenSpace(
+        node: CompiledNode,
+        composition: CompiledScreenComposition,
+        textureId: Int,
+        opacity: Float,
+        program: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        assetWidth: Int = viewportWidth,
+        assetHeight: Int = viewportHeight,
+        isFrontCamera: Boolean = false,
+        runtimeSafeMargins: SafeMargins? = null,
+        renderTimeSec: Float = 0f,
+        colorTint: FloatArray? = null,
+        explicitFrameIndex: Int = node.spriteFrameIndex,
+        extraOffsetX: Float = 0f,
+        extraOffsetY: Float = 0f,
+        extraScaleX: Float = 1f,
+        extraScaleY: Float = 1f,
+        extraRotZRad: Float = 0f
+    ): ScreenLayoutSolver.SolvedScreenLayout {
+        val r = node.spriteRows.coerceAtLeast(1)
+        val c = node.spriteCols.coerceAtLeast(1)
+        val cellW = (if (assetWidth > 0) assetWidth else viewportWidth.coerceAtLeast(1)) / c
+        val cellH = (if (assetHeight > 0) assetHeight else viewportHeight.coerceAtLeast(1)) / r
+        ScreenLayoutSolver.solveInto(
+            out = screenLayoutScratch,
+            layout = composition.layout,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            assetWidth = cellW.coerceAtLeast(1),
+            assetHeight = cellH.coerceAtLeast(1),
+            mirrorPolicy = composition.mirrorPolicy,
+            isFrontCamera = isFrontCamera,
+            runtimeSafeMargins = runtimeSafeMargins
+        )
+        val solved = screenLayoutScratch.toImmutable()
+        lastScreenLayout = solved
+        computeFlipbookUvRect(
+            rows = r,
+            cols = c,
+            fps = node.spriteFps,
+            loop = node.spriteLoop,
+            renderTimeSec = renderTimeSec,
+            outRect4 = flipbookUvScratch,
+            frameCount = node.spriteFrameCount,
+            explicitFrameIndex = explicitFrameIndex,
+            startFrame = node.spriteStartFrame,
+            texWidth = assetWidth,
+            texHeight = assetHeight
+        )
+        ScreenLayoutSolver.composeUvWithFlipbook(
+            solved = screenLayoutScratch,
+            flipbookRect4 = flipbookUvScratch,
+            outRect4 = composedOverlayUvScratch
+        )
+        val tintR = colorTint?.getOrElse(0) { 1f }?.coerceIn(0f, 1f) ?: 1f
+        val tintG = colorTint?.getOrElse(1) { 1f }?.coerceIn(0f, 1f) ?: 1f
+        val tintB = colorTint?.getOrElse(2) { 1f }?.coerceIn(0f, 1f) ?: 1f
+        val baseOpacity = opacity.coerceIn(0f, 1f)
+        lastColorUniformScratch[0] = tintR
+        lastColorUniformScratch[1] = tintG
+        lastColorUniformScratch[2] = tintB
+        lastColorUniformScratch[3] = baseOpacity
+        val instanceCount = node.particleCount.coerceIn(1, 32)
+        lastFrontFaceMode = GLES30.GL_CCW
+        lastRenderedInstanceCount = instanceCount
+        if (vao == 0 || program == 0) return solved
+
+        screenLayoutScratch.writeMvp(
+            out16 = overlayMvpScratch,
+            extraOffsetX = extraOffsetX,
+            extraOffsetY = extraOffsetY,
+            extraScaleX = extraScaleX,
+            extraScaleY = extraScaleY,
+            extraRotZRad = extraRotZRad
+        )
+
+        GLES30.glFrontFace(GLES30.GL_CCW)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        GLES30.glUseProgram(program)
+
+        val locs = resolveUniformLocations(program)
+        val uMvpLoc = locs.uMvp
+        val uColorLoc = locs.uColor
+        val uHasTexLoc = locs.uHasTexture
+        val uUvRectLoc = locs.uUvRect
+        if (locs.uHasTransfer >= 0) GLES30.glUniform1i(locs.uHasTransfer, 0)
+        FacialTransferContourBinder.bind(program, null)
+
+        GLES30.glUniform1i(uHasTexLoc, if (textureId != 0) 1 else 0)
+        if (textureId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+            GLES30.glUniform1i(locs.uTexture, 0)
+        }
+
+        GLES30.glBindVertexArray(vao)
+        for (pIdx in 0 until instanceCount) {
+            evaluateParticleInstance(node, pIdx, renderTimeSec, particleStateScratch)
+            val pDx = particleStateScratch[0]
+            val pDy = particleStateScratch[1]
+            val pScale = particleStateScratch[2]
+            val pTwinkle = particleStateScratch[3]
+            val pFrameOffset = particleStateScratch[4].toInt()
+            val instOpacity = (baseOpacity * pTwinkle).coerceIn(0f, 1f)
+            if (instOpacity <= 1e-4f) continue
+
+            if (pIdx > 0 || pFrameOffset != 0) {
+                computeFlipbookUvRect(
+                    rows = r,
+                    cols = c,
+                    fps = node.spriteFps,
+                    loop = node.spriteLoop,
+                    renderTimeSec = renderTimeSec,
+                    outRect4 = flipbookUvScratch,
+                    frameCount = node.spriteFrameCount,
+                    explicitFrameIndex = explicitFrameIndex,
+                    startFrame = node.spriteStartFrame + pFrameOffset,
+                    texWidth = assetWidth,
+                    texHeight = assetHeight
+                )
+                ScreenLayoutSolver.composeUvWithFlipbook(
+                    solved = screenLayoutScratch,
+                    flipbookRect4 = flipbookUvScratch,
+                    outRect4 = composedOverlayUvScratch
+                )
+            }
+            if (pDx != 0f || pDy != 0f || pScale != 1f) {
+                screenLayoutScratch.writeMvp(
+                    out16 = particleMvpScratch,
+                    extraOffsetX = extraOffsetX + pDx,
+                    extraOffsetY = extraOffsetY + pDy,
+                    extraScaleX = extraScaleX * pScale,
+                    extraScaleY = extraScaleY * pScale,
+                    extraRotZRad = extraRotZRad
+                )
+                GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, particleMvpScratch, 0)
+            } else {
+                GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, overlayMvpScratch, 0)
+            }
+            GLES30.glUniform4f(uColorLoc, tintR, tintG, tintB, instOpacity)
+            if (uUvRectLoc >= 0) {
+                GLES30.glUniform4f(
+                    uUvRectLoc,
+                    composedOverlayUvScratch[0],
+                    composedOverlayUvScratch[1],
+                    composedOverlayUvScratch[2],
+                    composedOverlayUvScratch[3]
+                )
+            }
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, 6, GLES30.GL_UNSIGNED_SHORT, 0)
+        }
+        GLES30.glBindVertexArray(0)
+        if (textureId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
+        return solved
+    }
+
     @JvmOverloads
     fun release(resourceOwner: GlResourceOwner? = null) {
+        invalidateUniformCache()
         if (resourceOwner != null) {
             if (vao != 0) resourceOwner.queueDeleteVao(vao)
             if (vbo != 0) resourceOwner.queueDeleteBuffer(vbo)

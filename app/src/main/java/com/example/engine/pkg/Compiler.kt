@@ -842,6 +842,40 @@ object Compiler {
                 null
             }
 
+            val overlayFitNorm = n.optString("fit", "cover").lowercase().let {
+                if (it == "contain") "contain" else "cover"
+            }
+            val overlaySafeAreaFlag = n.optBoolean("safeArea", false)
+            val parsedCaptureScreenRect = CaptureScreenRect.parse(n)
+            val parsedScreenComposition = if (nodeType == "sprite" && n.optString("space", "").trim() == "screen") {
+                ScreenSpaceManifestContract.parseNodeComposition(n)
+            } else {
+                null
+            }
+            val loweredScreenComposition = when {
+                parsedScreenComposition != null -> parsedScreenComposition
+                nodeType == "overlay" -> CompiledScreenComposition(
+                    target = ScreenCompositionTarget.DISPLAY_ONLY,
+                    stage = ScreenCompositionStage.DISPLAY_AFTER_PRESENT,
+                    lifecycleScope = ScreenLifecycleScope.ALWAYS,
+                    mirrorPolicy = ScreenMirrorPolicy.NEVER,
+                    layout = ScreenLayoutSpec(
+                        mode = if (overlayFitNorm == "contain") ScreenLayoutMode.CONTAIN else ScreenLayoutMode.COVER,
+                        safeArea = overlaySafeAreaFlag,
+                        flipH = flipH,
+                        flipV = flipV
+                    )
+                )
+                parsedCaptureScreenRect != null -> {
+                    val resolvedMat = matId?.let { materialsMap[it] }
+                    CompiledScreenComposition.forCaptureScreenRect(
+                        rect = parsedCaptureScreenRect,
+                        hasFacialTransfer = resolvedMat?.facialTransfer != null
+                    )
+                }
+                else -> null
+            }
+
             nodesList.add(
                 CompiledNode(
                     index = i,
@@ -874,11 +908,9 @@ object Compiler {
                     postEffect = postEffect,
                     postParams = postParams,
                     postAssetId = postAssetId,
-                    overlayFit = n.optString("fit", "cover").lowercase().let {
-                        if (it == "contain") "contain" else "cover"
-                    },
-                    overlaySafeArea = n.optBoolean("safeArea", false),
-                    captureScreenRect = CaptureScreenRect.parse(n),
+                    overlayFit = overlayFitNorm,
+                    overlaySafeArea = overlaySafeAreaFlag,
+                    captureScreenRect = parsedCaptureScreenRect,
                     spriteRows = spriteRows,
                     spriteCols = spriteCols,
                     spriteFps = spriteFps,
@@ -904,7 +936,8 @@ object Compiler {
                     faceMeshExternalScale = faceMeshExternalScale,
                     faceMeshExternalUvSet = faceMeshExternalUvSet,
                     faceMeshExpressionMultiplier = faceMeshExpressionMultiplier,
-                    attachment = attachment
+                    attachment = attachment,
+                    screenComposition = loweredScreenComposition
                 )
             )
         }
@@ -1385,14 +1418,14 @@ object Compiler {
             clips = rawPhoto?.optString("clips", "settle") ?: "settle",
             triggers = rawPhoto?.optString("triggers", "disarmed") ?: "disarmed",
             timeSec = if (rawPhoto?.has("timeSec") == true && !rawPhoto.isNull("timeSec")) rawPhoto.getDouble("timeSec").toFloat() else null,
-            seed = if (rawPhoto?.has("seed") == true && !rawPhoto.isNull("seed")) rawPhoto.getInt("seed") else null
+            seed = if (rawPhoto?.has("seed") == true && !rawPhoto.isNull("seed")) rawPhoto.getInt("seed") else null,
+            noFacePolicy = rawPhoto?.optString("noFacePolicy", ScreenSpaceManifestContract.NO_FACE_POLICY_SKIP)
+                ?.takeIf { it.isNotBlank() }
+                ?: ScreenSpaceManifestContract.NO_FACE_POLICY_SKIP
         )
 
-        // 13. Derive Tracker Requirements
-        val hasAnchors = nodesList.any { it.anchor != null && it.anchor != "none" }
-        val hasFaceMesh = nodesList.any { it.type == "faceMesh" || it.occluderShape == "faceMesh" }
-        val hasSprings = springsList.isNotEmpty()
-        val usesPoseSignals = slotMap.keys.any { it.startsWith("face.pose.") }
+        // 13. Derive Tracker Requirements (SS-P1 / SS-05: accurate transitive dependency analysis;
+        // unknown dependencies conservatively retain tracking).
         val hasIrisFeature = run {
             val fArr = requires?.optJSONArray("features")
             var found = false
@@ -1407,60 +1440,28 @@ object Compiler {
             }
             found
         }
-        val hasIrisNodesOrPasses = nodesList.any {
-            it.type == "eyeColor" ||
-                (it.type == "recolor" && (
-                    (it.faceMeshRegion ?: "iris").contains("iris", ignoreCase = true) ||
-                        (it.faceMeshRegion ?: "").contains("sclera", ignoreCase = true)
-                    )) ||
-                (it.faceMeshRegion != null && (
-                    it.faceMeshRegion.contains("iris", ignoreCase = true) ||
-                        it.faceMeshRegion.contains("sclera", ignoreCase = true)
-                    ))
-        } || passGraph.passes.any {
-            it.templateId.contains("eyeColor", ignoreCase = true) ||
-                it.reads.any { r -> r.contains("iris", ignoreCase = true) || r.contains("sclera", ignoreCase = true) }
+        val tracking = FaceTrackingDependencyAnalyzer.analyze(
+            nodes = nodesList,
+            materials = materialsMap,
+            passGraph = passGraph,
+            maskDefs = maskDefs,
+            signalBus = signalBus,
+            behaviorRunner = behaviorRunner,
+            propertySlots = propertySlots,
+            explicitIrisFeature = hasIrisFeature
+        )
+        val combinedBlendshapes = LinkedHashSet<String>(tracking.requestedBlendshapes).apply {
+            addAll(requestedBlendshapes)
         }
-        val requiresIris = hasIrisFeature || hasIrisNodesOrPasses
-        val hasRecolorNodes = nodesList.any { it.type == "recolor" || it.type == "eyeColor" }
-        val hasTeethMask = nodesList.any {
-            it.faceMeshRegion != null && it.faceMeshRegion.contains("teeth", ignoreCase = true)
-        } || passGraph.passes.any { p ->
-            p.reads.any { r -> r.contains("teeth", ignoreCase = true) } ||
-                p.writes.contains("teeth", ignoreCase = true)
+        val requiresTracking = tracking.requiresFaceTracking || combinedBlendshapes.isNotEmpty()
+        val requiresPose = requiresTracking
+        val requiresIris = tracking.requiresIris
+        val requiresBlendshapes = combinedBlendshapes.isNotEmpty()
+        val requiredLandmarkCount = if (requiresTracking) {
+            com.example.engine.perception.FaceLandmarkContract.TRACKER_LANDMARK_COUNT
+        } else {
+            0
         }
-        val hasFaceTrackedPost = nodesList.any {
-            it.type == "post" && (
-                it.faceMeshRegion != null ||
-                    it.postEffect == "warp" ||
-                    it.postEffect == "bilateral" ||
-                    it.postEffect == "skinSoften"
-            )
-        }
-        val hasRegionMasks = adapted.optJSONObject("masks") != null ||
-            nodesList.any { it.faceMeshRegion != null } ||
-            passGraph.passes.any { p ->
-                p.reads.any { it.startsWith("\$mask:") } ||
-                    p.writes.startsWith("\$mask:")
-            }
-        val usesFaceSignals = slotMap.keys.any { it.startsWith("face.") }
-        val requiresPose = hasAnchors || hasFaceMesh || hasSprings || usesPoseSignals ||
-            requiresIris || hasRecolorNodes || hasFaceTrackedPost || hasRegionMasks || usesFaceSignals ||
-            nodesList.any { it.captureScreenRect != null }
-
-        if (requiresIris || hasRecolorNodes) {
-            requestedBlendshapes.add("eyeBlinkLeft")
-            requestedBlendshapes.add("eyeBlinkRight")
-        }
-        if (hasTeethMask) {
-            requestedBlendshapes.add("jawOpen")
-        }
-        if (hasFaceMesh) {
-            requestedBlendshapes.add("jawOpen")
-            requestedBlendshapes.add("eyeBlinkLeft")
-            requestedBlendshapes.add("eyeBlinkRight")
-        }
-        val requiresBlendshapes = requestedBlendshapes.isNotEmpty()
 
         // Category 9 Phase 2 (P2.1): carry the author's budget declaration into the immutable effect.
         // Read from `adapted` because a legacy adapter has to have carried `budgets` across for it to
@@ -1495,21 +1496,20 @@ object Compiler {
             propertySlots = propertySlots,
             passGraph = passGraph,
             maskDefs = maskDefs,
-            // Count requested from the tracker (`CameraSession` should request landmark output when
-            // this is > 0). 478 = full tracker output including the 10 appended iris landmarks; the
-            // canonical mesh consumes only the first 468 (`FaceLandmarkContract`) and validation
-            // accepts an iris-less 468 snapshot. Defined once in the contract, not as a literal.
-            requiredLandmarkCount = com.example.engine.perception.FaceLandmarkContract.TRACKER_LANDMARK_COUNT,
+            requiredLandmarkCount = requiredLandmarkCount,
             requiresPose = requiresPose,
             requiresBlendshapes = requiresBlendshapes,
             requiresIris = requiresIris,
-            requestedBlendshapes = requestedBlendshapes,
+            requestedBlendshapes = combinedBlendshapes,
             photoPolicy = photoPolicy,
             lifecyclePolicy = lifecyclePolicy,
             renderResources = renderResources,
             budgets = budgets,
             rtBudgetModel = rtBudgetModel,
-            visualContract = visualContract
+            visualContract = visualContract,
+            nodeFollowsFaceLifecycle = tracking.nodeFollowsFaceLifecycle,
+            hasFaceIndependentNodes = tracking.hasFaceIndependentNodes,
+            requiresCameraCopy = tracking.requiresCameraCopy
         )
     }
 

@@ -314,6 +314,7 @@ class RenderGraph {
         OPAQUE_NODES,
         TRANSPARENT_NODES,
         POST_NODES,
+        CAPTURE_SCREEN_NODES,
         OVERLAY_NODES,
         FINAL_OUTPUT
     }
@@ -325,6 +326,7 @@ class RenderGraph {
     private val opaqueMaskIndices = IntArray(MAX_SCENE_NODES)
     private val transparentIndices = IntArray(MAX_SCENE_NODES)
     private val postIndices = IntArray(MAX_SCENE_NODES)
+    private val capturePostScreenIndices = IntArray(MAX_SCENE_NODES)
     private val overlayIndices = IntArray(MAX_SCENE_NODES)
     // Reused for each additional face instance (shared-effect multi-face).
     private val instanceNodeIndices = IntArray(MAX_SCENE_NODES)
@@ -349,6 +351,15 @@ class RenderGraph {
     private val renderedNodeIdsScratch = ArrayList<String>(MAX_SCENE_NODES)
     val lastRenderedNodeIds: List<String>
         get() = renderedNodeIdsScratch
+
+    // SS-P2: Stage 7b (CAPTURE_SCREEN_NODES) telemetry.
+    private val captureScreenNodeIdsScratch = ArrayList<String>(MAX_SCENE_NODES)
+    val lastCaptureScreenNodeIds: List<String>
+        get() = captureScreenNodeIdsScratch
+    var lastRenderedCaptureScreenCount: Int = 0
+        private set
+    var lastCaptureScreenVisualConfig: RuntimeVisualConfig? = null
+        private set
 
     // R1.2b: non-scene camera prepass telemetry.
     private val prepassRenderedNodeIdsScratch = ArrayList<String>(MAX_SCENE_NODES)
@@ -965,6 +976,9 @@ class RenderGraph {
         skippedPassNodeIdsScratch.clear()
         executedPassRecordsScratch.clear()
         renderedNodeIdsScratch.clear()
+        captureScreenNodeIdsScratch.clear()
+        lastRenderedCaptureScreenCount = 0
+        lastCaptureScreenVisualConfig = null
         prepassRenderedNodeIdsScratch.clear()
         prepassFaceRecordsScratch.clear()
         prepassFaceNodeIdsScratch.clear()
@@ -1002,21 +1016,24 @@ class RenderGraph {
             it.faceState.isVisible && it.faceState.fadeWeight >= 0.001f
         }
         val nodeLimit = nodeBound(effect.nodes.size, effect.nodes, evaluator)
-        var hasVisibleGlobalPostOrOverlay = false
+        val nonSceneCameras = effect.renderResources.nonSceneCameras
+        var hasVisibleFaceIndependentContent = false
         if (!anyFaceTracked) {
             for (i in 0 until nodeLimit) {
                 val n = effect.nodes[i]
-                if (isNodeOnActiveCameraLayer(n, effect) &&
-                    ((n.captureScreenRect != null && n.baseVisible) ||
-                     (i < evaluator.isNodeVisible.size && evaluator.isNodeVisible[i] &&
-                      (n.type == "post" || n.type == "overlay")))
-                ) {
-                    hasVisibleGlobalPostOrOverlay = true
+                if (!n.baseVisible) continue
+                if (!effect.isNodeFaceIndependent(i)) continue
+                val onSceneCamera = isNodeOnActiveCameraLayer(n, effect)
+                val onNonSceneCamera = !onSceneCamera && nonSceneCameras.any { n.layer in it.layers }
+                if (!onSceneCamera && !onNonSceneCamera) continue
+                val nodeVisible = i < evaluator.isNodeVisible.size && evaluator.isNodeVisible[i]
+                if (nodeVisible || n.captureScreenRect != null) {
+                    hasVisibleFaceIndependentContent = true
                     break
                 }
             }
         }
-        if (!anyFaceTracked && !hasVisibleGlobalPostOrOverlay) {
+        if (!anyFaceTracked && !hasVisibleFaceIndependentContent) {
             return
         }
 
@@ -1140,15 +1157,19 @@ class RenderGraph {
         lastAppliedTextureCap = tierTexMaxSize
         val nodeCount = nodeBound(nodes.size, nodes, evaluator)
 
-        // R1.2b: non-scene cameras render their layer content into declared named RTs before the
-        // scene camera pass. A later custom pass on the scene camera can read those RTs.
-        val nonSceneCameras = effect.renderResources.nonSceneCameras
-        // R1.3c: run when any face is tracked, not just the primary slot.
-        if (anyFaceTracked && nonSceneCameras.isNotEmpty()) {
+        // R1.2b / SS-07: non-scene cameras render their layer content into declared named RTs
+        // before the scene camera pass. Run each camera when any face is tracked OR when it has
+        // visible face-independent content (e.g. global post or screen-space overlay layers).
+        if (nonSceneCameras.isNotEmpty()) {
             val savedVp = viewProjectionMatrix.copyOf()
             val savedW = viewportWidth
             val savedH = viewportHeight
+            var ranAnyNonSceneCamera = false
             for (camera in nonSceneCameras) {
+                if (!anyFaceTracked && !hasVisibleFaceIndependentNodesForCamera(camera, effect, evaluator, nodeCount)) {
+                    continue
+                }
+                ranAnyNonSceneCamera = true
                 renderCameraContent(
                     camera = camera,
                     effect = effect,
@@ -1159,18 +1180,20 @@ class RenderGraph {
                     additionalInstances = additionalInstances
                 )
             }
-            System.arraycopy(savedVp, 0, viewProjectionMatrix, 0, 16)
-            this.viewportWidth = savedW
-            this.viewportHeight = savedH
-            GLES30.glBindFramebuffer(
-                GLES30.GL_FRAMEBUFFER,
-                when {
-                    sceneMsaaFboId != 0 -> sceneMsaaFboId
-                    sceneFboId != 0 -> sceneFboId
-                    else -> 0
-                }
-            )
-            GLES30.glViewport(0, 0, savedW, savedH)
+            if (ranAnyNonSceneCamera) {
+                System.arraycopy(savedVp, 0, viewProjectionMatrix, 0, 16)
+                this.viewportWidth = savedW
+                this.viewportHeight = savedH
+                GLES30.glBindFramebuffer(
+                    GLES30.GL_FRAMEBUFFER,
+                    when {
+                        sceneMsaaFboId != 0 -> sceneMsaaFboId
+                        sceneFboId != 0 -> sceneFboId
+                        else -> 0
+                    }
+                )
+                GLES30.glViewport(0, 0, savedW, savedH)
+            }
         }
 
         // R4c: logarithmic depth is a scene-camera, canonical-graph opt-in (the validator enforces
@@ -1187,34 +1210,52 @@ class RenderGraph {
         lastLogDepthEnabled = activeLogDepthEnabled
         lastLogDepthFarScale = activeLogDepthFarScale
 
-        // Partition visible renderable nodes into camera-pixel, opaque, transparent (alpha lenses/props), post, and overlay arrays
+        // Partition visible renderable nodes into camera-pixel, opaque, transparent (alpha lenses/props),
+        // post, capture post-post screen-space (Stage 7b), and display-only overlay arrays.
         var cameraPixelCount = 0
         var opaqueCount = 0
         var opaqueMaskCount = 0
         var transparentCount = 0
         var postCount = 0
+        var capturePostScreenCount = 0
         var overlayCount = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
-            if (node.captureScreenRect == null && !evaluator.isNodeVisible[i]) continue
+            val isFaceIndependent = effect.isNodeFaceIndependent(i)
+            val screenComp = node.effectiveScreenComposition(effect.materials)
+            if ((node.captureScreenRect == null || !isFaceIndependent) && !evaluator.isNodeVisible[i]) continue
             if (!node.baseVisible) continue
             if (!isNodeOnActiveCameraLayer(node, effect)) continue
 
-            when (node.type) {
-                "occluder", "group" -> Unit
-                "faceMesh", "eyeColor", "recolor" -> {
+            when {
+                node.type == "occluder" || node.type == "group" -> Unit
+                node.type == "faceMesh" || node.type == "eyeColor" || node.type == "recolor" -> {
                     if (isFaceTracked) {
                         cameraPixelIndices[cameraPixelCount++] = i
                     }
                 }
-                "post" -> {
-                    postIndices[postCount++] = i
+                node.type == "post" -> {
+                    if (anyFaceTracked || isFaceIndependent) {
+                        postIndices[postCount++] = i
+                    }
                 }
-                "overlay" -> {
-                    overlayIndices[overlayCount++] = i
+                screenComp != null && screenComp.target == com.example.engine.scene.ScreenCompositionTarget.DISPLAY_ONLY -> {
+                    if (anyFaceTracked || isFaceIndependent) {
+                        overlayIndices[overlayCount++] = i
+                    }
+                }
+                screenComp != null &&
+                    screenComp.target == com.example.engine.scene.ScreenCompositionTarget.CAPTURE &&
+                    screenComp.stage == com.example.engine.scene.ScreenCompositionStage.POST_POST -> {
+                    if (anyFaceTracked || isFaceIndependent) {
+                        capturePostScreenIndices[capturePostScreenCount++] = i
+                    }
                 }
                 else -> {
-                    if (isFaceTracked || node.captureScreenRect != null) {
+                    val isPrePostScreen = screenComp != null &&
+                        screenComp.target == com.example.engine.scene.ScreenCompositionTarget.CAPTURE &&
+                        screenComp.stage == com.example.engine.scene.ScreenCompositionStage.PRE_POST
+                    if (isFaceTracked || (isPrePostScreen && (anyFaceTracked || isFaceIndependent))) {
                         val mat = ModelRenderer.resolvePrimaryModelMaterial(node, effect.materials)
                         when {
                             mat?.blend == "opaque" -> opaqueIndices[opaqueCount++] = i
@@ -1240,6 +1281,7 @@ class RenderGraph {
         val passNodes = passGraph.passes
         var canonicalCameraPixelNodesRendered = false
         var additionalCameraPixelNodesRendered = false
+        var capturePostScreenStageExecuted = false
         for (pIdx in 0 until passNodes.size) {
             val passNode = passNodes[pIdx]
             if (!passGraph.isPassEnabled(passNode)) {
@@ -1702,8 +1744,53 @@ class RenderGraph {
                             )
                         )
                     }
+                    // SS-P2 Stage 7b: capture-integrated POST_POST screen-space composition runs
+                    // once per frame directly into the resolved $scene target strictly after
+                    // POST_NODES and before OVERLAY_NODES (0 extra RTs, 0 readbacks).
+                    if (capturePostScreenCount > 0 && !capturePostScreenStageExecuted) {
+                        executeCaptureScreenNodesStage(
+                            effect = effect,
+                            faceState = projectionFaceState,
+                            evaluator = evaluator,
+                            captureCount = capturePostScreenCount,
+                            tierTexMaxSize = tierTexMaxSize,
+                            sceneFboId = sceneFboId,
+                            effectiveConfig = effectiveConfig
+                        )
+                        capturePostScreenStageExecuted = true
+                    }
+                }
+                PassStageKind.CAPTURE_SCREEN_NODES -> {
+                    if (capturePostScreenCount > 0 && !capturePostScreenStageExecuted) {
+                        resolveTaaIfNeeded()
+                        resolveSceneMsaaIfNeeded()
+                        executeCaptureScreenNodesStage(
+                            effect = effect,
+                            faceState = projectionFaceState,
+                            evaluator = evaluator,
+                            captureCount = capturePostScreenCount,
+                            tierTexMaxSize = tierTexMaxSize,
+                            sceneFboId = sceneFboId,
+                            effectiveConfig = effectiveConfig
+                        )
+                        capturePostScreenStageExecuted = true
+                    }
                 }
                 PassStageKind.OVERLAY_NODES -> {
+                    if (capturePostScreenCount > 0 && !capturePostScreenStageExecuted) {
+                        resolveTaaIfNeeded()
+                        resolveSceneMsaaIfNeeded()
+                        executeCaptureScreenNodesStage(
+                            effect = effect,
+                            faceState = projectionFaceState,
+                            evaluator = evaluator,
+                            captureCount = capturePostScreenCount,
+                            tierTexMaxSize = tierTexMaxSize,
+                            sceneFboId = sceneFboId,
+                            effectiveConfig = effectiveConfig
+                        )
+                        capturePostScreenStageExecuted = true
+                    }
                     passOrderScratch.add(RenderPass.OVERLAY_NODES)
                     resolveTaaIfNeeded()
                     resolveSceneMsaaIfNeeded()
@@ -1750,6 +1837,20 @@ class RenderGraph {
                     }
                 }
                 PassStageKind.FINAL_OUTPUT -> {
+                    if (capturePostScreenCount > 0 && !capturePostScreenStageExecuted) {
+                        resolveTaaIfNeeded()
+                        resolveSceneMsaaIfNeeded()
+                        executeCaptureScreenNodesStage(
+                            effect = effect,
+                            faceState = projectionFaceState,
+                            evaluator = evaluator,
+                            captureCount = capturePostScreenCount,
+                            tierTexMaxSize = tierTexMaxSize,
+                            sceneFboId = sceneFboId,
+                            effectiveConfig = effectiveConfig
+                        )
+                        capturePostScreenStageExecuted = true
+                    }
                     passOrderScratch.add(RenderPass.FINAL_OUTPUT)
                 }
                 PassStageKind.CUSTOM_PASS -> {
@@ -1934,7 +2035,10 @@ class RenderGraph {
         var count = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
-            if (node.type != "overlay") continue
+            val screenComp = node.effectiveScreenComposition(boundEffect.materials)
+            val isDisplayOnly = node.type == "overlay" ||
+                screenComp?.target == com.example.engine.scene.ScreenCompositionTarget.DISPLAY_ONLY
+            if (!isDisplayOnly) continue
             if (i >= evaluator.isNodeVisible.size || !evaluator.isNodeVisible[i]) continue
             if (!node.baseVisible) continue
             if (!isNodeOnActiveCameraLayer(node, boundEffect)) continue
@@ -2208,11 +2312,13 @@ class RenderGraph {
             )
         }
         lastPrepassFaceRenderCount += faceOrder
+        val anyCameraFaceTracked = faceOrder > 0
 
         var postCount = 0
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.type != "post") continue
+            if (!anyCameraFaceTracked && !effect.isNodeFaceIndependent(i)) continue
             if (!evaluator.isNodeVisible[i]) continue
             if (!node.baseVisible) continue
             if (node.layer !in camera.layers) continue
@@ -2261,6 +2367,7 @@ class RenderGraph {
         for (i in 0 until nodeCount) {
             val node = nodes[i]
             if (node.type != "overlay") continue
+            if (!anyCameraFaceTracked && !effect.isNodeFaceIndependent(i)) continue
             if (!evaluator.isNodeVisible[i]) continue
             if (!node.baseVisible) continue
             if (node.layer !in camera.layers) continue
@@ -2296,6 +2403,73 @@ class RenderGraph {
     }
 
     /**
+     * SS-P2 Stage 7b (`CAPTURE_SCREEN_NODES`): renders capture-integrated `POST_POST` screen-space
+     * nodes directly into the resolved `$scene` framebuffer strictly after `POST_NODES` and before
+     * `OVERLAY_NODES`, once per frame regardless of face count (0 extra RTs, 0 readbacks).
+     */
+    private fun executeCaptureScreenNodesStage(
+        effect: CompiledEffect,
+        faceState: FaceState,
+        evaluator: SceneEvaluator,
+        captureCount: Int,
+        tierTexMaxSize: Int,
+        sceneFboId: Int,
+        effectiveConfig: RuntimeVisualConfig
+    ) {
+        passOrderScratch.add(RenderPass.CAPTURE_SCREEN_NODES)
+        if (sceneFboId != 0) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneFboId)
+            GLES30.glViewport(0, 0, this.viewportWidth, this.viewportHeight)
+        }
+        val nodes = effect.nodes
+        for (a in 1 until captureCount) {
+            val keyIdx = capturePostScreenIndices[a]
+            val keyOrder = nodes[keyIdx].renderOrder
+            var b = a - 1
+            while (b >= 0) {
+                val cmpIdx = capturePostScreenIndices[b]
+                if (nodes[cmpIdx].renderOrder <= keyOrder) break
+                capturePostScreenIndices[b + 1] = cmpIdx
+                b--
+            }
+            capturePostScreenIndices[b + 1] = keyIdx
+        }
+        for (k in 0 until captureCount) {
+            val idx = capturePostScreenIndices[k]
+            renderNode(idx, effect, faceState, evaluator, tierTexMaxSize)
+            val nodeId = nodes[idx].id
+            renderedNodeIdsScratch.add(nodeId)
+            captureScreenNodeIdsScratch.add(nodeId)
+        }
+        lastRenderedCaptureScreenCount = captureCount
+        lastCaptureScreenVisualConfig = effectiveConfig
+    }
+
+    /**
+     * SS-07: returns true when [camera] owns at least one visible face-independent node (global
+     * `post` or screen-space `overlay`) so non-scene camera passes still execute without a face.
+     */
+    private fun hasVisibleFaceIndependentNodesForCamera(
+        camera: CompiledCamera,
+        effect: CompiledEffect,
+        evaluator: SceneEvaluator,
+        nodeLimit: Int
+    ): Boolean {
+        val nodes = effect.nodes
+        for (i in 0 until nodeLimit) {
+            val node = nodes[i]
+            if (!node.baseVisible) continue
+            if (node.layer !in camera.layers) continue
+            if (node.type != "post" && node.type != "overlay") continue
+            if (!effect.isNodeFaceIndependent(i)) continue
+            if (i < evaluator.isNodeVisible.size && evaluator.isNodeVisible[i]) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
      * R1.3c: renders one face's layer-filtered content into a non-scene camera target. Called once
      * per visible face so mask regeneration, face-mesh uploads, occluders and node geometry are all
      * face-local — no state bleeds between faces.
@@ -2324,6 +2498,7 @@ class RenderGraph {
             if (!evaluator.isNodeVisible[i]) continue
             if (!node.baseVisible) continue
             if (node.layer !in camera.layers) continue
+            if (node.effectiveScreenComposition(effect.materials) != null) continue
             when (node.type) {
                 "faceMesh", "eyeColor", "recolor" -> cameraPixelIndices[cameraPixelCount++] = i
                 "occluder", "post", "overlay", "group" -> Unit
@@ -2507,7 +2682,9 @@ class RenderGraph {
         var maskCount = 0
         for (i in 0 until bound) {
             val node = nodes[i]
-            if (node.captureScreenRect != null) continue // capture canvas is global, not per face
+            // Global screen-space nodes (captureScreenRect, POST_POST, DISPLAY_ONLY) render once
+            // per frame on the primary pass, never per additional face.
+            if (node.effectiveScreenComposition(instance.effect.materials) != null) continue
             if (!isStageRenderableNode(node.type)) continue
             if (!instance.evaluator.isNodeVisible[i]) continue
             if (!node.baseVisible) continue
@@ -2831,6 +3008,44 @@ class RenderGraph {
                 val texEntry = asset?.let {
                     textures.getEntry(it.localPath, tierTexMaxSize) ?: textures.getEntryForPath(it.localPath)
                 }
+                val screenComp = node.screenComposition
+                if (screenComp != null && screenRect == null) {
+                    // SS-P2 unified screen-space composition path (POST_POST / PRE_POST / DISPLAY_ONLY
+                    // sprites without legacy captureScreenRect). Reuses existing unlit shader + quad VAO.
+                    SpriteRenderer.applyGlBlendMode(mat?.blend)
+                    GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+                    GLES30.glDepthMask(false)
+                    val intrinsicW = asset?.width?.takeIf { it > 0 } ?: (texEntry?.width ?: viewportWidth)
+                    val intrinsicH = asset?.height?.takeIf { it > 0 } ?: (texEntry?.height ?: viewportHeight)
+                    val posBase = i * 3
+                    val extraTx = if (posBase + 1 < effect.propertySlots.position.size) effect.propertySlots.position[posBase] else 0f
+                    val extraTy = if (posBase + 1 < effect.propertySlots.position.size) effect.propertySlots.position[posBase + 1] else 0f
+                    val extraSx = if (posBase + 1 < effect.propertySlots.scale.size) effect.propertySlots.scale[posBase] else 1f
+                    val extraSy = if (posBase + 1 < effect.propertySlots.scale.size) effect.propertySlots.scale[posBase + 1] else 1f
+                    val extraRotDeg = if (posBase + 2 < effect.propertySlots.rotation.size) effect.propertySlots.rotation[posBase + 2] else 0f
+                    sprites.renderScreenSpace(
+                        node = node,
+                        composition = screenComp,
+                        textureId = texId,
+                        opacity = (node.baseOpacity * effect.propertySlots.opacity[i] *
+                            effect.propertySlots.visible[i] * matOpacity).coerceIn(0f, 1f),
+                        program = materials.programUnlit,
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight,
+                        assetWidth = intrinsicW,
+                        assetHeight = intrinsicH,
+                        isFrontCamera = faceState.isFrontCamera,
+                        renderTimeSec = renderTimeSec,
+                        colorTint = mat?.color,
+                        explicitFrameIndex = explicitFrameIndex,
+                        extraOffsetX = extraTx,
+                        extraOffsetY = extraTy,
+                        extraScaleX = extraSx,
+                        extraScaleY = extraSy,
+                        extraRotZRad = Math.toRadians(extraRotDeg.toDouble()).toFloat()
+                    )
+                    return
+                }
                 SpriteRenderer.applyGlBlendMode(mat?.blend)
                 // R7: a peel layer holds one straight-alpha fragment per pixel; the layer is
                 // composited afterwards with the `over` operator.
@@ -2922,6 +3137,10 @@ class RenderGraph {
                 GLES30.glDisable(GLES30.GL_DEPTH_TEST)
                 GLES30.glDepthMask(false)
 
+                // SS-08: prefer compile-time intrinsic asset dimensions over uploaded texture dims
+                // so tier texture downsampling never shifts screen-space aspect ratios.
+                val intrinsicW = asset?.width?.takeIf { it > 0 } ?: (texEntry?.width ?: viewportWidth)
+                val intrinsicH = asset?.height?.takeIf { it > 0 } ?: (texEntry?.height ?: viewportHeight)
                 sprites.renderOverlay(
                     node = node,
                     textureId = texId,
@@ -2929,8 +3148,8 @@ class RenderGraph {
                     program = materials.programUnlit,
                     viewportWidth = viewportWidth,
                     viewportHeight = viewportHeight,
-                    assetWidth = texEntry?.width ?: viewportWidth,
-                    assetHeight = texEntry?.height ?: viewportHeight,
+                    assetWidth = intrinsicW,
+                    assetHeight = intrinsicH,
                     renderTimeSec = renderTimeSec,
                     colorTint = mat?.color,
                     explicitFrameIndex = explicitFrameIndex

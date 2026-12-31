@@ -103,14 +103,16 @@ object RtMemoryBudget {
         val oitBytes: Long,
         val postPingPongBytes: Long,
         val postTempBytes: Long,
-        val maskBytes: Long
+        val maskBytes: Long,
+        /** SS-P4 (SS-11/SS-13): lazy 2D camera copy target allocated only when `$camera` is read. */
+        val cameraCopyBytes: Long = 0L
     ) {
         val totalBytes: Long
-            get() = declaredBytes + aaBytes + oitBytes + postPingPongBytes + postTempBytes + maskBytes
+            get() = declaredBytes + aaBytes + oitBytes + postPingPongBytes + postTempBytes + maskBytes + cameraCopyBytes
 
         /** Human-readable term summary for the validator's failure message. */
         fun describe(): String {
-            val parts = ArrayList<String>(6)
+            val parts = ArrayList<String>(7)
             parts.add("targets ${mb(declaredBytes)}MB")
             when (sceneAa) {
                 SceneAa.MSAA -> parts.add("scene MSAA ${mb(aaBytes)}MB")
@@ -121,6 +123,7 @@ object RtMemoryBudget {
             if (postPingPongBytes > 0) parts.add("post ping-pong ${mb(postPingPongBytes)}MB")
             if (postTempBytes > 0) parts.add("post temps ${mb(postTempBytes)}MB")
             if (maskBytes > 0) parts.add("region masks ${mb(maskBytes)}MB")
+            if (cameraCopyBytes > 0) parts.add("camera copy ${mb(cameraCopyBytes)}MB")
             return parts.joinToString(", ")
         }
 
@@ -149,7 +152,8 @@ object RtMemoryBudget {
         postChains: List<PostChain>,
         maskIds: Set<String>,
         viewportWidth: Int = REFERENCE_WIDTH,
-        viewportHeight: Int = REFERENCE_HEIGHT
+        viewportHeight: Int = REFERENCE_HEIGHT,
+        cameraCopyRequested: Boolean = false
     ): Breakdown {
         // All terms are evaluated at one viewport so they stay mutually consistent. The default is
         // the Category 8 reference (1080x1920), so every pre-existing caller and test is unchanged.
@@ -218,6 +222,7 @@ object RtMemoryBudget {
         }
 
         val maskBytes = maskIds.size * pixelsOf(MASK_SCALE, w, h) * BPP_R8.toLong()
+        val cameraCopyBytes = if (cameraCopyRequested) scenePixels * BPP_RGBA8.toLong() else 0L
 
         return Breakdown(
             declaredBytes = declaredBytes,
@@ -230,7 +235,8 @@ object RtMemoryBudget {
             oitBytes = oitBytes,
             postPingPongBytes = pingPongBytes,
             postTempBytes = tempBytes,
-            maskBytes = maskBytes
+            maskBytes = maskBytes,
+            cameraCopyBytes = cameraCopyBytes
         )
     }
 
@@ -249,7 +255,8 @@ object RtMemoryBudget {
         val sceneMsaaSamples: Int,
         val oitRequested: Boolean,
         val postChains: List<PostChain>,
-        val maskIds: Set<String>
+        val maskIds: Set<String>,
+        val cameraCopyRequested: Boolean = false
     ) {
         /**
          * The same manifest model with the **runtime-resolved** AA/OIT choices substituted.
@@ -279,7 +286,8 @@ object RtMemoryBudget {
             postChains = postChains,
             maskIds = maskIds,
             viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight
+            viewportHeight = viewportHeight,
+            cameraCopyRequested = cameraCopyRequested
         )
     }
 
