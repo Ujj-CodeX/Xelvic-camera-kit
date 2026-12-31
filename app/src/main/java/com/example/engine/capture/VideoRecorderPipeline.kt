@@ -897,6 +897,8 @@ class VideoRecorderPipeline {
         }
         val prevDrawSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
         val prevReadSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
+        val prevViewport = IntArray(4)
+        GLES30.glGetIntegerv(GLES30.GL_VIEWPORT, prevViewport, 0)
 
         val encEglSurface = ensureEglEncoderSurface(display, context, encoderSurface) ?: return false
         if (!EGL14.eglMakeCurrent(display, encEglSurface, encEglSurface, context)) {
@@ -911,7 +913,17 @@ class VideoRecorderPipeline {
             val dw = encoderWidth.coerceAtLeast(1)
             val dh = encoderHeight.coerceAtLeast(1)
 
+            // Every frame path must own its destination state: a filtered frame can leave the
+            // context with non-default color masks/blend/scissor state; a black encoder frame is
+            // the typical result if the blit inherits it.
+            GLES30.glColorMask(true, true, true, true)
+            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glDisable(GLES30.GL_BLEND)
+            GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+            GLES30.glDepthMask(true)
+
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, sceneFboId)
+            GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0)
             GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, dw, dh)
             GLES30.glBlitFramebuffer(
@@ -921,6 +933,12 @@ class VideoRecorderPipeline {
                 GLES30.GL_LINEAR
             )
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+            val blitError = GLES30.glGetError()
+            if (blitError != GLES30.GL_NO_ERROR) {
+                lastEglFailure = "glBlitFramebuffer failed (0x${Integer.toHexString(blitError)}) " +
+                    "src=${sw}x${sh} dst=${dw}x${dh} sceneFbo=$sceneFboId"
+                return false
+            }
 
             // Clear any pending GL errors (bounded) so a stale error cannot be attributed to the
             // presentation-timestamp / swap calls below.
@@ -951,7 +969,11 @@ class VideoRecorderPipeline {
                 }
             }
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, srcWidth.coerceAtLeast(1), srcHeight.coerceAtLeast(1))
+            if (prevViewport[2] > 0 && prevViewport[3] > 0) {
+                GLES30.glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3])
+            } else {
+                GLES30.glViewport(0, 0, srcWidth.coerceAtLeast(1), srcHeight.coerceAtLeast(1))
+            }
         }
         return submitted
     }

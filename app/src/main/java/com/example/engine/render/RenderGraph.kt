@@ -1653,6 +1653,13 @@ class RenderGraph {
                     passOrderScratch.add(RenderPass.POST_NODES)
                     resolveTaaIfNeeded()
                     resolveSceneMsaaIfNeeded()
+                    // PostRenderer renders into the currently bound draw framebuffer. Bind the
+                    // resolved scene target explicitly so a node/mask pass can never leave post
+                    // output on another FBO (which would present/record a stale or black scene).
+                    if (sceneFboId != 0) {
+                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, sceneFboId)
+                        GLES30.glViewport(0, 0, this.viewportWidth, this.viewportHeight)
+                    }
                     for (a in 1 until postCount) {
                         val keyIdx = postIndices[a]
                         val keyOrder = nodes[keyIdx].renderOrder

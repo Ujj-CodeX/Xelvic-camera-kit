@@ -1,0 +1,252 @@
+{
+  "schema": "xfilter/4",
+  "id": "velvet_glow_natural_beauty",
+  "name": "Velvet Glow — Natural Beauty",
+  "version": "1.0.0",
+  "description": "Subtle facial texture refinement with soft rose cheek and lip accents and a restrained, shared whole-frame tone grade. No facial reshaping.",
+  "preview": {
+    "path": "preview.jpg",
+    "role": "thumbnail"
+  },
+  "requires": {
+    "runtime": 3,
+    "faces": 2,
+    "features": [
+      "runtime@3",
+      "node.post@1",
+      "post.bilateral@1",
+      "post.colorGrade@1",
+      "pixel.recolor@1",
+      "behavior.map@1",
+      "runtime.multiFace@1"
+    ]
+  },
+  "compatibility": {
+    "maxFaces": 2,
+    "faceIndex": 0
+  },
+  "assets": [
+    {
+      "id": "preview_thumb",
+      "type": "image",
+      "path": "preview.jpg",
+      "bytes": 27389,
+      "sha256": "3a0765b2fd8d3d99a9f000790dd797ee2bab4f4f9d7a4eb8b8d31f5dc0db1771"
+    }
+  ],
+  "params": {
+    "smooth": {
+      "type": "float",
+      "default": 0.29,
+      "min": 0.0,
+      "max": 0.45
+    },
+    "cheekTint": {
+      "type": "float",
+      "default": 0.1,
+      "min": 0.0,
+      "max": 0.22
+    },
+    "lipTint": {
+      "type": "float",
+      "default": 0.12,
+      "min": 0.0,
+      "max": 0.24
+    },
+    "tone": {
+      "type": "float",
+      "default": 0.65,
+      "min": 0.0,
+      "max": 1.0
+    }
+  },
+  "nodes": [
+    {
+      "id": "cheek_rose",
+      "type": "recolor",
+      "effect": "recolor",
+      "renderOrder": 10,
+      "opacity": 1.0,
+      "params": {
+        "color": [
+          0.68,
+          0.4,
+          0.39
+        ],
+        "strength": "$cheekTint",
+        "preserveLuminance": 1.0,
+        "featherPx": 3.0,
+        "intensity": 1.0
+      },
+      "mask": "$mask:cheeks"
+    },
+    {
+      "id": "lip_rose",
+      "type": "recolor",
+      "effect": "recolor",
+      "renderOrder": 20,
+      "opacity": 1.0,
+      "params": {
+        "color": [
+          0.66,
+          0.35,
+          0.36
+        ],
+        "strength": "$lipTint",
+        "preserveLuminance": 1.0,
+        "featherPx": 2.0,
+        "intensity": 1.0
+      },
+      "mask": "$mask:lips"
+    },
+    {
+      "id": "skin_refine",
+      "type": "post",
+      "effect": "bilateral",
+      "renderOrder": 30,
+      "opacity": 1.0,
+      "params": {
+        "amount": "$smooth",
+        "radius": 2.0,
+        "edgePreserve": 0.87,
+        "detailPreserve": 0.82,
+        "intensity": 0.86
+      },
+      "mask": "$mask:skin"
+    },
+    {
+      "id": "natural_tone",
+      "type": "post",
+      "effect": "colorGrade",
+      "renderOrder": 40,
+      "opacity": 1.0,
+      "params": {
+        "warmth": 0.025,
+        "tint": 0.0,
+        "contrast": 0.995,
+        "saturation": 1.018,
+        "exposure": 0.0,
+        "brightness": 0.0,
+        "intensity": "$tone"
+      }
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "face_effect_fade",
+      "type": "map",
+      "input": "face.fade",
+      "inputRange": [
+        0.0,
+        1.0
+      ],
+      "outputRange": [
+        0.0,
+        1.0
+      ],
+      "writes": [
+        {
+          "path": "cheek_rose.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "lip_rose.opacity",
+          "mode": "multiply"
+        },
+        {
+          "path": "skin_refine.opacity",
+          "mode": "multiply"
+        }
+      ]
+    }
+  ],
+  "photo": {
+    "deterministic": true,
+    "timeSec": 0.5,
+    "seed": 42
+  },
+  "budgets": {
+    "maxNodes": 4,
+    "maxBehaviors": 1,
+    "maxPackageBytes": 65536,
+    "maxTextureDim": 384,
+    "maxTriangles": 0,
+    "maxSkinnedTriangles": 0
+  },
+  "visualContract": {
+    "requiredEffects": [
+      {
+        "id": "natural_skin",
+        "nodes": [
+          "skin_refine"
+        ],
+        "parameters": [
+          "smooth"
+        ]
+      },
+      {
+        "id": "rosy_cheeks",
+        "nodes": [
+          "cheek_rose"
+        ],
+        "parameters": [
+          "cheekTint"
+        ]
+      },
+      {
+        "id": "natural_lip_tint",
+        "nodes": [
+          "lip_rose"
+        ],
+        "parameters": [
+          "lipTint"
+        ]
+      },
+      {
+        "id": "whole_frame_tone",
+        "nodes": [
+          "natural_tone"
+        ],
+        "parameters": [
+          "tone"
+        ]
+      }
+    ],
+    "preserve": {
+      "conditionalVisibility": true,
+      "animations": true,
+      "triggers": true,
+      "faceLifecycle": true,
+      "userParameters": true,
+      "multiFace": true
+    }
+  },
+  "capabilityRequirements": [
+    {
+      "key": "gpu.requiredGlEsVersion",
+      "type": "string",
+      "op": "in",
+      "value": [
+        "3.0",
+        "3.1",
+        "3.2"
+      ]
+    }
+  ],
+  "variants": [
+    {
+      "id": "universal",
+      "status": "experimental",
+      "assets": [
+        "preview_thumb"
+      ],
+      "execution": {
+        "natural_skin": "post.bilateral@1",
+        "rosy_cheeks": "pixel.recolor@1",
+        "natural_lip_tint": "pixel.recolor@1",
+        "whole_frame_tone": "post.colorGrade@1"
+      },
+      "capabilityRequirements": []
+    }
+  ]
+}

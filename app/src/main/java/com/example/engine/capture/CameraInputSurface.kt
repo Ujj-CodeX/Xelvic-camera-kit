@@ -433,9 +433,11 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                 }
                 attachedFlag.set(true)
             } catch (_: Throwable) {
-                // On JVM unit tests or when SurfaceTexture was created directly with textureId
-                stAttachedToGl.set(true)
-                attachedFlag.set(true)
+                // Fail closed: leave the SurfaceTexture marked unattached so the next frame
+                // retries attach instead of silently consuming a dead attachment (black preview).
+                stAttachedToGl.set(false)
+                attachedFlag.set(false)
+                textureIdRef.set(0)
             }
         } else {
             attachedFlag.set(true)
@@ -482,8 +484,12 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                 stAttachedToGl.set(true)
                 attachedFlag.set(true)
             } catch (_: Throwable) {
-                stAttachedToGl.set(true)
-                attachedFlag.set(true)
+                // Fail closed and retry attachment on the next frame; never pretend an attached
+                // texture exists. This prevents a permanent black preview after SurfaceTexture
+                // reattachment races (ON_STOP -> ON_START/ON_RESUME).
+                stAttachedToGl.set(false)
+                attachedFlag.set(false)
+                return null
             }
         }
 
@@ -518,7 +524,10 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                     isExternalOes = true
                 )
             } catch (_: Throwable) {
-                // Headless JVM test environment fallback
+                // Attachment/update raced a context or SurfaceTexture reset: drop the attachment
+                // flags so the next frame reattaches instead of staying black forever.
+                stAttachedToGl.set(false)
+                attachedFlag.set(false)
             }
         }
 
@@ -617,8 +626,11 @@ class SurfaceTextureCameraInputSurface @JvmOverloads constructor(
                 previous.viewportWidth != newOptions.viewportWidth ||
                 previous.viewportHeight != newOptions.viewportHeight
             if (geometryChanged) {
+                // Drop stale transform-bearing frame entries, but NEVER discard an unconsumed
+                // "frame available" signal: SurfaceTexture does not necessarily re-signal for a
+                // buffer whose callback was swallowed, which would freeze/black the preview after
+                // a viewport change (recording capture-size switch or resume layout update).
                 frameRing.clear()
-                pendingAvailableFrames.set(0)
             }
         }
     }

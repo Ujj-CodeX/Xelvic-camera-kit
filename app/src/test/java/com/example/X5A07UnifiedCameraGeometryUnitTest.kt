@@ -193,6 +193,50 @@ class X5A07UnifiedCameraGeometryUnitTest {
     }
 
     @Test
+    fun hasCameraTransformWithNonFullCropMapsCropOnRawBufferAxes() {
+        // Real device scenario: CameraX ViewPort supplies a non-full raw cropRect (e.g. 20:9
+        // viewport from a 16:9 camera) while the HAL camera transform is baked into the raw
+        // SurfaceTexture matrix. The crop must be applied in raw buffer coordinates so the
+        // sampled region keeps the viewport aspect instead of stretching across the wrong axis.
+        val rawW = 1920
+        val rawH = 1080
+        val crop = NormalizedCropRect(left = 0f, top = 0.1f, width = 1f, height = 0.8f)
+        val vw = 1080
+        val vh = 2400
+        for ((sensorRot, halMirrored, front) in listOf(
+            Triple(90, false, false),
+            Triple(270, true, true)
+        )) {
+            val rawSt = androidHalSurfaceTextureMatrix(sensorRot, halMirrored)
+            val geom = CameraViewportGeometry(
+                sourceWidth = rawW,
+                sourceHeight = rawH,
+                viewportWidth = vw,
+                viewportHeight = vh,
+                rotationDegrees = (sensorRot + 0) % 360,
+                targetRotationDegrees = 0,
+                hasCameraTransform = true,
+                mirrorH = front,
+                mirrorV = false,
+                sourceTransformMirroredH = halMirrored,
+                cropCenter = true,
+                cropRect = crop
+            )
+            val m = geom.computeOesInputMatrix(rawSt)
+            val p00 = apply2d(m, 0f, 0f)
+            val p10 = apply2d(m, 1f, 0f)
+            val p01 = apply2d(m, 0f, 1f)
+            val p11 = apply2d(m, 1f, 1f)
+            val xs = listOf(p00[0], p10[0], p01[0], p11[0])
+            val ys = listOf(p00[1], p10[1], p01[1], p11[1])
+            assertEquals("crop X must span full raw width sensor=$sensorRot", 0f, xs.min(), 1e-3f)
+            assertEquals("crop X must span full raw width sensor=$sensorRot", 1f, xs.max(), 1e-3f)
+            assertEquals("crop Y must span cropped raw height sensor=$sensorRot", 0.1f, ys.min(), 1e-3f)
+            assertEquals("crop Y must span cropped raw height sensor=$sensorRot", 0.9f, ys.max(), 1e-3f)
+        }
+    }
+
+    @Test
     fun stillCaptureReconciliationEliminatesDoubleRotationDoubleCropAndDoubleMirror() {
         val asymmetricCrop = Rect(400, 600, 2400, 1800) // on 4000x3000: left=0.1, top=0.2, w=0.5, h=0.4
 

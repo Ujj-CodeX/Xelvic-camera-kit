@@ -297,6 +297,13 @@ abstract class BaseCompositionSurface(
     protected var hasInitializedOnce: Boolean = false
 
     /**
+     * Invoked on the GL thread after [ensureGlResourcesOnGlThread] or
+     * [onContextLostAndRecreated] completes a genuine GL resource restoration, so owners such as
+     * PackagePreloader can re-validate active-plan readiness for the new context generation.
+     */
+    var onGlResourcesRestored: (() -> Unit)? = null
+
+    /**
      * Single idempotent entry point for GL resource creation/restoration on the GL thread.
      * Invoked from [onSurfaceCreated] and lazily on the first draw in [renderFrame]:
      * - If GL resources already exist for the current `resourceOwner.contextGeneration`, skips immediately
@@ -335,6 +342,7 @@ abstract class BaseCompositionSurface(
         areGlResourcesAllocated = true
         allocatedContextGeneration = finalGen
         glCreateCount++
+        onGlResourcesRestored?.invoke()
         return true
     }
 
@@ -406,6 +414,7 @@ abstract class BaseCompositionSurface(
         allocatedContextGeneration = renderGraph.resourceOwner.contextGeneration
         glCreateCount++
         isSurfaceReady = true
+        onGlResourcesRestored?.invoke()
     }
 
     override fun onPause() {

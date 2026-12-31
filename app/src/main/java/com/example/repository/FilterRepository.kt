@@ -2,6 +2,7 @@ package com.example.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.engine.capability.CapabilityCompatibilityKeys
 import com.example.engine.capability.DeviceCapabilitySnapshot
 import com.example.engine.capability.DeviceIntelligence
@@ -105,6 +106,54 @@ class FilterRepository(private val context: Context) {
 
     /** Discovered candidate directories on disk (including unexposed legacy/experimental packages). */
     private val discoveredCandidates = LinkedHashMap<String, InstalledFilter>()
+
+    /**
+     * Explicit local-QA admission for named experimental packages (debug builds only). Each id is
+     * resolved with the existing [PlanExecutionMode.DEBUG_TESTING] experimental-variant gate while
+     * production mode, certification enforcement, and all other packages remain unchanged.
+     */
+    private val localQaAdmittedExperiments = LinkedHashSet<String>()
+
+    private fun resolverOptionsFor(packageId: String): ExecutionPlanResolverOptions {
+        val base = planResolverOptions
+        return if (base.mode == PlanExecutionMode.PRODUCTION &&
+            packageId in localQaAdmittedExperiments
+        ) {
+            base.copy(mode = PlanExecutionMode.DEBUG_TESTING)
+        } else {
+            base
+        }
+    }
+
+    /**
+     * Local QA admission entry point: explicitly admits [packageId]'s experimental variant for
+     * on-device validation. Only available in debug builds; release builds reject the request and
+     * leave the production catalog untouched.
+     */
+    @Synchronized
+    fun admitExperimentalPackageForLocalQa(packageId: String): InstalledFilter? {
+        if (!BuildConfig.DEBUG) {
+            XacaRuntimeDiagnostics.log(
+                site = "FilterRepository.admitExperimentalPackageForLocalQa",
+                packageId = packageId,
+                packageSchema = discoveredCandidates[packageId]?.let { readPackageSchema(it.packageDir) },
+                runtimePath = "xaca_qa_admission_rejected",
+                fallbackReason = "debug_build_required"
+            )
+            return null
+        }
+        localQaAdmittedExperiments += packageId
+        refreshCompatibleCatalog()
+        val admitted = _installedFilters.value.find { it.id == packageId }
+        XacaRuntimeDiagnostics.log(
+            site = "FilterRepository.admitExperimentalPackageForLocalQa",
+            packageId = packageId,
+            packageSchema = discoveredCandidates[packageId]?.let { readPackageSchema(it.packageDir) },
+            runtimePath = if (admitted != null) "xaca_qa_admitted" else "xaca_qa_admission_rejected",
+            fallbackReason = if (admitted != null) null else "not_compatible_in_debug_testing"
+        )
+        return admitted
+    }
 
     private val _activeEffect = MutableStateFlow<CompiledEffect?>(null)
     val activeEffect: StateFlow<CompiledEffect?> = _activeEffect.asStateFlow()
@@ -279,13 +328,12 @@ class FilterRepository(private val context: Context) {
     @Synchronized
     fun refreshCompatibleCatalog() {
         val snapshot = capabilitySnapshotProvider()
-        val options = planResolverOptions
         val compatible = ArrayList<InstalledFilter>()
         for (candidate in discoveredCandidates.values) {
             val eligibility = evaluateXacaPackageEligibility(
                 packageDir = candidate.packageDir,
                 snapshot = snapshot,
-                options = options
+                options = resolverOptionsFor(candidate.id)
             )
             if (eligibility is PackageEligibility.Compatible) {
                 compiledCache[candidate.id] = eligibility.effect
@@ -429,7 +477,7 @@ class FilterRepository(private val context: Context) {
         if (result is PackageInstaller.InstallResult.Success) {
             val pkgDir = result.packageDir
             val snapshot = capabilitySnapshotProvider()
-            val eligibility = evaluateXacaPackageEligibility(pkgDir, snapshot, planResolverOptions)
+            val eligibility = evaluateXacaPackageEligibility(pkgDir, snapshot, resolverOptionsFor(result.effect.packageId))
             if (eligibility !is PackageEligibility.Compatible) {
                 val reason = (eligibility as? PackageEligibility.Excluded)?.reason
                     ?: "Package is incompatible with standalone XACA runtime"
@@ -539,7 +587,7 @@ class FilterRepository(private val context: Context) {
             budgets = effect.budgets,
             snapshot = snapshot,
             resourceEvidence = evidence,
-            options = planResolverOptions
+            options = resolverOptionsFor(effect.packageId)
         )
         if (resolution !is PlanResolution.Selected) {
             val unsupported = resolution as? PlanResolution.Unsupported
@@ -671,7 +719,7 @@ class FilterRepository(private val context: Context) {
         }
         val glbCache = glbModelCacheProvider()
         val snapshotForPlan = capabilitySnapshotProvider()
-        val resolverOptionsSnapshot = planResolverOptions
+        val resolverOptionsSnapshot = resolverOptionsFor(filterId)
 
         val seq: Long
         val reserved: PackagePreloader.ReservedActivationGeneration
@@ -1029,7 +1077,7 @@ class FilterRepository(private val context: Context) {
         val eligibility = evaluateXacaPackageEligibility(
             packageDir = packageDir,
             snapshot = capabilitySnapshotProvider(),
-            options = planResolverOptions
+            options = resolverOptionsFor(candidate.id)
         )
         return if (eligibility is PackageEligibility.Compatible) {
             compiledCache[candidate.id] = eligibility.effect

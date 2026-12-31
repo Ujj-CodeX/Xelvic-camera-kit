@@ -295,26 +295,37 @@ class Category9Bug09CameraTransformUnitTest {
             val sx = if (front) -0.9375f else 0.9375f
             fun expected(u: Float, v: Float): FloatArray {
                 val contentX = 0.5f + sx * (u - 0.5f)
-                val bufferX = 0.1f + 0.5f * contentX
-                val bufferY = 0.2f + 0.4f * v
-                return floatArrayOf(1f - bufferY, bufferX) // rawSt 90 deg about center
+                // rawSt rotates upright content 90 deg about center, then cropRect (raw buffer
+                // coordinates) is applied once in the rotated/raw buffer domain.
+                val rotatedX = 1f - v
+                val rotatedY = contentX
+                val bufferX = 0.1f + 0.5f * rotatedX
+                val bufferY = 0.2f + 0.4f * rotatedY
+                return floatArrayOf(bufferX, bufferY)
             }
             val center = apply2d(m, 0.5f, 0.5f)
-            assertEquals("front=$front crop centre X", 0.6f, center[0], 1e-4f)
-            assertEquals("front=$front crop centre Y", 0.35f, center[1], 1e-4f)
+            assertEquals("front=$front crop centre X", 0.35f, center[0], 1e-4f)
+            assertEquals("front=$front crop centre Y", 0.4f, center[1], 1e-4f)
             var minBufferX = Float.MAX_VALUE
             var maxBufferX = -Float.MAX_VALUE
+            var minBufferY = Float.MAX_VALUE
+            var maxBufferY = -Float.MAX_VALUE
             for ((u, v) in listOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f, 0.25f to 0.75f)) {
                 val p = apply2d(m, u, v)
                 val e = expected(u, v)
                 assertEquals("front=$front X for ($u,$v)", e[0], p[0], 1e-4f)
                 assertEquals("front=$front Y for ($u,$v)", e[1], p[1], 1e-4f)
-                minBufferX = minOf(minBufferX, p[1])
-                maxBufferX = maxOf(maxBufferX, p[1])
+                minBufferX = minOf(minBufferX, p[0])
+                maxBufferX = maxOf(maxBufferX, p[0])
+                minBufferY = minOf(minBufferY, p[1])
+                maxBufferY = maxOf(maxBufferY, p[1])
             }
-            // Buffer X spans cropWidth * scaleU once inside the crop rect (no double crop).
-            assertEquals("front=$front crop rect width once", 0.5f * 0.9375f, maxBufferX - minBufferX, 1e-4f)
+            // Raw crop rect spans once on each axis; the FILL_CENTER scale is applied once to the
+            // cropped dimension (no double crop).
+            assertEquals("front=$front crop rect width once", 0.5f, maxBufferX - minBufferX, 1e-4f)
+            assertEquals("front=$front crop rect height once", 0.4f * 0.9375f, maxBufferY - minBufferY, 1e-4f)
             assertTrue("front=$front inside crop rect", minBufferX >= 0.099f && maxBufferX <= 0.601f)
+            assertTrue("front=$front inside crop rect Y", minBufferY >= 0.199f && maxBufferY <= 0.601f)
         }
     }
 

@@ -253,20 +253,24 @@ data class CameraViewportGeometry(
         Matrix.scaleM(contentAdjust, 0, signU * fill.scaleU, signV * fill.scaleV, 1f)
         Matrix.translateM(contentAdjust, 0, -0.5f, -0.5f, 0f)
 
+        // A07: the raw SurfaceTexture matrix maps upright-frame UVs into raw buffer pixel
+        // coordinates, which is the coordinate domain of `cropRect`. Apply the crop AFTER the raw
+        // matrix so a rotated camera transform (hasCameraTransform == true) crops the raw X/Y axes
+        // instead of rotating a pre-raw crop rectangle onto the wrong axis.
+        val upright = if (rawSurfaceTransform16 != null && rawSurfaceTransform16.size >= 16) {
+            Matrix.multiplyMM(scratch2, 0, rawSurfaceTransform16, 0, contentAdjust, 0)
+            scratch2
+        } else {
+            contentAdjust
+        }
         val c = cropRect.normalizedClamped()
         if (c.isFullFrame) {
-            System.arraycopy(contentAdjust, 0, scratch, 0, 16)
+            System.arraycopy(upright, 0, outMatrix16, 0, 16)
         } else {
             Matrix.setIdentityM(cropAdjust, 0)
             Matrix.translateM(cropAdjust, 0, c.left, c.top, 0f)
             Matrix.scaleM(cropAdjust, 0, c.width, c.height, 1f)
-            Matrix.multiplyMM(scratch, 0, cropAdjust, 0, contentAdjust, 0)
-        }
-
-        if (rawSurfaceTransform16 != null && rawSurfaceTransform16.size >= 16) {
-            Matrix.multiplyMM(scratch2, 0, rawSurfaceTransform16, 0, scratch, 0)
-            System.arraycopy(scratch2, 0, outMatrix16, 0, 16)
-        } else {
+            Matrix.multiplyMM(scratch, 0, cropAdjust, 0, upright, 0)
             System.arraycopy(scratch, 0, outMatrix16, 0, 16)
         }
         return outMatrix16

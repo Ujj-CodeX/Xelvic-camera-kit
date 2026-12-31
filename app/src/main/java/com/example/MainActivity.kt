@@ -55,6 +55,18 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     filterRepository.initialize()
+                    // Explicit local QA admission (debug builds only): expose the experimental
+                    // rose_bloom_xaca, velvet_glow_natural_beauty,
+                    // golden_hour_cinematic_beauty and love_pop_floating_hearts xfilter/4
+                    // packages for
+                    // on-device validation without changing production mode or certification
+                    // enforcement.
+                    if (BuildConfig.DEBUG) {
+                        filterRepository.admitExperimentalPackageForLocalQa("rose_bloom_xaca")
+                        filterRepository.admitExperimentalPackageForLocalQa("velvet_glow_natural_beauty")
+                        filterRepository.admitExperimentalPackageForLocalQa("golden_hour_cinematic_beauty")
+                        filterRepository.admitExperimentalPackageForLocalQa("love_pop_floating_hearts")
+                    }
                     if (!hasCameraPermission) {
                         permissionLauncher.launch(Manifest.permission.CAMERA)
                     }

@@ -801,6 +801,11 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
         private set
 
     init {
+        val syncPlanReadinessAfterRestore: () -> Unit = {
+            preloader?.syncActivePlanReadinessAfterContextRestore(renderGraph)
+        }
+        singleSceneSurface.onGlResourcesRestored = syncPlanReadinessAfterRestore
+        transparentOverlaySurface.onGlResourcesRestored = syncPlanReadinessAfterRestore
         governor.onMemoryTrimRequested = { onMemoryPressureTrim() }
         setEGLContextClientVersion(3)
         // Request 8-bit RGBA with 24-bit depth (falling back to 16-bit depth if 24-bit is unavailable)
@@ -1284,8 +1289,17 @@ class XelvicGlSurfaceView @JvmOverloads constructor(
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        viewportWidth = width.coerceAtLeast(1)
-        viewportHeight = height.coerceAtLeast(1)
+        // GLSurfaceView recreates the EGLSurface after ON_STOP when preserveEGLContextOnPause
+        // keeps the context, and on Android that path can invoke onSurfaceChanged(gl, 0, 0)
+        // when the view size itself did not change. Never let a non-positive size collapse the
+        // surface/render viewport to 1x1 (which presents a black frame on resume).
+        if (width > 0 && height > 0) {
+            viewportWidth = width
+            viewportHeight = height
+        } else {
+            viewportWidth = viewportWidth.coerceAtLeast(1)
+            viewportHeight = viewportHeight.coerceAtLeast(1)
+        }
         val rot = display?.rotation?.let { r ->
             when (r) {
                 android.view.Surface.ROTATION_90 -> 90
